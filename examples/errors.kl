@@ -21,11 +21,12 @@ fn sum_file(path Str) i64 !AppErr +fs {
 }
 
 fn main() {
-  fs.write("/tmp/keel_ok.txt", "1\n2\n 3 \n").unwrap()
-  fs.write("/tmp/keel_bad.txt", "1\nx\n").unwrap()
-  fs.write("/tmp/keel_big.txt", "7\n500\n").unwrap()
-  for p in ["/tmp/keel_ok.txt", "/tmp/keel_bad.txt", "/tmp/keel_big.txt", "/tmp/keel_none.txt"] {
-    match sum_file(p) {
+  dir := os.env("KEEL_TEST_DIR").or(os.env("TEMP").or("/tmp"))
+  fs.write("{dir}/keel_ok.txt", "1\n2\n 3 \n").unwrap()
+  fs.write("{dir}/keel_bad.txt", "1\nx\n").unwrap()
+  fs.write("{dir}/keel_big.txt", "7\n500\n").unwrap()
+  for p in ["keel_ok.txt", "keel_bad.txt", "keel_big.txt", "keel_none.txt"] {
+    match sum_file("{dir}/{p}") {
       Ok(n) => print("{p}: sum {n}")
       Err(Io(NotFound(_))) => print("{p}: missing")
       Err(Parse(m)) => print("{p}: {m}")
