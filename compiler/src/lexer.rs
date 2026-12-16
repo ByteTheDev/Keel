@@ -585,9 +585,11 @@ impl<'a, 'd> Lexer<'a, 'd> {
             b'{' => out.push('{'),
             b'}' => out.push('}'),
             b'x' => {
-                let h = &self.src[self.i.min(self.src.len())..(self.i + 2).min(self.src.len())];
-                match u8::from_str_radix(h, 16) {
-                    Ok(v) if h.len() == 2 => {
+                let byte = self.src.get(self.i..self.i + 2)
+                    .filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .and_then(|h| u8::from_str_radix(h, 16).ok());
+                match byte {
+                    Some(v) => {
                         // \xNN is a raw byte; keep it as a char in the Latin-1 range only if ASCII
                         if v < 0x80 {
                             out.push(v as char);
@@ -603,10 +605,10 @@ impl<'a, 'd> Lexer<'a, 'd> {
             b'u' if self.peek(0) == b'{' => {
                 let start = self.i + 1;
                 let mut j = start;
-                while j < self.s.len() && self.s[j] != b'}' && j - start < 8 {
+                while j < self.s.len() && self.s[j].is_ascii_hexdigit() && j - start < 8 {
                     j += 1;
                 }
-                let ok = u32::from_str_radix(&self.src[start..j.min(self.src.len())], 16).ok().and_then(char::from_u32);
+                let ok = u32::from_str_radix(&self.src[start..j], 16).ok().and_then(char::from_u32);
                 match ok {
                     Some(ch) if j < self.s.len() && self.s[j] == b'}' => {
                         out.push(ch);
@@ -658,9 +660,9 @@ impl<'a, 'd> Lexer<'a, 'd> {
                                     break;
                                 }
                             }
-                            b'"' => {
+                            quote @ (b'"' | b'\'') => {
                                 j += 1;
-                                while j < self.s.len() && self.s[j] != b'"' && self.s[j] != b'\n' {
+                                while j < self.s.len() && self.s[j] != quote && self.s[j] != b'\n' {
                                     if self.s[j] == b'\\' {
                                         j += 1;
                                     }
@@ -762,6 +764,21 @@ mod tests {
         lex(s, 0, 0, &mut d);
         d.list.iter().map(|d| d.code).collect()
     }
+    #[test]
+    fn malformed_hex_escapes() {
+        for src in [r#""\x🙂""#, r#""\u{1234567🙂}""#, r#""\x+1""#, r#""\u{+41}""#] {
+            assert!(codes(src).contains(&"E005"), "{src}");
+        }
+    }
+
+    #[test]
+    fn interpolation_skips_byte_literals() {
+        for src in [r#""{'{'}""#, r#""{'}'}""#, r#""{'"'}""#] {
+            assert!(codes(src).is_empty(), "{src}");
+            assert!(matches!(&toks(src)[0], T::Str(parts) if parts.len() == 1));
+        }
+    }
+
     #[test]
     fn basics() {
         assert_eq!(

@@ -131,19 +131,6 @@ static inline void k_copy_elem(const KType *t, void *dst, const void *src) {
 }
 
 #ifdef _WIN32
-/* the Windows C library has no memmem */
-static void *memmem(const void *h, size_t hn, const void *n, size_t nn) {
-  const uint8_t *p = h, *q = n;
-  if (nn == 0) return (void *)p;
-  while (hn >= nn) {
-    const uint8_t *c = memchr(p, q[0], hn - nn + 1);
-    if (!c) return NULL;
-    if (memcmp(c, q, nn) == 0) return (void *)c;
-    hn -= (size_t)(c + 1 - p);
-    p = c + 1;
-  }
-  return NULL;
-}
 #endif
 
 /* ------------------------------------------------------------------ strings */
@@ -869,8 +856,21 @@ int64_t rt_Str_len(KStr self, KLoc l) {
 static int64_t k_find(const uint8_t *h, int64_t hn, const uint8_t *n, int64_t nn) {
   if (nn == 0) return 0;
   if (nn > hn) return -1;
+#ifdef _WIN32
+  const uint8_t *base = h;
+  while (hn >= nn) {
+    const uint8_t *at = memchr(h, *n, (size_t)(hn - nn + 1));
+    if (!at) break;
+    if (!memcmp(at, n, (size_t)nn)) return at - base;
+    int64_t skip = at - h + 1;
+    h += skip;
+    hn -= skip;
+  }
+  return -1;
+#else
   const void *r = memmem(h, (size_t)hn, n, (size_t)nn);
   return r ? (const uint8_t *)r - h : -1;
+#endif
 }
 
 int64_t rt__str_find(KStr s, KStr sub, KLoc l) {
