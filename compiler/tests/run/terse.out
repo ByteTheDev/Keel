@@ -1,0 +1,27 @@
+7 4 p 11
+[[0, 0, 0], [0, 0, 7]] [false, false, true, false] q
+48
+3 1 abc 0.5
+Ok(12)
+Err(Invalid("negative: -3"))
+Err(Invalid("not a number: x"))
+Err(Invalid("too big"))
+Ok(())
+n=5
+1/3
+1/9
+2/1
+true
+true
+10
+1
+3
+5
+8
+true
+["one", "two", "three"]
+
+Zg==
+Zm8=
+Zm9v
+0

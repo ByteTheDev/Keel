@@ -40,12 +40,15 @@ extern "rt" fn _out(fd i64, s Str) +io
 // Writes x and a newline to stdout.
 fn print<T: Show>(x T) +io { _out(1, "{x}\n") }
 
+// All of stdin (same as io.read_all()).
+fn input() Str +io { io.read_all() }
+
 // Writes x and a newline to stderr.
 fn log<T: Show>(x T) +io { _out(2, "{x}\n") }
 
-extern "rt" fn _strerror(code i64) Str +alloc
+extern "rt" fn _strerror(code i64) Str
 
-fn _ioerr(code i64, what Str) Error +alloc {
+fn _ioerr(code i64, what Str) Error {
   match code {
     2 => NotFound(what.copy())
     1 | 13 => Denied(what.copy())
@@ -67,12 +70,25 @@ fn Str.find(self, sub Str) ?i64 {
 extern "rt" fn Str.starts_with(self, p Str) bool
 extern "rt" fn Str.ends_with(self, p Str) bool
 extern "rt" fn Str.trim(self) Str
-extern "rt" fn Str.split(self, sep Str) Vec<Str> +alloc
-extern "rt" fn Str.lines(self) Vec<Str> +alloc
-extern "rt" fn Str.upper(self) Str +alloc
-extern "rt" fn Str.lower(self) Str +alloc
-extern "rt" fn Str.replace(self, from Str, to Str) Str +alloc
-extern "rt" fn Str.repeat(self, n i64) Str +alloc
+extern "rt" fn Str.split(self, sep Str) Vec<Str>
+extern "rt" fn Str.lines(self) Vec<Str>
+// Splits on runs of spaces, tabs and newlines; no empty pieces.
+fn Str.words(self) Vec<Str> {
+  out := []
+  i := 0
+  while i < self.len() {
+    while i < self.len() && self[i].is_space() { i += 1 }
+    j := i
+    while j < self.len() && !self[j].is_space() { j += 1 }
+    if j > i { out.push(self[i..j]) }
+    i = j
+  }
+  out
+}
+extern "rt" fn Str.upper(self) Str
+extern "rt" fn Str.lower(self) Str
+extern "rt" fn Str.replace(self, from Str, to Str) Str
+extern "rt" fn Str.repeat(self, n i64) Str
 extern "rt" fn _str_int(s Str, mut ok bool) i64
 fn Str.int(self) ?i64 {
   ok := false
@@ -85,9 +101,9 @@ fn Str.float(self) ?f64 {
   x := _str_float(self, mut ok)
   if ok { x } else { None }
 }
-extern "rt" fn Str.bytes(self) Vec<u8> +alloc
-extern "rt" fn Str.push(mut self, s Str) +alloc
-extern "rt" fn Str.push_byte(mut self, b u8) +alloc
+extern "rt" fn Str.bytes(self) Vec<u8>
+extern "rt" fn Str.push(mut self, s Str)
+extern "rt" fn Str.push_byte(mut self, b u8)
 
 // ---------------------------------------------------------------- u8
 
@@ -98,13 +114,19 @@ fn u8.is_space(self) bool { self == ' ' || self == '\t' || self == '\n' || self 
 // ---------------------------------------------------------------- Vec<T>
 
 fn Vec<T>.new() Vec<T> { [] }
-extern "rt" fn Vec<T>.push(mut self, own x T) +alloc
-extern "rt" fn Vec<T>.pop(mut self) ?T +alloc
-extern "rt" fn Vec<T>.insert(mut self, i i64, own x T) +alloc
-extern "rt" fn Vec<T>.remove(mut self, i i64) T +alloc
-extern "rt" fn Vec<T>.clear(mut self) +alloc
-extern "rt" fn Vec<T>.truncate(mut self, n i64) +alloc
-extern "rt" fn Vec<T>.extend(mut self, own other Vec<T>) +alloc
+// `[x; n]`: n copies of x.
+fn Vec<T>.fill(n i64, x T) Vec<T> {
+  v := []
+  for _ in 0..n { v.push(x.copy()) }
+  v
+}
+extern "rt" fn Vec<T>.push(mut self, own x T)
+extern "rt" fn Vec<T>.pop(mut self) ?T
+extern "rt" fn Vec<T>.insert(mut self, i i64, own x T)
+extern "rt" fn Vec<T>.remove(mut self, i i64) T
+extern "rt" fn Vec<T>.clear(mut self)
+extern "rt" fn Vec<T>.truncate(mut self, n i64)
+extern "rt" fn Vec<T>.extend(mut self, own other Vec<T>)
 
 // ---------------------------------------------------------------- []T (also callable on Vec<T>)
 
@@ -194,7 +216,7 @@ fn _sift_by<T>(mut s []T, start i64, n i64, less fn(T, T) bool) {
     }
   }
 }
-fn Slice<Str>.join(self, sep Str) Str +alloc {
+fn Slice<Str>.join(self, sep Str) Str {
   out := ""
   for i, s in self {
     if i > 0 { out.push(sep) }
@@ -208,8 +230,8 @@ fn Slice<u8>.u32le(self, off i64) u32 { u32(self.u16le(off)) | (u32(self.u16le(o
 fn Slice<u8>.u32be(self, off i64) u32 { (u32(self.u16be(off)) << 16) | u32(self.u16be(off + 2)) }
 fn Slice<u8>.u64le(self, off i64) u64 { u64(self.u32le(off)) | (u64(self.u32le(off + 4)) << 32) }
 fn Slice<u8>.u64be(self, off i64) u64 { (u64(self.u32be(off)) << 32) | u64(self.u32be(off + 4)) }
-extern "rt" fn _utf8(b []u8, mut ok bool) Str +alloc
-fn Slice<u8>.text(self) ?Str +alloc {
+extern "rt" fn _utf8(b []u8, mut ok bool) Str
+fn Slice<u8>.text(self) ?Str {
   ok := false
   s := _utf8(self, mut ok)
   if ok { s } else { None }
@@ -224,18 +246,54 @@ extern "rt" fn Map<K: Hash, V>.contains(self, k K) bool
 fn Map<K: Hash, V>.get(self, k K) ?V {
   if self.contains(k) { self[k].copy() } else { None }
 }
-extern "rt" fn Map<K: Hash, V>.remove(mut self, k K) ?V +alloc
-extern "rt" fn Map<K: Hash, V>.keys(self) Vec<K> +alloc
-extern "rt" fn Map<K: Hash, V>.values(self) Vec<V> +alloc
-extern "rt" fn Map<K: Hash, V>.clear(mut self) +alloc
+extern "rt" fn Map<K: Hash, V>.remove(mut self, k K) ?V
+extern "rt" fn Map<K: Hash, V>.keys(self) Vec<K>
+extern "rt" fn Map<K: Hash, V>.values(self) Vec<V>
+extern "rt" fn Map<K: Hash, V>.clear(mut self)
 
 extern "rt" fn Set<T: Hash>.new() Set<T>
 extern "rt" fn Set<T: Hash>.len(self) i64
 fn Set<T: Hash>.is_empty(self) bool { self.len() == 0 }
-extern "rt" fn Set<T: Hash>.insert(mut self, own x T) bool +alloc
+extern "rt" fn Set<T: Hash>.insert(mut self, own x T) bool
 extern "rt" fn Set<T: Hash>.contains(self, x T) bool
-extern "rt" fn Set<T: Hash>.remove(mut self, x T) bool +alloc
-extern "rt" fn Set<T: Hash>.items(self) Vec<T> +alloc
+extern "rt" fn Set<T: Hash>.remove(mut self, x T) bool
+extern "rt" fn Set<T: Hash>.items(self) Vec<T>
+
+// ---------------------------------------------------------------- Heap<T>
+
+// A priority queue: pop returns the smallest item.
+struct Heap<T> { items Vec<T> }
+
+fn Heap<T: Ord>.new() Heap<T> { Heap{items: []} }
+fn Heap<T: Ord>.len(self) i64 { self.items.len() }
+fn Heap<T: Ord>.is_empty(self) bool { self.items.is_empty() }
+fn Heap<T: Ord>.peek(self) ?T { self.items.first() }
+fn Heap<T: Ord>.push(mut self, own x T) {
+  self.items.push(own x)
+  i := self.items.len() - 1
+  while i > 0 && self.items[i] < self.items[(i - 1) / 2] {
+    self.items.swap(i, (i - 1) / 2)
+    i = (i - 1) / 2
+  }
+}
+fn Heap<T: Ord>.pop(mut self) ?T {
+  n := self.items.len()
+  if n == 0 { return None }
+  self.items.swap(0, n - 1)
+  top := self.items.pop()
+  n -= 1
+  i := 0
+  while true {
+    l := 2 * i + 1
+    m := i
+    if l < n && self.items[l] < self.items[m] { m = l }
+    if l + 1 < n && self.items[l + 1] < self.items[m] { m = l + 1 }
+    if m == i { break }
+    self.items.swap(i, m)
+    i = m
+  }
+  top
+}
 
 // ---------------------------------------------------------------- Option and result helpers
 
@@ -298,8 +356,8 @@ fn Result<T, E>.is_err(self) bool { !self.is_ok() }
 
 // ---------------------------------------------------------------- concurrency
 
-extern "rt" fn Lock<T>.new(own v T) Lock<T> +alloc
-extern "rt" fn Tx<T>.new(cap i64) Tx<T> +alloc
+extern "rt" fn Lock<T>.new(own v T) Lock<T>
+extern "rt" fn Tx<T>.new(cap i64) Tx<T>
 extern "rt" fn Tx<T>.receiver(self) Chan<T>
 extern "rt" fn Tx<T>.send(self, own v T) bool +io
 extern "rt" fn Chan<T>.recv(self) ?T +io
@@ -327,13 +385,13 @@ fn Json.len(self) i64 {
     _ => 0
   }
 }
-fn Json.set(mut self, key Str, own v Json) +alloc {
+fn Json.set(mut self, key Str, own v Json) {
   match mut self {
     Obj(m) => m[key] = v
     _ => panic("Json.set: not an object")
   }
 }
-fn Json.push(mut self, own v Json) +alloc {
+fn Json.push(mut self, own v Json) {
   match mut self {
     Arr(a) => a.push(own v)
     _ => panic("Json.push: not an array")

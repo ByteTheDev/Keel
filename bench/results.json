@@ -5,10 +5,10 @@
    "keel": {
     "built": true,
     "tokens": [
-     225,
-     225
+     159,
+     159
     ],
-    "lines": 28,
+    "lines": 20,
     "correct": true,
     "status": 0,
     "binary_kb": 75
@@ -43,10 +43,10 @@
    "keel": {
     "built": true,
     "tokens": [
-     220,
-     221
+     198,
+     199
     ],
-    "lines": 29,
+    "lines": 25,
     "correct": true,
     "status": 0,
     "binary_kb": 75
@@ -81,14 +81,14 @@
    "keel": {
     "built": true,
     "tokens": [
-     110,
-     110
+     58,
+     58
     ],
-    "lines": 17,
+    "lines": 6,
     "correct": true,
     "status": 0,
-    "perf_s": 0.013,
-    "binary_kb": 71
+    "perf_s": 0.0229,
+    "binary_kb": 75
    },
    "rust": {
     "built": true,
@@ -99,7 +99,7 @@
     "lines": 9,
     "correct": true,
     "status": 0,
-    "perf_s": 0.0113,
+    "perf_s": 0.0092,
     "binary_kb": 4267
    },
    "go": {
@@ -111,7 +111,7 @@
     "lines": 25,
     "correct": true,
     "status": 0,
-    "perf_s": 0.0448,
+    "perf_s": 0.0477,
     "binary_kb": 2172
    }
   },
@@ -123,10 +123,10 @@
    "keel": {
     "built": true,
     "tokens": [
-     225,
-     225
+     154,
+     154
     ],
-    "lines": 32,
+    "lines": 24,
     "correct": true,
     "status": 0,
     "binary_kb": 75
@@ -161,10 +161,10 @@
    "keel": {
     "built": true,
     "tokens": [
-     141,
-     141
+     80,
+     80
     ],
-    "lines": 16,
+    "lines": 9,
     "correct": true,
     "status": 0,
     "binary_kb": 75
@@ -199,13 +199,13 @@
    "keel": {
     "built": true,
     "tokens": [
-     123,
-     123
+     106,
+     106
     ],
-    "lines": 18,
+    "lines": 17,
     "correct": true,
     "status": 0,
-    "perf_s": 0.357,
+    "perf_s": 0.3145,
     "binary_kb": 75
    },
    "rust": {
@@ -217,7 +217,7 @@
     "lines": 21,
     "correct": true,
     "status": 0,
-    "perf_s": 0.3031,
+    "perf_s": 0.2909,
     "binary_kb": 4269
    },
    "go": {
@@ -229,7 +229,7 @@
     "lines": 21,
     "correct": true,
     "status": 0,
-    "perf_s": 0.2693,
+    "perf_s": 0.3451,
     "binary_kb": 2301
    }
   },
@@ -241,13 +241,13 @@
    "keel": {
     "built": true,
     "tokens": [
-     143,
-     143
+     138,
+     138
     ],
     "lines": 22,
     "correct": true,
     "status": 0,
-    "perf_s": 1.0104,
+    "perf_s": 0.7917,
     "binary_kb": 71
    },
    "rust": {
@@ -259,7 +259,7 @@
     "lines": 23,
     "correct": true,
     "status": 0,
-    "perf_s": 0.5642,
+    "perf_s": 0.4679,
     "binary_kb": 4269
    },
    "go": {
@@ -271,7 +271,7 @@
     "lines": 25,
     "correct": true,
     "status": 0,
-    "perf_s": 0.9056,
+    "perf_s": 0.6909,
     "binary_kb": 2301
    }
   },
@@ -283,13 +283,13 @@
    "keel": {
     "built": true,
     "tokens": [
-     226,
-     226
+     208,
+     208
     ],
-    "lines": 26,
+    "lines": 25,
     "correct": true,
     "status": 0,
-    "perf_s": 0.4064,
+    "perf_s": 0.331,
     "binary_kb": 75
    },
    "rust": {
@@ -301,7 +301,7 @@
     "lines": 26,
     "correct": true,
     "status": 0,
-    "perf_s": 0.1194,
+    "perf_s": 0.1031,
     "binary_kb": 4271
    },
    "go": {
@@ -313,7 +313,7 @@
     "lines": 31,
     "correct": true,
     "status": 0,
-    "perf_s": 0.2378,
+    "perf_s": 0.2242,
     "binary_kb": 2305
    }
   },
@@ -325,13 +325,13 @@
    "keel": {
     "built": true,
     "tokens": [
-     1107,
-     1108
+     1057,
+     1058
     ],
-    "lines": 79,
+    "lines": 69,
     "correct": true,
     "status": 0,
-    "perf_s": 0.4761,
+    "perf_s": 0.3917,
     "binary_kb": 75
    },
    "rust": {
@@ -343,7 +343,7 @@
     "lines": 80,
     "correct": true,
     "status": 0,
-    "perf_s": 0.1956,
+    "perf_s": 0.1558,
     "binary_kb": 4298
    },
    "go": {
@@ -355,7 +355,7 @@
     "lines": 68,
     "correct": true,
     "status": 0,
-    "perf_s": 0.4322,
+    "perf_s": 0.343,
     "binary_kb": 2319
    }
   },
@@ -367,13 +367,13 @@
    "keel": {
     "built": true,
     "tokens": [
-     222,
-     220
+     213,
+     211
     ],
-    "lines": 28,
+    "lines": 25,
     "correct": true,
     "status": 0,
-    "perf_s": 4.2131,
+    "perf_s": 3.7815,
     "binary_kb": 75
    },
    "rust": {
@@ -385,7 +385,7 @@
     "lines": 30,
     "correct": true,
     "status": 0,
-    "perf_s": 2.6337,
+    "perf_s": 2.2426,
     "binary_kb": 4271
    },
    "go": {
@@ -397,7 +397,7 @@
     "lines": 30,
     "correct": true,
     "status": 0,
-    "perf_s": 2.0749,
+    "perf_s": 1.6538,
     "binary_kb": 2318
    }
   },
@@ -409,8 +409,8 @@
    "keel": {
     "built": true,
     "tokens": [
-     219,
-     219
+     210,
+     210
     ],
     "lines": 23,
     "correct": true,
@@ -447,10 +447,10 @@
    "keel": {
     "built": true,
     "tokens": [
-     255,
-     255
+     230,
+     230
     ],
-    "lines": 29,
+    "lines": 28,
     "correct": true,
     "status": 0,
     "binary_kb": 79
@@ -485,10 +485,10 @@
    "keel": {
     "built": true,
     "tokens": [
-     575,
-     575
+     537,
+     537
     ],
-    "lines": 68,
+    "lines": 65,
     "correct": true,
     "status": 0,
     "binary_kb": 79
@@ -523,13 +523,13 @@
    "keel": {
     "built": true,
     "tokens": [
-     547,
-     547
+     465,
+     465
     ],
-    "lines": 52,
+    "lines": 46,
     "correct": true,
     "status": 0,
-    "binary_kb": 83
+    "binary_kb": 79
    },
    "rust": {
     "built": true,
@@ -561,8 +561,8 @@
    "keel": {
     "built": true,
     "tokens": [
-     241,
-     243
+     230,
+     232
     ],
     "lines": 29,
     "correct": true,
@@ -599,10 +599,10 @@
    "keel": {
     "built": true,
     "tokens": [
-     407,
-     409
+     381,
+     383
     ],
-    "lines": 45,
+    "lines": 44,
     "correct": true,
     "status": 0,
     "binary_kb": 75
@@ -637,13 +637,13 @@
    "keel": {
     "built": true,
     "tokens": [
-     599,
-     599
+     288,
+     288
     ],
-    "lines": 74,
+    "lines": 40,
     "correct": true,
     "status": 0,
-    "perf_s": 0.8458,
+    "perf_s": 0.8094,
     "binary_kb": 80
    },
    "rust": {
@@ -655,7 +655,7 @@
     "lines": 43,
     "correct": true,
     "status": 0,
-    "perf_s": 0.3985,
+    "perf_s": 0.426,
     "binary_kb": 4278
    },
    "go": {
@@ -667,7 +667,7 @@
     "lines": 63,
     "correct": true,
     "status": 0,
-    "perf_s": 1.5843,
+    "perf_s": 1.2811,
     "binary_kb": 2323
    }
   },
@@ -679,13 +679,13 @@
    "keel": {
     "built": true,
     "tokens": [
-     322,
-     322
+     291,
+     291
     ],
-    "lines": 40,
+    "lines": 39,
     "correct": true,
     "status": 0,
-    "binary_kb": 75
+    "binary_kb": 79
    },
    "rust": {
     "built": true,
@@ -717,13 +717,13 @@
    "keel": {
     "built": true,
     "tokens": [
-     119,
-     119
+     117,
+     117
     ],
     "lines": 11,
     "correct": true,
     "status": 0,
-    "perf_s": 0.0173,
+    "perf_s": 0.0134,
     "binary_kb": 71
    },
    "rust": {
@@ -735,7 +735,7 @@
     "lines": 14,
     "correct": true,
     "status": 0,
-    "perf_s": 0.0123,
+    "perf_s": 0.0058,
     "binary_kb": 4266
    },
    "go": {
@@ -747,7 +747,7 @@
     "lines": 21,
     "correct": true,
     "status": 0,
-    "perf_s": 0.0276,
+    "perf_s": 0.0262,
     "binary_kb": 1848
    }
   },
@@ -759,10 +759,10 @@
    "keel": {
     "built": true,
     "tokens": [
-     301,
-     299
+     283,
+     281
     ],
-    "lines": 37,
+    "lines": 35,
     "correct": true,
     "status": 0,
     "binary_kb": 75
@@ -797,13 +797,13 @@
    "keel": {
     "built": true,
     "tokens": [
-     259,
-     259
+     54,
+     54
     ],
-    "lines": 25,
+    "lines": 4,
     "correct": true,
     "status": 0,
-    "perf_s": 0.216,
+    "perf_s": 0.1898,
     "binary_kb": 75
    },
    "rust": {
@@ -815,7 +815,7 @@
     "lines": 22,
     "correct": true,
     "status": 0,
-    "perf_s": 0.1685,
+    "perf_s": 0.1362,
     "binary_kb": 4265
    },
    "go": {
@@ -827,7 +827,7 @@
     "lines": 17,
     "correct": true,
     "status": 0,
-    "perf_s": 0.4718,
+    "perf_s": 0.3603,
     "binary_kb": 1868
    }
   },
@@ -839,13 +839,13 @@
    "keel": {
     "built": true,
     "tokens": [
-     186,
-     186
+     183,
+     183
     ],
     "lines": 24,
     "correct": true,
     "status": 0,
-    "perf_s": 0.4318,
+    "perf_s": 0.3522,
     "binary_kb": 75
    },
    "rust": {
@@ -857,7 +857,7 @@
     "lines": 23,
     "correct": true,
     "status": 0,
-    "perf_s": 0.1534,
+    "perf_s": 0.1128,
     "binary_kb": 4268
    },
    "go": {
@@ -869,7 +869,7 @@
     "lines": 31,
     "correct": true,
     "status": 0,
-    "perf_s": 0.4443,
+    "perf_s": 0.35,
     "binary_kb": 2190
    }
   },
@@ -881,10 +881,10 @@
    "keel": {
     "built": true,
     "tokens": [
-     420,
-     420
+     338,
+     338
     ],
-    "lines": 43,
+    "lines": 39,
     "correct": true,
     "status": 0,
     "binary_kb": 75
@@ -919,13 +919,13 @@
    "keel": {
     "built": true,
     "tokens": [
-     166,
-     166
+     148,
+     148
     ],
     "lines": 15,
     "correct": true,
     "status": 0,
-    "perf_s": 0.3997,
+    "perf_s": 0.3229,
     "binary_kb": 75
    },
    "rust": {
@@ -937,7 +937,7 @@
     "lines": 14,
     "correct": true,
     "status": 0,
-    "perf_s": 0.3699,
+    "perf_s": 0.2946,
     "binary_kb": 4301
    },
    "go": {
@@ -949,7 +949,7 @@
     "lines": 31,
     "correct": true,
     "status": 0,
-    "perf_s": 0.3991,
+    "perf_s": 0.3198,
     "binary_kb": 2307
    }
   },
@@ -961,14 +961,14 @@
    "keel": {
     "built": true,
     "tokens": [
-     340,
-     338
+     306,
+     303
     ],
-    "lines": 35,
+    "lines": 28,
     "correct": true,
     "status": 0,
-    "perf_s": 0.4382,
-    "binary_kb": 75
+    "perf_s": 0.3831,
+    "binary_kb": 76
    },
    "rust": {
     "built": true,
@@ -979,7 +979,7 @@
     "lines": 47,
     "correct": true,
     "status": 0,
-    "perf_s": 0.4391,
+    "perf_s": 0.3887,
     "binary_kb": 4398
    },
    "go": {
@@ -991,7 +991,7 @@
     "lines": 65,
     "correct": true,
     "status": 0,
-    "perf_s": 0.3526,
+    "perf_s": 0.2892,
     "binary_kb": 2203
    }
   },
@@ -1003,13 +1003,13 @@
    "keel": {
     "built": true,
     "tokens": [
-     210,
-     210
+     171,
+     171
     ],
-    "lines": 21,
+    "lines": 20,
     "correct": true,
     "status": 0,
-    "perf_s": 0.6454,
+    "perf_s": 0.4119,
     "binary_kb": 76
    },
    "rust": {
@@ -1021,7 +1021,7 @@
     "lines": 28,
     "correct": true,
     "status": 0,
-    "perf_s": 0.3137,
+    "perf_s": 0.3262,
     "binary_kb": 4318
    },
    "go": {
@@ -1033,7 +1033,7 @@
     "lines": 41,
     "correct": true,
     "status": 0,
-    "perf_s": 0.2535,
+    "perf_s": 0.1912,
     "binary_kb": 2211
    }
   },
@@ -1045,10 +1045,10 @@
    "keel": {
     "built": true,
     "tokens": [
-     230,
-     230
+     193,
+     193
     ],
-    "lines": 28,
+    "lines": 24,
     "correct": true,
     "status": 1,
     "binary_kb": 79
@@ -1083,8 +1083,8 @@
    "keel": {
     "built": true,
     "tokens": [
-     240,
-     238
+     233,
+     231
     ],
     "lines": 24,
     "correct": true,
@@ -1121,10 +1121,10 @@
    "keel": {
     "built": true,
     "tokens": [
-     400,
-     400
+     365,
+     365
     ],
-    "lines": 38,
+    "lines": 35,
     "correct": true,
     "status": 0,
     "binary_kb": 75
@@ -1159,13 +1159,13 @@
    "keel": {
     "built": true,
     "tokens": [
-     221,
-     221
+     205,
+     205
     ],
-    "lines": 25,
+    "lines": 22,
     "correct": true,
     "status": 0,
-    "perf_s": 0.3321,
+    "perf_s": 0.2802,
     "binary_kb": 75
    },
    "rust": {
@@ -1177,7 +1177,7 @@
     "lines": 21,
     "correct": true,
     "status": 0,
-    "perf_s": 0.3297,
+    "perf_s": 0.2683,
     "binary_kb": 4268
    },
    "go": {
@@ -1189,7 +1189,7 @@
     "lines": 34,
     "correct": true,
     "status": 0,
-    "perf_s": 0.3271,
+    "perf_s": 0.2753,
     "binary_kb": 2185
    }
   },

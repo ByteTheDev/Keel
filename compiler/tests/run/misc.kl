@@ -2,14 +2,14 @@
 // nested generic containers, match own, string building, sort_by on structs, recursion.
 struct Acct { name Str, bal i64, log Vec<Str> }
 
-fn Acct.deposit(mut self, n i64) +alloc {
+fn Acct.deposit(mut self, n i64) {
   self.bal += n
   self.log.push("+{n}")
 }
 
-fn Acct.summary(self) Str +alloc { "{self.name}:{self.bal}:{self.log.len()}" }
+fn Acct.summary(self) Str { "{self.name}:{self.bal}:{self.log.len()}" }
 
-fn find_pair(v Vec<i64>, target i64) ?Str +alloc {
+fn find_pair(v Vec<i64>, target i64) ?Str {
   for i in 0..v.len() {
     label := "i{i}"
     for j in (i + 1)..v.len() {
@@ -27,7 +27,7 @@ fn fib(n i64) i64 {
 
 fn by_bal(a Acct, b Acct) bool { a.bal < b.bal }
 
-fn first_word(own o ?Str) Str +alloc {
+fn first_word(own o ?Str) Str {
   match own o {
     Some(s) => {
       parts := s.split(" ")

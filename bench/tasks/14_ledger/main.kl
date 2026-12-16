@@ -1,49 +1,43 @@
-fn amount(s Str) i64 !Error {
+fn amount(s Str) int !Error {
   n := s.int().ok_or(Invalid("bad amount"))?
-  if n <= 0 { return Err(Invalid("bad amount")) }
-  Ok(n)
+  if n <= 0 { return Invalid("bad amount") }
+  n
 }
 
-fn need(acc Map<Str, i64>, name Str) i64 !Error +alloc {
-  acc.get(name).ok_or(Invalid("no account {name}"))
-}
+fn need(acc Map<Str, int>, name Str) int !Error { acc.get(name).ok_or(Invalid("no account {name}")) }
 
-fn take(mut acc Map<Str, i64>, name Str, amt i64) !Error +alloc {
+fn take(mut acc Map<Str, int>, name Str, amt int) !Error {
   bal := need(acc, name)?
-  if bal < amt { return Err(Invalid("insufficient funds in {name}")) }
+  if bal < amt { return Invalid("insufficient funds in {name}") }
   acc[name] = bal - amt
 }
 
-fn apply(mut acc Map<Str, i64>, f Vec<Str>) !Error +alloc {
-  cmd := if f.is_empty() { "" } else { f[0].copy() }
+fn apply(mut acc Map<Str, int>, f Vec<Str>) !Error {
+  cmd := f[0].copy()
   if cmd == "open" && f.len() == 2 {
-    if acc.contains(f[1]) { return Err(Invalid("account {f[1]} exists")) }
+    if acc.contains(f[1]) { return Invalid("account {f[1]} exists") }
     acc[f[1]] = 0
   } else if cmd == "deposit" && f.len() == 3 {
     amt := amount(f[2])?
     acc[f[1]] = need(acc, f[1])? + amt
   } else if cmd == "withdraw" && f.len() == 3 {
-    amt := amount(f[2])?
-    take(mut acc, f[1], amt)?
+    take(mut acc, f[1], amount(f[2])?)?
   } else if cmd == "transfer" && f.len() == 4 {
     amt := amount(f[3])?
     need(acc, f[1])?
-    to := need(acc, f[2])?
+    need(acc, f[2])?
     take(mut acc, f[1], amt)?
-    acc[f[2]] = acc[f[2]] + amt
+    acc[f[2]] += amt
   } else {
-    return Err(Invalid("bad command"))
+    return Invalid("bad command")
   }
 }
 
 fn main() {
-  acc := Map<Str, i64>.new()
-  lines := io.read_all().lines()
+  acc := Map.new()
+  lines := input().lines()
   for i in 0..lines.len() {
-    f := Vec<Str>.new()
-    for w in lines[i].split(" ") {
-      if !w.is_empty() { f.push(w.copy()) }
-    }
+    f := lines[i].words()
     if f.is_empty() { continue }
     match apply(mut acc, f) {
       Ok(_) => {}

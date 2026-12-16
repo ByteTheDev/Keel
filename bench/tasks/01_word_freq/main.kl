@@ -1,30 +1,21 @@
-struct Entry {
-  w Str
-  n i64
-}
-
-fn before(a Entry, b Entry) bool {
-  if a.n != b.n { return a.n > b.n }
-  a.w < b.w
-}
+struct Entry { n int, w Str }
 
 fn main() {
-  text := io.read_all()
-  counts := Map<Str, i64>.new()
+  text := input()
+  counts := Map.new()
   i := 0
   while i < text.len() {
     j := i
     while j < text.len() && text[j].is_alpha() { j += 1 }
     if j > i {
-      w := text[i..j].lower()
-      counts[w] = counts.get(w).or(0) + 1
+      counts[text[i..j].lower()] += 1
       i = j
     } else {
       i += 1
     }
   }
-  es := Vec<Entry>.new()
-  for w, n in counts { es.push(Entry{w: w.copy(), n}) }
-  es.sort_by(before)
-  for k in 0..es.len().min(10) { print("{es[k].n} {es[k].w}") }
+  es := []
+  for w, n in counts { es.push(Entry(-n, w.copy())) }
+  es.sort()
+  for k in 0..es.len().min(10) { print("{-es[k].n} {es[k].w}") }
 }

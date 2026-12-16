@@ -1,6 +1,7 @@
 //! The Keel compiler.
 pub mod ast;
 pub mod audit;
+pub mod desugar;
 pub mod diag;
 pub mod driver;
 pub mod cgen;

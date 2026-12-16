@@ -3,11 +3,7 @@ fn describe(path Str) Str +fs {
     Ok(s) => {
       lines := 0
       for i in 0..s.len() { if s[i] == '\n' { lines += 1 } }
-      words := 0
-      for l in s.lines() {
-        for w in l.split(" ") { if !w.trim().is_empty() { words += 1 } }
-      }
-      "{path}: {lines} lines, {words} words, {s.len()} bytes"
+      "{path}: {lines} lines, {s.words().len()} words, {s.len()} bytes"
     }
     Err(_) => "{path}: not found"
   }

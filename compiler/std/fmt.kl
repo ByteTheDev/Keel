@@ -1,25 +1,44 @@
 // Number and text formatting.
 
 // Fixed-point decimal: fixed(3.14159, 2) == "3.14".
-extern "rt" fn fixed(x f64, digits i64) Str +alloc
+extern "rt" fn fixed(x f64, digits i64) Str
 
 // Pads s on the right with spaces to width bytes.
-fn pad(s Str, width i64) Str +alloc {
+fn pad(s Str, width i64) Str {
   if s.len() >= width { return s.copy() }
   s + " ".repeat(width - s.len())
 }
 
 // Pads s on the left with spaces to width bytes.
-fn lpad(s Str, width i64) Str +alloc {
+fn lpad(s Str, width i64) Str {
   if s.len() >= width { return s.copy() }
   " ".repeat(width - s.len()) + s
 }
 
 // Lowercase hexadecimal without prefix.
-extern "rt" fn hex(n i64) Str +alloc
+extern "rt" fn hex(n i64) Str
 
 // Pads s on the left with zeros to width bytes: zpad(hex(10), 4) == "000a".
-fn zpad(s Str, width i64) Str +alloc {
+fn zpad(s Str, width i64) Str {
   if s.len() >= width { return s.copy() }
   "0".repeat(width - s.len()) + s
+}
+
+// Standard base64 (RFC 4648, with = padding, no line breaks).
+fn base64(s Str) Str {
+  abc := "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+  out := ""
+  i := 0
+  while i < s.len() {
+    n := (s.len() - i).min(3)
+    b1 := if n > 1 { i64(s[i + 1]) } else { 0 }
+    b2 := if n > 2 { i64(s[i + 2]) } else { 0 }
+    v := i64(s[i]) << 16 | b1 << 8 | b2
+    out.push_byte(abc[v >> 18 & 63])
+    out.push_byte(abc[v >> 12 & 63])
+    out.push_byte(if n > 1 { abc[v >> 6 & 63] } else { '=' })
+    out.push_byte(if n > 2 { abc[v & 63] } else { '=' })
+    i += 3
+  }
+  out
 }

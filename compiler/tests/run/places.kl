@@ -3,7 +3,7 @@ struct Inner { tags Vec<Str>, n i64 }
 struct Outer { name Str, inner Inner, items Vec<Inner> }
 
 fn rename(mut o Outer, own name Str) { o.name = name }
-fn bump_all(mut items Vec<Inner>) +alloc {
+fn bump_all(mut items Vec<Inner>) {
   for i in 0..items.len() { items[i].n += 10 }
 }
 fn consume(own o Outer) i64 { o.inner.n + o.items.len() }

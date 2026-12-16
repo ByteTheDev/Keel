@@ -1,14 +1,11 @@
-enum Tree {
-  Leaf
-  Node(Tree, Tree)
-}
+enum Tree { Leaf, Node(Tree, Tree) }
 
-fn make(d i64) Tree +alloc {
+fn make(d int) Tree {
   if d == 0 { return Node(Leaf, Leaf) }
   Node(make(d - 1), make(d - 1))
 }
 
-fn count(t Tree) i64 {
+fn count(t Tree) int {
   match t {
     Leaf => 0
     Node(l, r) => 1 + count(l) + count(r)
@@ -16,7 +13,7 @@ fn count(t Tree) i64 {
 }
 
 fn main() {
-  max := io.read_all().trim().int().unwrap()
+  max := input().trim().int()!
   print("stretch {max + 1} nodes {count(make(max + 1))}")
   long := make(max)
   d := 4

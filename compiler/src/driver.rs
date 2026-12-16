@@ -65,6 +65,7 @@ pub fn load(inputs: &[Input], diags: &mut Diags) -> Program {
         files.push(r.file);
         comments.push(r.comments);
     }
+    crate::desugar::run(&mut files);
     resolve::build(sm, files, comments, ids, diags)
 }
 

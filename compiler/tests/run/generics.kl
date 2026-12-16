@@ -6,7 +6,7 @@ fn Pair<A, B>.swap(self) Pair<B, A> { Pair{a: self.b.copy(), b: self.a.copy()} }
 struct Counter<K> { m Map<K, i64> }
 
 fn Counter<K: Hash>.new() Counter<K> { Counter{m: Map.new()} }
-fn Counter<K: Hash>.add(mut self, own k K) +alloc {
+fn Counter<K: Hash>.add(mut self, own k K) {
   if self.m.contains(k) {
     self.m[k] += 1
   } else {
@@ -34,7 +34,7 @@ fn apply(f fn(i64) i64, x i64) i64 { f(x) }
 fn twice(x i64) i64 { x * 2 }
 fn inc(x i64) i64 { x + 1 }
 
-fn map_all<T, U>(v Vec<T>, f fn(T) U) Vec<U> +alloc {
+fn map_all<T, U>(v Vec<T>, f fn(T) U) Vec<U> {
   out := Vec<U>.new()
   for x in v { out.push(f(x)) }
   out
@@ -68,9 +68,9 @@ fn main() {
   print(map_all_alloc(["x"], bracket))
 }
 
-fn bracket(s Str) Str +alloc { "<{s}>" }
+fn bracket(s Str) Str { "<{s}>" }
 
-fn map_all_alloc<T, U>(v Vec<T>, f fn(T) U +alloc) Vec<U> +alloc {
+fn map_all_alloc<T, U>(v Vec<T>, f fn(T) U) Vec<U> {
   out := Vec<U>.new()
   for x in v { out.push(f(x)) }
   out

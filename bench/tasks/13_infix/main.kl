@@ -1,34 +1,31 @@
-struct P {
-  s Str
-  i i64
-}
+struct P { s Str, i int }
 
 fn skip(mut p P) {
   while p.i < p.s.len() && p.s[p.i] == ' ' { p.i += 1 }
 }
 
-fn fail(p P) Error +alloc {
+fn fail(p P) Error {
   if p.i >= p.s.len() { return Invalid("unexpected end") }
   Invalid("unexpected {p.s[p.i..p.i + 1]} at col {p.i + 1}")
 }
 
-fn atom(mut p P) i64 !Error +alloc {
+fn atom(mut p P) int !Error {
   skip(mut p)
   if p.i < p.s.len() && p.s[p.i] == '(' {
     p.i += 1
     v := expr(mut p)?
     skip(mut p)
-    if p.i >= p.s.len() || p.s[p.i] != ')' { return Err(fail(p)) }
+    if p.i >= p.s.len() || p.s[p.i] != ')' { return fail(p) }
     p.i += 1
-    return Ok(v)
+    return v
   }
   start := p.i
   while p.i < p.s.len() && p.s[p.i].is_digit() { p.i += 1 }
-  if p.i == start { return Err(fail(p)) }
-  Ok(p.s[start..p.i].int().unwrap())
+  if p.i == start { return fail(p) }
+  p.s[start..p.i].int()!
 }
 
-fn term(mut p P) i64 !Error +alloc {
+fn term(mut p P) int !Error {
   v := atom(mut p)?
   skip(mut p)
   while p.i < p.s.len() && (p.s[p.i] == '*' || p.s[p.i] == '/') {
@@ -38,16 +35,16 @@ fn term(mut p P) i64 !Error +alloc {
     if op == '*' {
       v *= r
     } else if r == 0 {
-      return Err(Invalid("division by zero"))
+      return Invalid("division by zero")
     } else {
       v /= r
     }
     skip(mut p)
   }
-  Ok(v)
+  v
 }
 
-fn expr(mut p P) i64 !Error +alloc {
+fn expr(mut p P) int !Error {
   v := term(mut p)?
   while p.i < p.s.len() && (p.s[p.i] == '+' || p.s[p.i] == '-') {
     op := p.s[p.i]
@@ -55,18 +52,18 @@ fn expr(mut p P) i64 !Error +alloc {
     r := term(mut p)?
     v = if op == '+' { v + r } else { v - r }
   }
-  Ok(v)
+  v
 }
 
-fn eval(line Str) i64 !Error +alloc {
-  p := P{s: line.copy(), i: 0}
+fn eval(line Str) int !Error {
+  p := P(line.copy(), 0)
   v := expr(mut p)?
-  if p.i < p.s.len() { return Err(fail(p)) }
-  Ok(v)
+  if p.i < p.s.len() { return fail(p) }
+  v
 }
 
 fn main() {
-  for line in io.read_all().lines() {
+  for line in input().lines() {
     match eval(line) {
       Ok(v) => print(v)
       Err(e) => print("error: {e.msg()}")
