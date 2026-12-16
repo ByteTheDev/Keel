@@ -35,7 +35,9 @@ fn examples_resolve() {
     for name in example_names() {
         let mut diags = Diags::default();
         let p = load(&example_inputs(&name), &mut diags);
-        let _info = keel::typeck::check(&p, &mut diags);
+        let info = keel::typeck::check(&p, &mut diags);
+        keel::effects::check(&p, &info, &mut diags);
+        keel::ownck::check(&p, &info, &mut diags);
         for d in diags.sorted() {
             failures.push(d.render(&p.sm));
         }

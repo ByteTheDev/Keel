@@ -53,7 +53,7 @@ fn Lru.put(mut self, key Str, val i64) +alloc {
       j
     }
     None => {
-      self.nodes.push(e)
+      self.nodes.push(own e)
       self.nodes.len() - 1
     }
   }
