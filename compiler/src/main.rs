@@ -11,12 +11,19 @@ const USAGE: &str = "usage: keel <command> [args]
   emit-c <file.kl> [--test]  print the generated C";
 
 fn front(path: &str, tests: bool, json: bool) -> Checked {
+    front_with(path, tests, json, false)
+}
+
+fn front_with(path: &str, tests: bool, json: bool, need_main: bool) -> Checked {
     let inputs = driver::inputs_for(path, tests).unwrap_or_else(|e| {
         eprintln!("error: {}", e);
         exit(2)
     });
     let mut diags = Diags::default();
     let c = driver::check(&inputs, &mut diags);
+    if need_main && !diags.has_errors() {
+        driver::require_main(&c, &mut diags);
+    }
     let ds = diags.sorted();
     for d in &ds {
         if json {
@@ -32,7 +39,7 @@ fn front(path: &str, tests: bool, json: bool) -> Checked {
 }
 
 fn build(path: &str, tests: bool, out: &std::path::Path) {
-    let c = front(path, tests, false);
+    let c = front_with(path, tests, false, !tests);
     let (src, db) = driver::emit_c(&c, tests);
     if let Err(e) = driver::compile_c(&src, db, out) {
         eprintln!("error: {}", e);

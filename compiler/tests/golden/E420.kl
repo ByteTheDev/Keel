@@ -1,0 +1,3 @@
+fn main() {
+  v := Vec<i64, i64>.new()
+}

@@ -1,0 +1,6 @@
+struct P { x i64, y i64 }
+
+fn main() {
+  p := P{x: 1}
+  print(p.x)
+}

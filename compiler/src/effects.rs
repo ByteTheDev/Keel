@@ -65,7 +65,12 @@ impl<'a> Ec<'a> {
         if self.contract {
             return;
         }
-        let missing = eff & !self.allowed & !self.reported;
+        let mut missing = eff & !self.allowed & !self.reported;
+        // any declared effect implies +alloc (§7.3): when another effect is missing or already
+        // reported for this function, its fix covers allocation too
+        if (missing | self.reported) & !E_ALLOC != 0 {
+            missing &= !E_ALLOC;
+        }
         if missing == 0 {
             return;
         }
@@ -278,12 +283,13 @@ impl<'a> Ec<'a> {
                 }
             }
             ExprKind::Unsafe { body, .. } => {
-                if self.allowed & E_UNSAFE == 0 && !self.contract {
+                if self.allowed & E_UNSAFE == 0 && self.reported & E_UNSAFE == 0 && !self.contract {
                     let mut d = Diag::new("E302", e.span, format!("unsafe block requires +unsafe on {}", self.fn_name));
                     if self.sig_end != Span::default() {
                         d = d.fix(" +unsafe", self.sig_end);
                     }
                     self.diags.push(d);
+                    self.reported |= E_UNSAFE;
                 }
                 self.used |= E_UNSAFE;
                 let saved = self.in_unsafe;

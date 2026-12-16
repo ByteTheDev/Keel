@@ -1,0 +1,7 @@
+fn main() {
+  names := ["ada", "bob"]
+  for n in names {
+    owned := n
+    print(owned)
+  }
+}

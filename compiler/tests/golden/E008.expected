@@ -1,0 +1,1 @@
+E008 E008.kl:1:8 '->' is not used before the return type | fix: delete it

@@ -1,0 +1,7 @@
+struct P { name Str }
+
+fn main() {
+  p := P{name: "a"}
+  n := p.name
+  print(n)
+}

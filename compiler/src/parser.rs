@@ -55,6 +55,12 @@ struct Parser<'a> {
 
 type PResult<X> = Result<X, ()>;
 
+impl<'a> Parser<'a> {
+    fn src_of(&self, sp: Span) -> &'a str {
+        &self.src[sp.lo as usize..sp.hi as usize]
+    }
+}
+
 fn is_prim(s: &str) -> bool {
     matches!(s, "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "f32" | "f64" | "bool" | "ptr")
 }
@@ -961,13 +967,26 @@ impl<'a> Parser<'a> {
             let opsp = self.bump().span;
             self.skip_nl();
             let rhs = self.bin(prec + 1)?;
+            let _ = opsp;
             if op.is_cmp() {
                 if let Some((op2, 3)) = self.binop_info() {
+                    // `a < b < c`: report, then recover as `a < b && b < c` (the fix)
                     let sp = self.span();
-                    self.diags.push(Diag::new("E012", sp, format!("comparisons cannot be chained ('{}' after '{}')", op2.text(), op.text())));
+                    self.bump();
+                    self.skip_nl();
+                    let third = self.bin(prec + 1)?;
+                    let whole = lhs.span.to(third.span);
+                    let fix = format!("{} {} {} && {} {} {}", self.src_of(lhs.span), op.text(), self.src_of(rhs.span), self.src_of(rhs.span), op2.text(), self.src_of(third.span));
+                    self.diags.push(Diag::new("E012", sp, format!("comparisons cannot be chained ('{}' after '{}')", op2.text(), op.text())).fix(fix, whole));
+                    let mid = rhs.clone();
+                    let l1 = lhs.span.to(rhs.span);
+                    let left = self.mk(ExprKind::Binary(op, Box::new(lhs), Box::new(rhs)), l1);
+                    let r1 = mid.span.to(third.span);
+                    let right = self.mk(ExprKind::Binary(op2, Box::new(mid), Box::new(third)), r1);
+                    lhs = self.mk(ExprKind::Binary(BinOp::And, Box::new(left), Box::new(right)), whole);
+                    continue;
                 }
             }
-            let _ = opsp;
             let sp = lhs.span.to(rhs.span);
             lhs = self.mk(ExprKind::Binary(op, Box::new(lhs), Box::new(rhs)), sp);
         }
