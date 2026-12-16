@@ -1,0 +1,7 @@
+fn keep(own s Str) Str { s }
+
+fn f(s Str) Str {
+  keep(own s)
+}
+
+fn main() { print(f("x")) }

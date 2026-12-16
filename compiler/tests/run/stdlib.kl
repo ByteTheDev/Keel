@@ -1,0 +1,162 @@
+// Standard library v0 conformance: every function of SPEC.md §17 is called and checked.
+fn less(a i64, b i64) bool { a > b }
+
+fn strs() +alloc {
+  s := "  Hello, World  "
+  t := s.trim()
+  assert t == "Hello, World"
+  assert t.len() == 12 && !t.is_empty() && "".is_empty()
+  assert t.contains("World") && !t.contains("world")
+  assert t.starts_with("Hell") && t.ends_with("ld")
+  assert t.find("o") == Some(4) && t.find("z") == None
+  assert t.split(", ") == ["Hello", "World"]
+  assert "a\r\nb\nc".lines() == ["a", "b", "c"]
+  assert t.upper() == "HELLO, WORLD" && t.lower() == "hello, world"
+  assert t.replace("l", "L") == "HeLLo, WorLd"
+  assert "ab".repeat(3) == "ababab"
+  assert "-42".int() == Some(-42) && "4x".int() == None && "".int() == None
+  assert "2.5".float() == Some(2.5) && "x".float() == None
+  assert "hi".bytes() == [104, 105]
+  u := "ab"
+  u.push("cd")
+  assert u == "abcd" && u[0] == 97 && u[1..3] == "bc" && u[2..] == "cd" && u[..1] == "a"
+  assert u + "!" == "abcd!"
+  assert "7"[0].is_digit() && "q"[0].is_alpha() && " "[0].is_space() && !"q"[0].is_digit()
+}
+
+fn vecs() +alloc {
+  v := Vec<i64>.new()
+  assert v.is_empty() && v.len() == 0 && v.first() == None
+  v.push(3)
+  v.push(1)
+  v.push(2)
+  assert v.get(1) == Some(1) && v.get(9) == None && v.first() == Some(3) && v.last() == Some(2)
+  assert v.pop() == Some(2) && v.len() == 2
+  v.insert(0, 9)
+  assert v == [9, 3, 1]
+  assert v.remove(1) == 3 && v == [9, 1]
+  v.extend([5, 4])
+  v.swap(0, 1)
+  assert v == [1, 9, 5, 4]
+  v.reverse()
+  assert v == [4, 5, 9, 1]
+  v.sort()
+  assert v == [1, 4, 5, 9]
+  v.sort_by(less)
+  assert v == [9, 5, 4, 1]
+  assert v.contains(5) && !v.contains(7) && v.find(4) == Some(2) && v.find(7) == None
+  v.truncate(2)
+  assert v == [9, 5]
+  v.clear()
+  assert v.is_empty()
+  assert ["a", "b", "c"].join("-") == "a-b-c"
+  w := [1, 2, 3, 4]
+  view s in w[1..3] {
+    assert s.len() == 2 && s[0] == 2 && s.contains(3) && s.find(3) == Some(1)
+    assert s.copy() == [2, 3]
+  }
+  b := [1, 2, 3, 4, 5, 6, 7, 8]
+  assert b.u16le(0) == 513 && b.u16be(0) == 258
+  assert b.u32le(0) == 67305985 && b.u32be(0) == 16909060
+  assert b.u64le(0) == 578437695752307201 && b.u64be(0) == 72623859790382856
+  assert [104, 105].text() == Some("hi") && [255].text() == None
+}
+
+fn maps() +alloc {
+  m := Map<Str, i64>.new()
+  assert m.is_empty() && m.len() == 0
+  m["b"] = 2
+  m["a"] = 1
+  m["b"] = 3
+  assert m.len() == 2 && m["b"] == 3 && m.get("a") == Some(1) && m.get("z") == None
+  assert m.contains("a") && !m.contains("z")
+  assert m.keys() == ["b", "a"] && m.values() == [3, 1]
+  ks := ""
+  for k, v in m { ks.push("{k}{v}") }
+  assert ks == "b3a1"
+  assert m.remove("b") == Some(3) && m.remove("b") == None
+  m.clear()
+  assert m.is_empty()
+  s := Set<i64>.new()
+  assert s.insert(2) && s.insert(1) && !s.insert(2)
+  assert s.len() == 2 && !s.is_empty() && s.contains(1) && !s.contains(5)
+  assert s.items() == [2, 1]
+  t := 0
+  for x in s { t += x }
+  assert t == 3
+  assert s.remove(2) && !s.remove(2) && s.len() == 1
+}
+
+fn options() +alloc {
+  a := Some(1)
+  n := None
+  assert a.copy().or(5) == 1 && n.copy().or(5) == 5
+  assert a.copy().unwrap() == 1
+  assert a.is_some() && n.is_none()
+  r := n.copy().ok_or("missing")
+  assert r.is_err() && r.copy().err() == Some("missing")
+  ok := a.copy().ok_or("x")
+  assert ok.is_ok() && ok.copy().ok() == Some(1) && ok.copy().unwrap() == 1 && ok.copy().or(0) == 1
+  assert r.copy().or(7) == 7 && r.copy().ok() == None
+}
+
+fn numbers() {
+  assert (-5).abs() == 5 && 3.min(4) == 3 && 3.max(4) == 4 && 2.pow(10) == 1024
+  assert (-2.5).abs() == 2.5 && 1.5.min(2.5) == 1.5 && 1.5.max(2.5) == 2.5
+  assert i8(100) == 100 && u8(255) == 255 && i64(2.9) == 2 && f64(3) == 3.0 && u64(7) == 7
+  assert i32(-7) == -7 && u16(65535) == 65535 && f32(1.5) == 1.5
+}
+
+fn modules() +io +fs +time +alloc {
+  assert fmt.fixed(3.14159, 2) == "3.14" && fmt.pad("ab", 4) == "ab  " && fmt.lpad("ab", 4) == "  ab"
+  assert fmt.hex(255) == "ff"
+  assert math.sqrt(16.0) == 4.0 && math.floor(2.7) == 2.0 && math.ceil(2.1) == 3.0 && math.round(2.5) == 3.0
+  assert math.pow(2.0, 3.0) == 8.0 && math.ln(1.0) == 0.0 && math.exp(0.0) == 1.0 && math.pi > 3.14
+  dir := "/tmp/keel-stdlib-{os.env("KEEL_TEST_ID").or("x")}"
+  p := "{dir}.txt"
+  fs.write(p, "one\n").unwrap()
+  fs.append(p, "two\n").unwrap()
+  assert fs.read(p).unwrap() == "one\ntwo\n" && fs.exists(p)
+  fs.write_bytes(p, [1, 2, 3]).unwrap()
+  assert fs.read_bytes(p).unwrap() == [1, 2, 3]
+  fs.remove(p).unwrap()
+  assert !fs.exists(p) && fs.read(p).is_err() && fs.remove(p).is_err()
+  names := fs.list("/").unwrap()
+  assert names.contains("tmp")
+  assert fs.list("/no/such/dir").is_err()
+  t0 := time.mono()
+  time.sleep(2)
+  assert time.mono() - t0 >= 2000000 && time.now() > 1600000000000
+  assert os.args().len() >= 1 && os.env("KEEL_NO_SUCH_VAR") == None
+  io.write("io.write ok\n")
+}
+
+fn jsons() +alloc {
+  j := json.parse(`{"a": [1, 2.5, "x", true, null], "b": {"c": -3}}`).unwrap()
+  assert j.get("a").unwrap().len() == 5 && j.len() == 2
+  assert j.get("a").unwrap().at(0).unwrap().int() == Some(1)
+  assert j.get("a").unwrap().at(1).unwrap().num() == Some(2.5)
+  assert j.get("a").unwrap().at(2).unwrap().text() == Some("x")
+  assert j.get("a").unwrap().at(3).unwrap().bool() == Some(true)
+  assert j.get("b").unwrap().get("c").unwrap().int() == Some(-3)
+  assert j.get("zz") == None && j.get("a").unwrap().at(9) == None
+  o := json.obj()
+  o.set("k", Num(1.0))
+  a := json.arr()
+  a.push(Text("q\"x"))
+  a.push(Null)
+  o.set("l", own a)
+  assert json.encode(o) == `{"k":1,"l":["q\"x",null]}`
+  assert json.parse("[1,").is_err()
+}
+
+fn main() {
+  strs()
+  vecs()
+  maps()
+  options()
+  numbers()
+  modules()
+  jsons()
+  print("stdlib ok")
+}

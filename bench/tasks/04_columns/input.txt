@@ -1,0 +1,60 @@
+e  b
+golf  hotel99  charlie  b  b  alpha
+x  e  alpha  delta-force
+x  foxtrot  e  charlie  b
+delta-force  alpha  e
+   
+delta-force  charlie  e
+foxtrot  b  foxtrot
+golf  x  delta-force  charlie  delta-force  hotel99
+b  x  e
+e
+e  x  delta-force  golf  golf
+e  golf  hotel99  charlie  delta-force
+e  alpha  b
+hotel99
+e  x  x  hotel99  foxtrot  charlie
+delta-force  b  golf  delta-force  hotel99  e
+foxtrot  golf
+foxtrot  x  delta-force  foxtrot  b  alpha
+delta-force  e  delta-force  b  foxtrot  charlie
+hotel99  alpha  alpha
+b  e  foxtrot
+   
+foxtrot
+foxtrot  charlie  golf
+b  e  delta-force  hotel99  e
+e  golf
+charlie  foxtrot  alpha  foxtrot  alpha
+charlie  foxtrot  foxtrot  e
+b  hotel99  delta-force  golf  delta-force
+alpha
+alpha
+charlie  charlie  alpha  x  hotel99  delta-force
+alpha  b  x
+golf  delta-force  hotel99
+delta-force  hotel99
+hotel99  alpha  delta-force  golf
+delta-force  golf  delta-force  hotel99
+alpha  alpha
+   
+e  delta-force  x
+delta-force  golf
+charlie  foxtrot  alpha
+b  golf  alpha
+golf  b  golf  delta-force
+charlie  foxtrot  e  hotel99  foxtrot
+x  delta-force  e  foxtrot
+hotel99  b  e  delta-force
+golf
+charlie  e  alpha  charlie  hotel99
+hotel99  golf  golf  delta-force  alpha
+charlie  alpha
+e  b  golf  golf  delta-force
+alpha  delta-force  charlie  foxtrot  x
+x  hotel99  alpha  b
+b
+   
+x  e  charlie  alpha
+b  x  alpha
+foxtrot  b  b

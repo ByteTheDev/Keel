@@ -1,0 +1,6 @@
+fn f(v Vec<i64>) i64 { v.len() }
+
+fn main() {
+  v := [1]
+  print(f(mut v))
+}

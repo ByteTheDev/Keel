@@ -1,0 +1,10 @@
+enum E1 { A }
+enum E2 { B }
+
+fn f() i64 !E1 { Err(A) }
+
+fn g() i64 !E2 {
+  f()?
+}
+
+fn main() { print(g()) }

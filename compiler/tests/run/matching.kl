@@ -1,0 +1,75 @@
+// Enums, exhaustive match, guards, or-patterns, nested patterns, recursion.
+enum Expr { Num(i64), Add(Expr, Expr), Mul(Expr, Expr), Neg(Expr) }
+
+fn eval(e Expr) i64 {
+  match e {
+    Num(n) => n
+    Add(a, b) => eval(a) + eval(b)
+    Mul(a, b) => eval(a) * eval(b)
+    Neg(x) => -eval(x)
+  }
+}
+
+fn show(e Expr) Str +alloc {
+  match e {
+    Num(n) if n < 0 => "({n})"
+    Num(n) => "{n}"
+    Add(a, b) => "({show(a)} + {show(b)})"
+    Mul(a, b) => "{show(a)} * {show(b)}"
+    Neg(x) => "-{show(x)}"
+  }
+}
+
+enum Tok { Word(Str), Int(i64), Sym(u8), End }
+
+fn classify(t Tok) Str +alloc {
+  match t {
+    Word(w) if w.len() > 3 => "long word {w}"
+    Word(w) => "word {w}"
+    Int(0) | Int(1) => "bit"
+    Int(n) => "int {n}"
+    Sym('+') | Sym('-') => "additive"
+    Sym(c) => "sym {c}"
+    End => "end"
+  }
+}
+
+fn grade(n i64) Str {
+  match n {
+    100 => "perfect"
+    a if a >= 90 && a < 100 => "A"
+    b if b >= 0 && b < 90 => "below"
+    _ => "invalid"
+  }
+}
+
+fn take_word(own t Tok) Str {
+  match own t {
+    Word(w) => w
+    _ => ""
+  }
+}
+
+fn main() {
+  e := Add(Num(2), Mul(Num(3), Neg(Num(-4))))
+  print("{show(e)} = {eval(e)}")
+  for t in [Word("hi"), Word("hello"), Int(1), Int(7), Sym('+'), Sym('*'), End] {
+    print(classify(t))
+  }
+  print("{grade(100)} {grade(95)} {grade(3)} {grade(-1)}")
+  o := Some(Some(3))
+  match o {
+    Some(Some(x)) if x > 2 => print("deep {x}")
+    Some(_) => print("shallow")
+    None => print("none")
+  }
+  r := match "12".int() {
+    Some(n) => n * 2
+    None => 0
+  }
+  print(r)
+  w := take_word(Word("moved"))
+  print(w)
+  b := e == Add(Num(2), Mul(Num(3), Neg(Num(-4))))
+  print("{b} {e}")
+}

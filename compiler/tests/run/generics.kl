@@ -1,0 +1,77 @@
+// Generic structs, methods, bounds, function values, monomorphization over several types.
+struct Pair<A, B> { a A, b B }
+
+fn Pair<A, B>.swap(self) Pair<B, A> { Pair{a: self.b.copy(), b: self.a.copy()} }
+
+struct Counter<K> { m Map<K, i64> }
+
+fn Counter<K: Hash>.new() Counter<K> { Counter{m: Map.new()} }
+fn Counter<K: Hash>.add(mut self, own k K) +alloc {
+  if self.m.contains(k) {
+    self.m[k] += 1
+  } else {
+    self.m[k] = 1
+  }
+}
+fn Counter<K: Hash>.get(self, k K) i64 { self.m.get(k).or(0) }
+
+trait Area {
+  fn area(self) f64
+}
+
+struct Sq { s f64 }
+struct Ci { r f64 }
+fn Sq.area(self) f64 { self.s * self.s }
+fn Ci.area(self) f64 { 3.0 * self.r * self.r }
+
+fn sum_area<T: Area>(xs Vec<T>) f64 {
+  t := 0.0
+  for x in xs { t += x.area() }
+  t
+}
+
+fn apply(f fn(i64) i64, x i64) i64 { f(x) }
+fn twice(x i64) i64 { x * 2 }
+fn inc(x i64) i64 { x + 1 }
+
+fn map_all<T, U>(v Vec<T>, f fn(T) U) Vec<U> +alloc {
+  out := Vec<U>.new()
+  for x in v { out.push(f(x)) }
+  out
+}
+
+fn strlen(s Str) i64 { s.len() }
+
+fn max_of<T: Ord>(a T, b T) T {
+  if a > b { a.copy() } else { b.copy() }
+}
+
+fn main() {
+  p := Pair{a: 1, b: "one"}
+  q := p.swap()
+  print("{q.a} {q.b}")
+  c := Counter<Str>.new()
+  for w in ["x", "y", "x"] { c.add(w.copy()) }
+  print("{c.get("x")} {c.get("y")} {c.get("z")}")
+  ci := Counter<i64>.new()
+  ci.add(5)
+  ci.add(5)
+  print(ci.get(5))
+  print("{sum_area([Sq{s: 2.0}, Sq{s: 1.0}])} {sum_area([Ci{r: 1.0}])}")
+  fs := [twice, inc]
+  for f in fs { print(apply(f, 10)) }
+  print(map_all(["a", "bcd"], strlen))
+  print(map_all([1, 2], twice))
+  print("{max_of(3, 7)} {max_of("b", "a")} {max_of(1.5, -1.0)}")
+  g := inc
+  print(g(g(0)))
+  print(map_all_alloc(["x"], bracket))
+}
+
+fn bracket(s Str) Str +alloc { "<{s}>" }
+
+fn map_all_alloc<T, U>(v Vec<T>, f fn(T) U +alloc) Vec<U> +alloc {
+  out := Vec<U>.new()
+  for x in v { out.push(f(x)) }
+  out
+}

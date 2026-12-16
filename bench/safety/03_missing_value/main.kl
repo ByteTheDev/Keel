@@ -1,0 +1,9 @@
+struct User {
+  name Str
+}
+
+fn main() {
+  users := Map<Str, User>.new()
+  u := users.get("ann")
+  print(u.name)
+}

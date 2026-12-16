@@ -1,0 +1,78 @@
+struct Edge {
+  to i64
+  w i64
+}
+
+struct Item {
+  d i64
+  v i64
+}
+
+fn push(mut heap Vec<Item>, it Item) +alloc {
+  heap.push(it)
+  i := heap.len() - 1
+  while i > 0 && heap[(i - 1) / 2].d > heap[i].d {
+    heap.swap(i, (i - 1) / 2)
+    i = (i - 1) / 2
+  }
+}
+
+fn pop(mut heap Vec<Item>) Item +alloc {
+  top := heap[0]
+  last := heap.pop().unwrap()
+  if heap.is_empty() { return top }
+  heap[0] = last
+  i := 0
+  while true {
+    l := 2 * i + 1
+    m := i
+    if l < heap.len() && heap[l].d < heap[m].d { m = l }
+    if l + 1 < heap.len() && heap[l + 1].d < heap[m].d { m = l + 1 }
+    if m == i { break }
+    heap.swap(i, m)
+    i = m
+  }
+  top
+}
+
+fn main() {
+  lines := io.read_all().lines()
+  head := lines[0].split(" ")
+  n := head[0].int().unwrap()
+  adj := Vec<Vec<Edge>>.new()
+  for _ in 0..n { adj.push(Vec<Edge>.new()) }
+  for i in 1..lines.len() {
+    f := lines[i].split(" ")
+    u := f[0].int().unwrap()
+    v := f[1].int().unwrap()
+    w := f[2].int().unwrap()
+    adj[u].push(Edge{to: v, w})
+    adj[v].push(Edge{to: u, w})
+  }
+  inf := -1
+  dist := Vec<i64>.new()
+  for _ in 0..n { dist.push(inf) }
+  dist[0] = 0
+  heap := [Item{d: 0, v: 0}]
+  while !heap.is_empty() {
+    it := pop(mut heap)
+    if it.d > dist[it.v] { continue }
+    for e in adj[it.v] {
+      nd := it.d + e.w
+      if dist[e.to] == inf || nd < dist[e.to] {
+        dist[e.to] = nd
+        push(mut heap, Item{d: nd, v: e.to})
+      }
+    }
+  }
+  total := 0
+  for d in dist {
+    if d == inf {
+      print("INF")
+    } else {
+      print(d)
+      total += d
+    }
+  }
+  print("total {total}")
+}

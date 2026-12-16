@@ -1,0 +1,5 @@
+fn main() {
+  balance := 9223372036854775807
+  balance += os.args().len()
+  print(if balance < 0 { "BUG" } else { "ok" })
+}

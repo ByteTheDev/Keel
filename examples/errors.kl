@@ -1,0 +1,35 @@
+// Error handling: a custom error enum, `?` propagation, and automatic lifting of Error.
+enum AppErr { Io(Error), Parse(Str), Range(i64) }
+
+fn parse_line(line Str) i64 !AppErr +alloc {
+  t := line.trim()
+  n := match t.int() {
+    Some(v) => v
+    None => return Err(Parse("not a number: '{t}'"))
+  }
+  if n < 0 || n > 100 { return Err(Range(n)) }
+  n
+}
+
+fn sum_file(path Str) i64 !AppErr +fs {
+  text := fs.read(path)?
+  total := 0
+  for line in text.lines() {
+    if line.trim().len() > 0 { total += parse_line(line)? }
+  }
+  total
+}
+
+fn main() {
+  fs.write("/tmp/keel_ok.txt", "1\n2\n 3 \n").unwrap()
+  fs.write("/tmp/keel_bad.txt", "1\nx\n").unwrap()
+  fs.write("/tmp/keel_big.txt", "7\n500\n").unwrap()
+  for p in ["/tmp/keel_ok.txt", "/tmp/keel_bad.txt", "/tmp/keel_big.txt", "/tmp/keel_none.txt"] {
+    match sum_file(p) {
+      Ok(n) => print("{p}: sum {n}")
+      Err(Io(NotFound(_))) => print("{p}: missing")
+      Err(Parse(m)) => print("{p}: {m}")
+      Err(e) => print("{p}: {e}")
+    }
+  }
+}

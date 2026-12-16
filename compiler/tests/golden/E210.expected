@@ -1,0 +1,1 @@
+E210 E210.kl:5:8 cannot move out of field or element 'p.name' | fix: p.name.copy()

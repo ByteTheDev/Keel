@@ -1,0 +1,14 @@
+// Floating-point math.
+
+pi := 3.141592653589793
+e := 2.718281828459045
+
+extern "rt" fn sqrt(x f64) f64
+extern "rt" fn floor(x f64) f64
+extern "rt" fn ceil(x f64) f64
+extern "rt" fn round(x f64) f64
+extern "rt" fn pow(x f64, y f64) f64
+extern "rt" fn ln(x f64) f64
+extern "rt" fn exp(x f64) f64
+extern "rt" fn sin(x f64) f64
+extern "rt" fn cos(x f64) f64

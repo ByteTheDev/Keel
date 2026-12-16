@@ -1,0 +1,3 @@
+extern "rust" fn foo() i64
+
+fn main() { }

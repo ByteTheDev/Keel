@@ -1,0 +1,4 @@
+fn main() {
+  d := db.open(":memory:").unwrap()
+  e := d.copy()
+}

@@ -1,0 +1,40 @@
+// SQLite-backed user store: schema, insert, query, update, delete.
+struct User { id i64, name Str, email Str }
+
+fn User.from_row(own r Row) User {
+  User{id: r.int("id"), name: r.text("name"), email: r.text("email")}
+}
+
+fn create(mut d Db, name Str, email Str) i64 !Error +db {
+  d.exec("INSERT INTO users(name, email) VALUES(?, ?)", [Text(name.copy()), Text(email.copy())])?
+  d.last_id()
+}
+
+fn load_user(id i64, mut db Db) User !Error +db {
+  row := db.one("SELECT * FROM users WHERE id=?", [Int(id)])?
+  User.from_row(own row)
+}
+
+fn rename(mut d Db, id i64, name Str) !Error +db {
+  n := d.exec("UPDATE users SET name=? WHERE id=?", [Text(name.copy()), Int(id)])?
+  if n == 0 { return Err(NotFound("user {id}")) }
+}
+
+fn main() !Error {
+  d := db.open(":memory:")?
+  d.exec(`CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL)`, [])?
+  a := create(mut d, "ada", "ada@example.com")?
+  b := create(mut d, "linus", "linus@example.com")?
+  rename(mut d, b, "torvalds")?
+  for r in d.query("SELECT * FROM users ORDER BY id", [])? {
+    u := User.from_row(r.copy())
+    print("{u.id}: {u.name} <{u.email}>")
+  }
+  match load_user(99, mut d) {
+    Ok(u) => print("unexpected {u.name}")
+    Err(e) => print("lookup 99: {e}")
+  }
+  d.exec("DELETE FROM users WHERE id=?", [Int(a)])?
+  left := d.query("SELECT * FROM users", [])?
+  print("remaining: {left.len()}")
+}

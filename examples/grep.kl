@@ -1,0 +1,29 @@
+// grep: prints the lines of a file that contain a pattern, with line numbers.
+// usage: grep <pattern> <file> [-i]      exit status: 0 found, 1 not found, 2 error
+fn matches(line Str, pat Str, fold bool) bool +alloc {
+  if fold { line.lower().contains(pat.lower()) } else { line.contains(pat) }
+}
+
+fn main() {
+  args := os.args()
+  if args.len() < 3 {
+    log("usage: grep <pattern> <file> [-i]")
+    os.exit(2)
+  }
+  fold := args.len() > 3 && args[3] == "-i"
+  text := match fs.read(args[2]) {
+    Ok(t) => t
+    Err(e) => {
+      log("grep: {e}")
+      os.exit(2)
+    }
+  }
+  found := 0
+  for n, line in text.lines() {
+    if matches(line, args[1], fold) {
+      print("{n + 1}: {line}")
+      found += 1
+    }
+  }
+  if found == 0 { os.exit(1) }
+}

@@ -1,0 +1,1 @@
+E505 lib/util.kl:1:1 module 'util' is defined twice (also E505.kl); a module is named by its file stem, so rename one file

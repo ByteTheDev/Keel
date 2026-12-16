@@ -1,0 +1,19 @@
+; global settings
+name = demo
+debug=true
+
+[server]
+host = example.com
+port=8080
+  timeout = 30  
+[db]
+user = admin
+password = a=b=c
+this is not valid
+[ ]
+= nothing
+[server]
+port = 9090
+# done
+[broken
+empty =

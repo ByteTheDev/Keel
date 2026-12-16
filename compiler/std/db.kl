@@ -1,0 +1,84 @@
+// SQLite databases. Db is a resource: it cannot be copied and closes when dropped.
+// Val and Row are in the prelude.
+
+extern "rt" fn _open(path Str, mut err Str) Db +db
+extern "rt" fn Db._prepare(mut self, sql Str, mut err Str) bool +db
+extern "rt" fn Db._bind_null(mut self, i i64) +db
+extern "rt" fn Db._bind_int(mut self, i i64, v i64) +db
+extern "rt" fn Db._bind_real(mut self, i i64, v f64) +db
+extern "rt" fn Db._bind_text(mut self, i i64, v Str) +db
+extern "rt" fn Db._step(mut self, mut err Str) i64 +db
+extern "rt" fn Db._ncols(self) i64 +db
+extern "rt" fn Db._col_name(self, i i64) Str +db
+extern "rt" fn Db._col_type(self, i i64) i64 +db
+extern "rt" fn Db._col_int(self, i i64) i64 +db
+extern "rt" fn Db._col_real(self, i i64) f64 +db
+extern "rt" fn Db._col_text(self, i i64) Str +db
+extern "rt" fn Db._finish(mut self) +db
+extern "rt" fn Db._changes(self) i64 +db
+
+// Opens (or creates) a database file; ":memory:" is an in-memory database.
+fn open(path Str) Db !Error +db {
+  err := ""
+  d := _open(path, mut err)
+  if err.len() > 0 { return Err(Other(err)) }
+  d
+}
+
+fn Db._run(mut self, sql Str, args []Val) !Error +db {
+  err := ""
+  if !self._prepare(sql, mut err) { return Err(Invalid(err)) }
+  for i, a in args {
+    match a {
+      Null => self._bind_null(i + 1)
+      Int(n) => self._bind_int(i + 1, n)
+      Real(x) => self._bind_real(i + 1, x)
+      Text(s) => self._bind_text(i + 1, s)
+    }
+  }
+}
+
+fn Db._row(self) Row +db {
+  r := Row{cols: Vec.new(), vals: Vec.new()}
+  for i in 0..self._ncols() {
+    r.cols.push(self._col_name(i))
+    v := match self._col_type(i) {
+      1 => Int(self._col_int(i))
+      2 => Real(self._col_real(i))
+      3 => Text(self._col_text(i))
+      _ => Null
+    }
+    r.vals.push(own v)
+  }
+  r
+}
+
+// Runs a statement and returns the number of rows changed.
+fn Db.exec(mut self, sql Str, args []Val) i64 !Error +db {
+  self._run(sql, args)?
+  err := ""
+  while self._step(mut err) == 1 {}
+  self._finish()
+  if err.len() > 0 { return Err(Other(err)) }
+  self._changes()
+}
+
+// Runs a query and returns all rows.
+fn Db.query(mut self, sql Str, args []Val) Vec<Row> !Error +db {
+  self._run(sql, args)?
+  rows := Vec<Row>.new()
+  err := ""
+  while self._step(mut err) == 1 { rows.push(self._row()) }
+  self._finish()
+  if err.len() > 0 { return Err(Other(err)) }
+  rows
+}
+
+// Runs a query that must return at least one row and returns the first.
+fn Db.one(mut self, sql Str, args []Val) Row !Error +db {
+  rows := self.query(sql, args)?
+  rows.first().ok_or(NotFound("no row for: {sql}"))
+}
+
+// The rowid of the last inserted row.
+extern "rt" fn Db.last_id(self) i64 +db

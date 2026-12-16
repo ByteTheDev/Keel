@@ -1,0 +1,251 @@
+// JSON parsing and encoding. The Json type is in the prelude.
+
+// An empty JSON object.
+fn obj() Json { Obj(Map.new()) }
+
+// An empty JSON array.
+fn arr() Json { Arr(Vec.new()) }
+
+// Parses a JSON document.
+fn parse(s Str) Json !Error +alloc {
+  i := 0
+  v := _value(s, mut i, 0)?
+  _ws(s, mut i)
+  if i != s.len() { return Err(Invalid("json: trailing data at byte {i}")) }
+  v
+}
+
+fn _ws(s Str, mut i i64) {
+  while i < s.len() && s[i].is_space() { i += 1 }
+}
+
+fn _err(s Str, i i64, what Str) Error +alloc {
+  if i >= s.len() { return Invalid("json: unexpected end, expected {what}") }
+  Invalid("json: expected {what} at byte {i}")
+}
+
+fn _lit(s Str, mut i i64, word Str) bool {
+  if i + word.len() > s.len() { return false }
+  for k in 0..word.len() {
+    if s[i + k] != word[k] { return false }
+  }
+  i += word.len()
+  true
+}
+
+fn _value(s Str, mut i i64, depth i64) Json !Error +alloc {
+  if depth > 500 { return Err(Invalid("json: nesting too deep")) }
+  _ws(s, mut i)
+  if i >= s.len() { return Err(_err(s, i, "a value")) }
+  c := s[i]
+  if c == '{' {
+    i += 1
+    m := Map<Str, Json>.new()
+    _ws(s, mut i)
+    if i < s.len() && s[i] == '}' {
+      i += 1
+      return Obj(m)
+    }
+    while true {
+      _ws(s, mut i)
+      if i >= s.len() || s[i] != '"' { return Err(_err(s, i, "a string key")) }
+      k := _str(s, mut i)?
+      _ws(s, mut i)
+      if i >= s.len() || s[i] != ':' { return Err(_err(s, i, "':'")) }
+      i += 1
+      v := _value(s, mut i, depth + 1)?
+      m[k] = v
+      _ws(s, mut i)
+      if i < s.len() && s[i] == ',' {
+        i += 1
+      } else if i < s.len() && s[i] == '}' {
+        i += 1
+        return Obj(m)
+      } else {
+        return Err(_err(s, i, "',' or '}'"))
+      }
+    }
+  }
+  if c == '[' {
+    i += 1
+    a := Vec<Json>.new()
+    _ws(s, mut i)
+    if i < s.len() && s[i] == ']' {
+      i += 1
+      return Arr(a)
+    }
+    while true {
+      v := _value(s, mut i, depth + 1)?
+      a.push(own v)
+      _ws(s, mut i)
+      if i < s.len() && s[i] == ',' {
+        i += 1
+      } else if i < s.len() && s[i] == ']' {
+        i += 1
+        return Arr(a)
+      } else {
+        return Err(_err(s, i, "',' or ']'"))
+      }
+    }
+  }
+  if c == '"' { return Text(_str(s, mut i)?) }
+  if _lit(s, mut i, "true") { return Bool(true) }
+  if _lit(s, mut i, "false") { return Bool(false) }
+  if _lit(s, mut i, "null") { return Null }
+  start := i
+  while i < s.len() && (s[i].is_digit() || s[i] == '-' || s[i] == '+' || s[i] == '.' || s[i] == 'e' || s[i] == 'E') { i += 1 }
+  if i == start { return Err(_err(s, i, "a value")) }
+  match s[start..i].float() {
+    Some(x) => Num(x)
+    None => Err(Invalid("json: bad number at byte {start}"))
+  }
+}
+
+fn _hex4(s Str, i i64) ?i64 {
+  if i + 4 > s.len() { return None }
+  n := 0
+  for k in 0..4 {
+    c := s[i + k]
+    d := if c.is_digit() { i64(c - '0') } else if c >= 'a' && c <= 'f' { i64(c - 'a') + 10 } else if c >= 'A' && c <= 'F' { i64(c - 'A') + 10 } else { return None }
+    n = n * 16 + d
+  }
+  n
+}
+
+fn _push_utf8(mut out Str, cp i64) +alloc {
+  if cp < 0x80 {
+    out.push_byte(u8(cp))
+  } else if cp < 0x800 {
+    out.push_byte(u8(0xc0 | (cp >> 6)))
+    out.push_byte(u8(0x80 | (cp & 0x3f)))
+  } else if cp < 0x10000 {
+    out.push_byte(u8(0xe0 | (cp >> 12)))
+    out.push_byte(u8(0x80 | ((cp >> 6) & 0x3f)))
+    out.push_byte(u8(0x80 | (cp & 0x3f)))
+  } else {
+    out.push_byte(u8(0xf0 | (cp >> 18)))
+    out.push_byte(u8(0x80 | ((cp >> 12) & 0x3f)))
+    out.push_byte(u8(0x80 | ((cp >> 6) & 0x3f)))
+    out.push_byte(u8(0x80 | (cp & 0x3f)))
+  }
+}
+
+fn _str(s Str, mut i i64) Str !Error +alloc {
+  i += 1
+  out := ""
+  start := i
+  while i < s.len() {
+    c := s[i]
+    if c == '"' {
+      out.push(s[start..i])
+      i += 1
+      return out
+    }
+    if c == '\\' {
+      out.push(s[start..i])
+      if i + 1 >= s.len() { return Err(_err(s, i, "an escape")) }
+      e := s[i + 1]
+      i += 2
+      match e {
+        'n' => out.push_byte('\n')
+        't' => out.push_byte('\t')
+        'r' => out.push_byte('\r')
+        'b' => out.push_byte(8)
+        'f' => out.push_byte(12)
+        '/' => out.push_byte('/')
+        '\\' => out.push_byte('\\')
+        '"' => out.push_byte('"')
+        'u' => {
+          cp := match _hex4(s, i) {
+            Some(n) => n
+            None => return Err(_err(s, i, "4 hex digits"))
+          }
+          i += 4
+          if cp >= 0xd800 && cp < 0xdc00 && i + 6 <= s.len() && s[i] == '\\' && s[i + 1] == 'u' {
+            match _hex4(s, i + 2) {
+              Some(lo) => {
+                if lo >= 0xdc00 && lo < 0xe000 {
+                  cp = 0x10000 + ((cp - 0xd800) << 10) + (lo - 0xdc00)
+                  i += 6
+                }
+              }
+              None => {}
+            }
+          }
+          _push_utf8(mut out, cp)
+        }
+        _ => return Err(_err(s, i - 1, "a valid escape"))
+      }
+      start = i
+    } else {
+      i += 1
+    }
+  }
+  Err(_err(s, i, "'\"'"))
+}
+
+// Encodes a JSON value compactly.
+fn encode(j Json) Str +alloc {
+  out := ""
+  _enc(j, mut out)
+  out
+}
+
+fn _enc(j Json, mut out Str) +alloc {
+  match j {
+    Null => out.push("null")
+    Bool(b) => out.push(if b { "true" } else { "false" })
+    Num(n) => {
+      if n != n || n - n != 0.0 {
+        out.push("null")
+      } else if n >= -9007199254740992.0 && n <= 9007199254740992.0 && f64(i64(n)) == n {
+        out.push("{i64(n)}")
+      } else {
+        out.push("{n}")
+      }
+    }
+    Text(s) => _enc_str(s, mut out)
+    Arr(a) => {
+      out.push("[")
+      for i, x in a {
+        if i > 0 { out.push(",") }
+        _enc(x, mut out)
+      }
+      out.push("]")
+    }
+    Obj(m) => {
+      out.push("\{")
+      first := true
+      for k, v in m {
+        if !first { out.push(",") }
+        first = false
+        _enc_str(k, mut out)
+        out.push(":")
+        _enc(v, mut out)
+      }
+      out.push("\}")
+    }
+  }
+}
+
+fn _enc_str(s Str, mut out Str) +alloc {
+  out.push_byte('"')
+  start := 0
+  for i in 0..s.len() {
+    c := s[i]
+    if c == '"' || c == '\\' || c < 0x20 {
+      out.push(s[start..i])
+      match c {
+        '"' => out.push("\\\"")
+        '\\' => out.push("\\\\")
+        '\n' => out.push("\\n")
+        '\t' => out.push("\\t")
+        '\r' => out.push("\\r")
+        _ => out.push("\\u00{fmt.hex(i64(c) >> 4)}{fmt.hex(i64(c) & 15)}")
+      }
+      start = i + 1
+    }
+  }
+  out.push(s[start..])
+  out.push_byte('"')
+}

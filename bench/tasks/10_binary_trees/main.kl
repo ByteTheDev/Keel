@@ -1,0 +1,31 @@
+enum Tree {
+  Leaf
+  Node(Tree, Tree)
+}
+
+fn make(d i64) Tree +alloc {
+  if d == 0 { return Node(Leaf, Leaf) }
+  Node(make(d - 1), make(d - 1))
+}
+
+fn count(t Tree) i64 {
+  match t {
+    Leaf => 0
+    Node(l, r) => 1 + count(l) + count(r)
+  }
+}
+
+fn main() {
+  max := io.read_all().trim().int().unwrap()
+  print("stretch {max + 1} nodes {count(make(max + 1))}")
+  long := make(max)
+  d := 4
+  while d <= max {
+    iters := 1 << (max - d + 4)
+    total := 0
+    for _ in 0..iters { total += count(make(d)) }
+    print("{iters} trees depth {d} nodes {total}")
+    d += 2
+  }
+  print("long-lived {max} nodes {count(long)}")
+}

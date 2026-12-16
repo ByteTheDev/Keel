@@ -1,0 +1,60 @@
+// Option/Result, ?, lifting of Error, helpers, custom error enums.
+enum AppErr { Parse(Str), Range(i64) }
+
+fn parse(s Str) i64 !AppErr +alloc {
+  n := s.int().ok_or(Parse("bad '{s}'"))?
+  if n > 100 { return Err(Range(n)) }
+  n
+}
+
+fn sum(xs Vec<Str>) i64 !AppErr +alloc {
+  t := 0
+  for x in xs { t += parse(x)? }
+  t
+}
+
+fn first_even(v Vec<i64>) ?i64 {
+  for x in v {
+    if x % 2 == 0 { return x }
+  }
+  None
+}
+
+fn half(n i64) ?i64 {
+  if n % 2 != 0 { return None }
+  n / 2
+}
+
+fn quarter(n i64) ?i64 {
+  h := half(n)?
+  half(h)
+}
+
+fn read_cfg(path Str) Str !Error +fs {
+  fs.read(path)?
+}
+
+fn main() {
+  print(sum(["1", "2", "3"]))
+  print(sum(["1", "x"]))
+  print(sum(["1", "500"]))
+  print("{first_even([1, 3, 4, 6])} {first_even([1])}")
+  print("{quarter(8)} {quarter(6)} {quarter(3)}")
+  print("{Some(1).or(5)} {half(3).or(5)} {parse("7").or(0)} {parse("z").or(0)}")
+  print("{parse("9").ok()} {parse("x").ok()}")
+  r := read_cfg("/definitely/not/here")
+  match r {
+    Ok(_) => print("??")
+    Err(NotFound(p)) => print("not found: {p}")
+    Err(e) => print("other: {e}")
+  }
+  o := Option<Str>.None
+  print(o == None)
+  o = "set"
+  print("{o} {o != None}")
+  v := Some([1, 2])
+  match v {
+    Some(xs) => print(xs.len())
+    None => {}
+  }
+}

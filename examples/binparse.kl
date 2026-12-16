@@ -1,0 +1,66 @@
+// Binary buffer parsing with zero-copy projections.
+// Format: "KPK1" | version u16le | count u16le | count x (kind u8 | len u16le | payload[len])
+struct Rec { kind u8, size i64, sum u32 }
+
+fn checksum(b []u8) u32 {
+  s := u32(0)
+  for x in b { s = (s * 31 + u32(x)) % 65521 }
+  s
+}
+
+fn parse(buf Vec<u8>) Vec<Rec> !Error +alloc {
+  if buf.len() < 8 { return Err(Invalid("short header")) }
+  count := 0
+  view h in buf[0..8] {
+    if h.u32le(0) != 0x314b504b { return Err(Invalid("bad magic")) }
+    if h.u16le(4) != 1 { return Err(Invalid("unsupported version {h.u16le(4)}")) }
+    count = i64(h.u16le(6))
+  }
+  out := Vec<Rec>.new()
+  off := 8
+  for _ in 0..count {
+    if off + 3 > buf.len() { return Err(Invalid("truncated record header at {off}")) }
+    kind := buf[off]
+    size := i64(buf.u16le(off + 1))
+    start := off + 3
+    if start + size > buf.len() { return Err(Invalid("truncated payload at {off}")) }
+    view p in buf[start..start + size] {
+      out.push(Rec{kind, size, sum: checksum(p)})
+    }
+    off = start + size
+  }
+  if off != buf.len() { return Err(Invalid("{buf.len() - off} trailing bytes")) }
+  out
+}
+
+fn put_u16(mut b Vec<u8>, x i64) +alloc {
+  b.push(u8(x & 0xff))
+  b.push(u8(x >> 8))
+}
+
+fn encode(recs Vec<Str>) Vec<u8> +alloc {
+  b := "KPK1".bytes()
+  put_u16(mut b, 1)
+  put_u16(mut b, recs.len())
+  for i, r in recs {
+    b.push(u8(i % 3))
+    put_u16(mut b, r.len())
+    b.extend(r.bytes())
+  }
+  b
+}
+
+fn main() {
+  buf := encode(["hello", "binary", "world!!"])
+  match parse(buf) {
+    Ok(recs) => {
+      for r in recs { print("kind {r.kind} size {r.size} sum {r.sum}") }
+    }
+    Err(e) => print("error: {e}")
+  }
+  buf.truncate(buf.len() - 2)
+  match parse(buf) {
+    Ok(_) => print("unexpected success")
+    Err(e) => print("truncated buffer rejected: {e}")
+  }
+}

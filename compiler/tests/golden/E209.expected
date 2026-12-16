@@ -1,0 +1,1 @@
+E209 E209.kl:4:10 a slice cannot be stored in a local; use view or .copy() | fix: s.copy()

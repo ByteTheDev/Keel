@@ -1,0 +1,37 @@
+// A list of todo items.
+struct Store { items Vec<Item> }
+struct Item { title Str, done bool }
+
+// An empty store.
+fn Store.new() Store { Store{items: Vec<Item>.new()} }
+
+// Adds an open item.
+fn Store.add(mut self, title Str) +alloc {
+  self.items.push(Item{title: title.copy(), done: false})
+}
+
+// Marks item `i` done; Err if there is no such item.
+fn Store.done(mut self, i i64) !Error +alloc {
+  if i < 0 || i >= self.items.len() { return Err(NotFound("item {i}")) }
+  self.items[i].done = true
+}
+
+fn Store.open_count(self) i64 {
+  n := 0
+  for it in self.items {
+    if !it.done { n += 1 }
+  }
+  n
+}
+
+// One line per item: `[x] title`.
+fn Store.report(self) Vec<Str> +alloc {
+  out := Vec<Str>.new()
+  for it in self.items { out.push(_line(it)) }
+  out
+}
+
+fn _line(it Item) Str +alloc {
+  mark := if it.done { "x" } else { " " }
+  "[{mark}] {it.title}"
+}

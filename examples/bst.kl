@@ -1,0 +1,53 @@
+// Persistent binary search tree: a recursive enum, no Box, no lifetimes, O(1) snapshots.
+enum Tree { Leaf, Node(Tree, i64, Tree) }
+
+fn insert(own t Tree, x i64) Tree +alloc {
+  match own t {
+    Leaf => Node(Leaf, x, Leaf)
+    Node(l, v, r) => {
+      if x < v {
+        Node(insert(own l, x), v, r)
+      } else if x > v {
+        Node(l, v, insert(own r, x))
+      } else {
+        Node(l, v, r)
+      }
+    }
+  }
+}
+
+fn contains(t Tree, x i64) bool {
+  match t {
+    Leaf => false
+    Node(l, v, r) => if x == v { true } else if x < v { contains(l, x) } else { contains(r, x) }
+  }
+}
+
+fn walk(t Tree, mut out Vec<i64>) +alloc {
+  match t {
+    Leaf => {}
+    Node(l, v, r) => {
+      walk(l, mut out)
+      out.push(v)
+      walk(r, mut out)
+    }
+  }
+}
+
+fn depth(t Tree) i64 {
+  match t {
+    Leaf => 0
+    Node(l, _, r) => 1 + depth(l).max(depth(r))
+  }
+}
+
+fn main() {
+  t := Leaf
+  for x in [50, 30, 70, 20, 40, 60, 80, 30] { t = insert(own t, x) }
+  snapshot := t.copy()
+  t = insert(own t, 65)
+  out := Vec<i64>.new()
+  walk(t, mut out)
+  print("sorted: {out}")
+  print("depth {depth(t)}, has 65: {contains(t, 65)}, snapshot has 65: {contains(snapshot, 65)}")
+}

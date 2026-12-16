@@ -1,0 +1,46 @@
+// TCP sockets. Conn and Listener are resources: they cannot be copied and close when dropped.
+
+extern "rt" fn _listen(port i64, mut err i64) Listener +net
+extern "rt" fn _connect(host Str, port i64, mut err i64) Conn +net
+extern "rt" fn Listener._accept(mut self, mut err i64) Conn +net
+extern "rt" fn Conn._read(mut self, max i64, mut err i64) Str +net
+extern "rt" fn Conn._write(mut self, data Str, mut err i64) +net
+
+// Listens on a TCP port on all interfaces.
+fn listen(port i64) Listener !Error +net {
+  err := 0
+  l := _listen(port, mut err)
+  if err != 0 { return Err(_ioerr(err, "listen :{port}")) }
+  l
+}
+
+// Waits for the next connection.
+fn Listener.accept(mut self) Conn !Error +net {
+  err := 0
+  c := self._accept(mut err)
+  if err != 0 { return Err(_ioerr(err, "accept")) }
+  c
+}
+
+// Connects to host:port.
+fn connect(host Str, port i64) Conn !Error +net {
+  err := 0
+  c := _connect(host, port, mut err)
+  if err != 0 { return Err(_ioerr(err, "connect {host}:{port}")) }
+  c
+}
+
+// Reads up to max bytes; "" at end of stream.
+fn Conn.read(mut self, max i64) Str !Error +net {
+  err := 0
+  s := self._read(max, mut err)
+  if err != 0 { return Err(_ioerr(err, "read")) }
+  s
+}
+
+// Writes all of data.
+fn Conn.write(mut self, data Str) !Error +net {
+  err := 0
+  self._write(data, mut err)
+  if err != 0 { return Err(_ioerr(err, "write")) }
+}

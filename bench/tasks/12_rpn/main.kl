@@ -1,0 +1,30 @@
+fn eval(line Str) i64 !Error +alloc {
+  stack := Vec<i64>.new()
+  for tok in line.split(" ") {
+    if tok.is_empty() { continue }
+    if tok == "+" || tok == "-" || tok == "*" || tok == "/" {
+      b := stack.pop().ok_or(Invalid("stack underflow"))?
+      a := stack.pop().ok_or(Invalid("stack underflow"))?
+      if tok == "/" && b == 0 { return Err(Invalid("division by zero")) }
+      stack.push(match tok[0] {
+        '+' => a + b
+        '-' => a - b
+        '*' => a * b
+        _ => a / b
+      })
+    } else {
+      stack.push(tok.int().ok_or(Invalid("bad token {tok}"))?)
+    }
+  }
+  if stack.len() != 1 { return Err(Invalid("expected one value, found {stack.len()}")) }
+  Ok(stack[0])
+}
+
+fn main() {
+  for line in io.read_all().lines() {
+    match eval(line) {
+      Ok(v) => print(v)
+      Err(e) => print("error: {e.msg()}")
+    }
+  }
+}

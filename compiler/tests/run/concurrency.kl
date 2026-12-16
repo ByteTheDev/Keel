@@ -1,0 +1,76 @@
+// spawn/join, channels, locks, and copy-on-write data shared with tasks.
+fn square_all(own v Vec<i64>) Vec<i64> +alloc {
+  out := Vec<i64>.new()
+  for x in v { out.push(x * x) }
+  out
+}
+
+fn producer(own ch Tx<i64>, n i64) +io {
+  for i in 0..n { ch.send(i) }
+}
+
+fn ping(tx Tx<Str>, i i64) +io +alloc {
+  tx.send("ping {i}")
+}
+
+fn adder(counter Lock<i64>, n i64) i64 +io {
+  for _ in 0..n {
+    view mut c in counter { c += 1 }
+  }
+  n
+}
+
+fn checked(x i64) i64 !Error +alloc {
+  if x < 0 { return Err(Invalid("negative {x}")) }
+  x
+}
+
+fn main() {
+  data := [1, 2, 3]
+  t := spawn square_all(own data.copy())
+  print("{data} {t.join()}")
+  tx := Tx<i64>.new(4)
+  ch := tx.receiver()
+  p := spawn producer(own tx, 100)
+  total := 0
+  for x in ch { total += x }
+  p.join()
+  print(total)
+  ptx := Tx<Str>.new(8)
+  msgs := ptx.receiver()
+  pings := Vec<Task<()>>.new()
+  for i in 0..3 { pings.push(spawn ping(ptx.copy(), i)) }
+  ptx.close()
+  for pt in own pings { pt.join() }
+  got := Vec<Str>.new()
+  for s in msgs { got.push(own s) }
+  got.sort()
+  print(got)
+  ltx := Tx<i64>.new(1)
+  lone := ltx.receiver()
+  print(ltx.send(1))
+  lone2 := lone.copy()
+  drop_rx(own lone)
+  drop_rx(own lone2)
+  print(ltx.send(2))
+  counter := Lock.new(0)
+  tasks := Vec<Task<i64>>.new()
+  for _ in 0..8 { tasks.push(spawn adder(counter.copy(), 1000)) }
+  done := 0
+  for tk in own tasks { done += tk.join() }
+  print("{view c in counter { c }} {done}")
+  r1 := spawn checked(5)
+  r2 := spawn checked(-1)
+  print("{r1.join()} {r2.join()}")
+  shared := Lock.new(Map<Str, i64>.new())
+  view mut m in shared { m["k"] = 1 }
+  w := spawn writer(shared.copy())
+  w.join()
+  print(view m in shared { m.copy() })
+}
+
+fn writer(m Lock<Map<Str, i64>>) +io +alloc {
+  view mut x in m { x["w"] = 2 }
+}
+
+fn drop_rx(own c Chan<i64>) {}

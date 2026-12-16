@@ -1,0 +1,15 @@
+// Prints a greeting for each command-line argument (or "world").
+fn greet(name Str) Str +alloc {
+  "hello, {name}!"
+}
+
+fn main() {
+  args := os.args()
+  if args.len() < 2 {
+    print(greet("world"))
+    return
+  }
+  for i, a in args {
+    if i > 0 { print(greet(a)) }
+  }
+}

@@ -1,0 +1,2 @@
+sorted: [20, 30, 40, 50, 60, 65, 70, 80]
+depth 4, has 65: true, snapshot has 65: false

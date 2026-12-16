@@ -1,0 +1,7 @@
+fn take(own s Str) i64 { s.len() }
+
+fn main() {
+  s := "abc".upper()
+  n := take(own s)
+  print(s)
+}

@@ -1,0 +1,300 @@
+ok
+ok
+ok
+ok
+ok
+col 16: unexpected }
+ok
+ok
+ok
+col 2: unexpected ]
+ok
+ok
+col 1: unclosed [
+ok
+ok
+ok
+col 38: unexpected ]
+ok
+ok
+ok
+ok
+col 10: unexpected ]
+ok
+ok
+ok
+ok
+col 25: unexpected }
+col 9: unclosed (
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+col 61: unexpected ]
+col 51: unclosed [
+ok
+ok
+ok
+ok
+ok
+col 61: unexpected )
+ok
+col 2: unexpected }
+ok
+ok
+ok
+ok
+ok
+ok
+col 2: unclosed {
+ok
+ok
+ok
+ok
+ok
+col 22: unclosed (
+ok
+ok
+ok
+ok
+ok
+ok
+col 38: unexpected }
+ok
+ok
+ok
+col 4: unclosed (
+ok
+ok
+ok
+ok
+ok
+ok
+col 32: unexpected }
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+col 39: unclosed {
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+col 10: unexpected }
+ok
+ok
+ok
+col 45: unexpected }
+ok
+ok
+col 13: unexpected ]
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+col 85: unclosed [
+ok
+ok
+ok
+col 5: unexpected ]
+ok
+ok
+ok
+col 3: unclosed {
+ok
+ok
+col 27: unexpected )
+col 10: unexpected }
+ok
+ok
+ok
+ok
+ok
+ok
+col 27: unexpected }
+ok
+col 51: unexpected )
+ok
+ok
+ok
+ok
+col 23: unexpected )
+ok
+ok
+ok
+ok
+ok
+col 1: unexpected ]
+ok
+ok
+ok
+ok
+ok
+col 13: unexpected }
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+col 39: unexpected ]
+ok
+ok
+col 14: unexpected ]
+ok
+ok
+ok
+ok
+ok
+col 26: unexpected )
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+col 4: unexpected ]
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+col 51: unclosed (
+ok
+ok
+col 43: unexpected }
+ok
+col 2: unexpected }
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+col 9: unexpected }
+ok
+ok
+ok
+col 46: unexpected )
+col 11: unexpected )
+ok
+col 54: unexpected )
+ok
+col 33: unexpected )
+ok
+ok
+col 2: unclosed (
+ok
+col 1: unclosed [
+ok
+col 59: unexpected )
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+col 29: unexpected )
+ok
+ok
+ok
+ok
+ok
+col 27: unexpected }
+ok
+ok
+ok
+ok
+col 33: unexpected ]
+ok
+ok
+col 21: unexpected )
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+col 61: unexpected }
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+col 7: unexpected }
+ok
+ok
+ok
+ok
+col 26: unexpected }
+col 46: unexpected }
+col 41: unexpected )
+col 45: unclosed (
+col 42: unclosed {
+ok
+ok
+ok
+ok
+ok
+ok

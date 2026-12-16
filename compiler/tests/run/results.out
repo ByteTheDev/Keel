@@ -1,0 +1,11 @@
+Ok(6)
+Err(Parse("bad 'x'"))
+Err(Range(500))
+Some(4) None
+Some(2) None None
+1 5 7 0
+Some(9) None
+not found: /definitely/not/here
+true
+Some("set") true
+2
