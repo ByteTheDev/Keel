@@ -722,7 +722,11 @@ The compiler emits C11; any optimizing C compiler produces the binary.
   scope exit need no flags.
 * **Threads** are pthreads; `Lock` is a pthread mutex with an owner check; `Chan` is a bounded
   ring buffer with a mutex and two condition variables.
-* No GC, no runtime type information, no hidden allocation outside `+alloc` code.
+* Generic code is monomorphized. Runtime functions shared by every element type (Vec, Map,
+  channel operations) receive a static per-type descriptor (size, alignment, drop, copy, eq,
+  hash, show, cmp); there is no reflection.
+* Panics inside standard-library functions report the location of the user's call.
+* No GC, no hidden allocation outside `+alloc` code.
 
 ---
 
