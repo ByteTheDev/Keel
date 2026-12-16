@@ -23,6 +23,30 @@ cargo test                                             # all compiler tests
 KEEL_SANITIZE=1 cargo test --test run                  # run tests under ASan + UBSan
 ```
 
+### Windows
+
+Install Rust and MSYS2. In the MSYS2 UCRT64 shell, install the C toolchain and SQLite headers
+used to compile the runtime.
+
+```sh
+pacman -S --needed mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-sqlite3
+```
+
+From PowerShell at the repository root, adjust the MSYS2 path if needed.
+
+```powershell
+$env:Path = "C:\msys64\ucrt64\bin;$env:Path"
+$env:KEEL_CC = "gcc"
+Set-Location compiler
+cargo build --release
+.\target\release\keel.exe run ..\examples\hello.kl Ada
+.\target\release\keel.exe test ..\examples\todo
+```
+
+Keep UCRT64's bin directory on PATH when running generated programs so Windows can find
+Winpthreads and, for database programs, SQLite. The C backend targets MinGW-w64 GCC on
+Windows. Rust itself can use the MSVC toolchain.
+
 ## Documents
 
 * [AGENT_GUIDE.md](AGENT_GUIDE.md): everything an agent needs to write Keel, in under 1,500 tokens.

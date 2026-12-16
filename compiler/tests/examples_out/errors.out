@@ -1,4 +1,4 @@
-/tmp/keel_ok.txt: sum 6
-/tmp/keel_bad.txt: not a number: 'x'
-/tmp/keel_big.txt: Range(500)
-/tmp/keel_none.txt: missing
+keel_ok.txt: sum 6
+keel_bad.txt: not a number: 'x'
+keel_big.txt: Range(500)
+keel_none.txt: missing

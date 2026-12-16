@@ -11,7 +11,13 @@
 #include <stdio.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#ifdef _WIN32
+#include <windows.h>
+#include <fcntl.h>
+#include <io.h>
+#else
 #include <sys/wait.h>
+#endif
 #include <time.h>
 #include <unistd.h>
 
@@ -61,6 +67,11 @@ void *k_realloc(void *p, int64_t n) {
 }
 
 void k_init(int argc, char **argv) {
+#ifdef _WIN32
+  _setmode(0, _O_BINARY);
+  _setmode(1, _O_BINARY);
+  _setmode(2, _O_BINARY);
+#endif
   k_argc = argc;
   k_argv = argv;
   /* stdout is line-buffered on a terminal and block-buffered otherwise (pipes, files), so
@@ -806,8 +817,21 @@ int64_t rt_Str_len(KStr self, KLoc l) {
 static int64_t k_find(const uint8_t *h, int64_t hn, const uint8_t *n, int64_t nn) {
   if (nn == 0) return 0;
   if (nn > hn) return -1;
+#ifdef _WIN32
+  const uint8_t *base = h;
+  while (hn >= nn) {
+    const uint8_t *at = memchr(h, *n, (size_t)(hn - nn + 1));
+    if (!at) break;
+    if (!memcmp(at, n, (size_t)nn)) return at - base;
+    int64_t skip = at - h + 1;
+    h += skip;
+    hn -= skip;
+  }
+  return -1;
+#else
   const void *r = memmem(h, (size_t)hn, n, (size_t)nn);
   return r ? (const uint8_t *)r - h : -1;
+#endif
 }
 
 int64_t rt__str_find(KStr s, KStr sub, KLoc l) {
@@ -1557,12 +1581,35 @@ double rt_math_cos(double x, KLoc l) { (void)l; return cos(x); }
 /* Runs each test in a child process so a panic fails only that test. With an argument, runs
  * only tests whose name contains it. */
 int k_run_tests(int n, const char **names, void (**fns)(void), int argc, char **argv) {
+#ifdef _WIN32
+  if (argc == 3 && !strcmp(argv[1], "--keel-child")) {
+    int index = atoi(argv[2]);
+    if (index < 0 || index >= n) return 1;
+    fns[index]();
+    return 0;
+  }
+#endif
   const char *filter = argc > 1 ? argv[1] : NULL;
   int passed = 0, failed = 0;
   for (int i = 0; i < n; i++) {
     if (filter && !strstr(names[i], filter)) continue;
     fflush(stdout);
     fflush(stderr);
+#ifdef _WIN32
+    wchar_t path[32768], cmd[64];
+    DWORD len = GetModuleFileNameW(NULL, path, 32768);
+    swprintf(cmd, 64, L"keel-test --keel-child %d", i);
+    STARTUPINFOW si = { .cb = sizeof si };
+    PROCESS_INFORMATION pi = {0};
+    DWORD code = 1;
+    if (len && len < 32768 && CreateProcessW(path, cmd, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi)) {
+      WaitForSingleObject(pi.hProcess, INFINITE);
+      GetExitCodeProcess(pi.hProcess, &code);
+      CloseHandle(pi.hThread);
+      CloseHandle(pi.hProcess);
+    }
+    if (code == 0) {
+#else
     pid_t pid = fork();
     if (pid == 0) {
       fns[i]();
@@ -1572,6 +1619,7 @@ int k_run_tests(int n, const char **names, void (**fns)(void), int argc, char **
     int st = 0;
     waitpid(pid, &st, 0);
     if (WIFEXITED(st) && WEXITSTATUS(st) == 0) {
+#endif
       printf("ok   %s\n", names[i]);
       passed++;
     } else {
