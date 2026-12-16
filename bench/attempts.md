@@ -1,0 +1,16 @@
+# Attempt log
+
+One row per solution that did not build and pass on the first try. Each row gives the
+diagnostic or wrong output and the fix applied. Solutions not listed passed on the first build.
+Fixes were applied from the diagnostic's `fix` field where it had one.
+
+| Task | Lang | Attempt | Problem | Fix |
+|------|------|---|---------|-----|
+| 01_word_freq | keel | 1 | E102 `i` already declared (reused a loop variable name) | renamed to `k` |
+| 02_csv_dept | keel | 1 | E210 cannot move out of element `lines[i]` | `lines[i].copy()` (the fix field) |
+| 04_columns | keel | 1 | E206 missing `own` for `Vec.push` | `out.push(own t)` (the fix field) |
+| 06_primes | keel | 1 | **compiler bug**: `push(false)` generated `&false` in C (cc error) | fixed in `lower.rs` (`is_c_var`); regression test `tests/run/literal_args.kl` |
+| 09_nbody | keel | 1 | E301 writing into a copy-on-write value needs `+alloc` (in `advance`) | added `+alloc` (the fix field) |
+| 14_ledger | keel | 1 | E003 at `Ok(())`: a Rust habit; Keel `!E` functions succeed by reaching their end. The message was a generic "expected an expression" | deleted `Ok(())`. **Diagnostic improved**: E003 now says "`()` is not a value ... (delete `Ok(())`)" |
+| 14_ledger | rust | 1 | **wrong output**: stale balance on a self-transfer (`transfer ann ann 5` read `to`'s balance before debiting `from`) | re-read the balance after the debit |
+| 15_kv_txn | keel | 1 | E210 cannot move out of element `f[0]`, `f[2]` (2 sites) | `.copy()` (the fix field) |

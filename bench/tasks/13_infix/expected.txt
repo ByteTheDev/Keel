@@ -1,0 +1,14 @@
+7
+9
+7
+56
+3
+error: division by zero
+error: unexpected end
+error: unexpected * at col 5
+error: unexpected ) at col 3
+42
+5
+error: unexpected x at col 7
+132
+error: unexpected end

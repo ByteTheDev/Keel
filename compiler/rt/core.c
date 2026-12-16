@@ -293,7 +293,7 @@ void k_box_take(KBox **bp, void *out, const KType *t) {
 }
 
 void k_box_drop(KBox *b, const KType *t) {
-  if (b && atomic_fetch_sub_explicit(&b->rc, 1, memory_order_acq_rel) == 1) {
+  if (b && k_rc_release(&b->rc)) {
     k_drop_elem(t, b->data);
     free(b);
   }
@@ -312,21 +312,14 @@ static KVec k_vec_alloc(int64_t cap, int64_t size) {
 
 KVec k_vec_new(int64_t cap, const KType *t) { return k_vec_alloc(cap, t->size); }
 
-void k_vec_unique(KVec *vp, const KType *t) {
-  KVec v = *vp;
-  if (!v || atomic_load_explicit(&v->rc, memory_order_acquire) == 1) return;
+KVec k_vec_unique_slow(KVec v, const KType *t) {
   KVec n = k_vec_alloc(v->len, t->size);
   for (int64_t i = 0; i < v->len; i++) k_copy_elem(t, n->data + i * t->size, v->data + i * t->size);
   n->len = v->len;
   k_vec_drop(v, t);
-  *vp = n;
+  return n;
 }
 
-void *k_vec_at_mut(KVec *v, int64_t i, const KType *t, KLoc l) {
-  k_idx(i, k_vec_len(*v), l);
-  k_vec_unique(v, t);
-  return (*v)->data + i * t->size;
-}
 
 static void k_vec_reserve(KVec *vp, int64_t extra, const KType *t) {
   if (!*vp) {
@@ -352,7 +345,7 @@ void k_vec_push(KVec *vp, const void *elem, const KType *t) {
 }
 
 void k_vec_drop(KVec v, const KType *t) {
-  if (v && atomic_fetch_sub_explicit(&v->rc, 1, memory_order_acq_rel) == 1) {
+  if (v && k_rc_release(&v->rc)) {
     if (t->drop)
       for (int64_t i = 0; i < v->len; i++) t->drop(v->data + i * t->size);
     free(v);
@@ -419,9 +412,9 @@ void k_slice_show(KStr *out, KSlice s, const KType *t) {
   k_str_append(out, "]", 1);
 }
 
-void rt_Vec_push(KVec *self, void *x, const KType *T, KLoc l) {
-  (void)l;
-  k_vec_push(self, x, T);
+KVec k_vec_push_slow(KVec v, const void *elem, const KType *t) {
+  k_vec_push(&v, elem, t);
+  return v;
 }
 
 void rt_Vec_pop(void *out, KVec *self, const KType *T, KLoc l) {
@@ -670,7 +663,7 @@ void *k_map_key(KMap m, int64_t i, const KType *K, const KType *V) { return k_en
 void *k_map_val(KMap m, int64_t i, const KType *K, const KType *V) { return k_ent(m, i, K, V) + k_voff(K, V); }
 
 void k_map_drop(KMap m, const KType *K, const KType *V) {
-  if (!m || atomic_fetch_sub_explicit(&m->rc, 1, memory_order_acq_rel) != 1) return;
+  if (!m || !k_rc_release(&m->rc)) return;
   int64_t esz = k_esz(K, V), voff = k_voff(K, V);
   for (int64_t i = 0; i < m->used; i++) {
     uint8_t *e = m->ent + i * esz;
@@ -1129,7 +1122,7 @@ KLock k_lock_copy(KLock k) {
   return k;
 }
 void k_lock_drop(KLock k, const KType *t) {
-  if (k && atomic_fetch_sub_explicit(&k->rc, 1, memory_order_acq_rel) == 1) {
+  if (k && k_rc_release(&k->rc)) {
     if (atomic_load(&k->ordered)) k_lo_forget(k);
     k_drop_elem(t, k->data);
     pthread_mutex_destroy(&k->mu);
@@ -1169,7 +1162,7 @@ KChan rt_Tx_new(int64_t cap, const KType *T, KLoc l) {
   return c;
 }
 static void k_chan_release(KChan c, const KType *T) {
-  if (atomic_fetch_sub_explicit(&c->rc, 1, memory_order_acq_rel) == 1) {
+  if (k_rc_release(&c->rc)) {
     for (int64_t i = 0; i < c->count; i++) k_drop_elem(T, c->buf + ((c->head + i) % c->cap) * T->size);
     pthread_mutex_destroy(&c->mu);
     pthread_cond_destroy(&c->not_empty);
@@ -1266,7 +1259,7 @@ struct KTaskB {
 };
 
 static void k_task_release(KTask t) {
-  if (atomic_fetch_sub_explicit(&t->rc, 1, memory_order_acq_rel) == 1) {
+  if (k_rc_release(&t->rc)) {
     if (!t->joined) k_drop_elem(t->r, t->out);
     free(t);
   }

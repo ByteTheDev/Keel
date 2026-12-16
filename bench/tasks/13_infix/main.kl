@@ -1,0 +1,75 @@
+struct P {
+  s Str
+  i i64
+}
+
+fn skip(mut p P) {
+  while p.i < p.s.len() && p.s[p.i] == ' ' { p.i += 1 }
+}
+
+fn fail(p P) Error +alloc {
+  if p.i >= p.s.len() { return Invalid("unexpected end") }
+  Invalid("unexpected {p.s[p.i..p.i + 1]} at col {p.i + 1}")
+}
+
+fn atom(mut p P) i64 !Error +alloc {
+  skip(mut p)
+  if p.i < p.s.len() && p.s[p.i] == '(' {
+    p.i += 1
+    v := expr(mut p)?
+    skip(mut p)
+    if p.i >= p.s.len() || p.s[p.i] != ')' { return Err(fail(p)) }
+    p.i += 1
+    return Ok(v)
+  }
+  start := p.i
+  while p.i < p.s.len() && p.s[p.i].is_digit() { p.i += 1 }
+  if p.i == start { return Err(fail(p)) }
+  Ok(p.s[start..p.i].int().unwrap())
+}
+
+fn term(mut p P) i64 !Error +alloc {
+  v := atom(mut p)?
+  skip(mut p)
+  while p.i < p.s.len() && (p.s[p.i] == '*' || p.s[p.i] == '/') {
+    op := p.s[p.i]
+    p.i += 1
+    r := atom(mut p)?
+    if op == '*' {
+      v *= r
+    } else if r == 0 {
+      return Err(Invalid("division by zero"))
+    } else {
+      v /= r
+    }
+    skip(mut p)
+  }
+  Ok(v)
+}
+
+fn expr(mut p P) i64 !Error +alloc {
+  v := term(mut p)?
+  while p.i < p.s.len() && (p.s[p.i] == '+' || p.s[p.i] == '-') {
+    op := p.s[p.i]
+    p.i += 1
+    r := term(mut p)?
+    v = if op == '+' { v + r } else { v - r }
+  }
+  Ok(v)
+}
+
+fn eval(line Str) i64 !Error +alloc {
+  p := P{s: line.copy(), i: 0}
+  v := expr(mut p)?
+  if p.i < p.s.len() { return Err(fail(p)) }
+  Ok(v)
+}
+
+fn main() {
+  for line in io.read_all().lines() {
+    match eval(line) {
+      Ok(v) => print(v)
+      Err(e) => print("error: {e.msg()}")
+    }
+  }
+}

@@ -1,0 +1,12 @@
+7
+14
+14
+3
+-3
+error: stack underflow
+error: division by zero
+error: expected one value, found 3
+error: bad token x
+error: expected one value, found 0
+139
+45

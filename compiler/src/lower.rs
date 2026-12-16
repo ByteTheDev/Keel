@@ -1915,7 +1915,7 @@ impl<'l, 'a> Fx<'l, 'a> {
                 match v {
                     V::P(s) => s,
                     V::R(s, id) => {
-                        if id != 0 || s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                        if id != 0 || is_c_var(&s) {
                             s
                         } else {
                             let t = self.ty(e);
@@ -2874,7 +2874,7 @@ impl<'l, 'a> Fx<'l, 'a> {
                     }
                     // an lvalue is needed for pointer passing
                     return match v {
-                        V::R(s, id) if !s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') => {
+                        V::R(s, id) if !is_c_var(&s) => {
                             let n = self.tmp(pt, s);
                             V::R(n, id)
                         }
@@ -3005,7 +3005,7 @@ impl<'l, 'a> Fx<'l, 'a> {
                     let lv = match v {
                         V::P(p) => p.clone(),
                         _ => {
-                            if s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                            if is_c_var(&s) {
                                 s.clone()
                             } else {
                                 self.tmp(pt, s.clone())
@@ -3018,7 +3018,7 @@ impl<'l, 'a> Fx<'l, 'a> {
                 Mode::Mut if slice => s,
                 Mode::Mut => format!("&{}", s),
                 Mode::Own if erased => {
-                    let n = if s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !matches!(v, V::P(_)) { s.clone() } else { self.tmp(pt, s.clone()) };
+                    let n = if is_c_var(&s) && !matches!(v, V::P(_)) { s.clone() } else { self.tmp(pt, s.clone()) };
                     format!("&{}", n)
                 }
                 Mode::Own => s,
@@ -3780,4 +3780,12 @@ mod tests {
         let c = c_of("fn w(n i64) i64 { n }\nfn main() {\n  t := spawn w(2)\n  print(t.join())\n}\n", None);
         assert!(c.contains("ksp_0") && c.contains("KSp0"), "{}", c);
     }
+}
+
+/// True if `s` is a plain C variable name, so `&s` is a valid address. Literals such as
+/// `false`, `true` or `5` are not: they need a temporary first.
+fn is_c_var(s: &str) -> bool {
+    s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !matches!(s, "true" | "false" | "NULL")
 }
