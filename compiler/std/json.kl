@@ -76,7 +76,7 @@ fn _value(s Str, mut i i64, depth i64) Json !Error +alloc {
     }
     while true {
       v := _value(s, mut i, depth + 1)?
-      a.push(v)
+      a.push(own v)
       _ws(s, mut i)
       if i < s.len() && s[i] == ',' {
         i += 1

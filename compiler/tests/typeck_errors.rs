@@ -5,7 +5,9 @@ use keel::driver::{load, Input};
 fn diags(src: &str) -> Vec<String> {
     let mut d = Diags::default();
     let p = load(&[Input::new("t.kl", src, "main", false)], &mut d);
-    let _ = keel::typeck::check(&p, &mut d);
+    let info = keel::typeck::check(&p, &mut d);
+    keel::effects::check(&p, &info, &mut d);
+    keel::ownck::check(&p, &info, &mut d);
     d.sorted().iter().map(|x| x.render(&p.sm)).collect()
 }
 
@@ -126,4 +128,19 @@ fn ambiguous_variant() {
 #[test]
 fn private_names() {
     expect("fn main() {\n  e := _ioerr(2, \"x\")\n}\n", "E109");
+}
+
+#[test]
+fn effects() {
+    let ds = diags("fn f() { print(1) }\nfn main() { f() }\n");
+    assert!(ds.iter().any(|d| d.starts_with("E301") && d.ends_with("fix:  +io")), "{:?}", ds);
+    expect("fn f(n i64) Str { \"n={n}\" }\nfn main() {}\n", "E301");
+    expect("fn f(mut v Vec<i64>) { v[0] = 1 }\nfn main() {}\n", "E301");
+    clean("fn f(mut v Vec<i64>) +alloc { v[0] = 1 }\nfn main() {}\n");
+    expect("extern \"c\" fn labs(x i64) i64\nfn f() i64 { unsafe { labs(1) } reason \"ok\" }\nfn main() {}\n", "E302");
+    expect("extern \"c\" fn labs(x i64) i64\nfn main() {\n  x := labs(1)\n}\n", "E303");
+    clean("fn f() i64 { 5 }\nfn g(x i64) i64 { f() + x }\nfn main() {}\n");
+    expect("fn h(cb fn(i64) +io) { cb(1) }\nfn main() {}\n", "E301");
+    expect("fn h(cb fn(i64)) {}\nfn k(x i64) +io {}\nfn j() { h(k) }\nfn main() {}\n", "E301");
+    clean("fn h(cb fn(i64) +io) +io { cb(1) }\nfn k(x i64) +io {}\nfn main() { h(k) }\n");
 }
