@@ -277,4 +277,36 @@ Phase D: complete the standard library v0 and the C FFI.
 
 ### Next step
 
-Phase E: AGENT_GUIDE.md under 1500 tokens.
+Phase E: AGENT_GUIDE.md under 1500 tokens (done, see below).
+
+---
+
+## Phase E: agent guide
+
+### What was built
+
+* **`AGENT_GUIDE.md` is 1498 tokens in cl100k and 1497 in o200k.** Measure it with
+  `node tools/tok/tok.mjs files AGENT_GUIDE.md`. It covers, in order:
+  * the check, fix, test loop;
+  * one program that shows every core form: structs, enums, exhaustive match, methods,
+    generics with a bound, `?T`, `!Error` with `?`, the `mut`/`own` modes at definition and
+    call, interpolation and constants;
+  * ownership, effects, errors, concurrency (channels, spawn, `Lock` view), tests and
+    contracts, and unsafe/FFI;
+  * a table of Rust/Go/TypeScript habits that fail, each with its Keel form.
+* **`tests/guide.rs` keeps the guide honest.**
+  * Every ` ```keel ` block in the guide is a complete program that must `keel run`
+    successfully.
+  * The ` ```keel-test ` block must pass `keel test` against the first program.
+  * A word-count guard fails the test when the guide grows enough that its token count
+    needs re-measuring.
+
+### Findings
+
+Running the guide's own first draft through the compiler caught a mistake in it: a function
+that used string interpolation lacked `+alloc`. E301 named the fix. This is the kind of slip
+the guide exists to prevent, which is why its examples are tests and not prose.
+
+### Next step
+
+Phase F: the 30-task benchmark.
