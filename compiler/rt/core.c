@@ -1006,12 +1006,26 @@ static uint64_t k_tid(void) {
   return k_thread_id;
 }
 
+/* Lock-order checker. Every lock gets a unique id. When a thread takes a lock while it
+ * already holds others, the edge held -> taken is recorded in a global graph together with
+ * the call site. Taking a lock that can already reach a held lock through the graph means
+ * two code paths take the same locks in opposite orders (a potential deadlock): panic,
+ * naming the site that recorded the opposite order. Unnested locking never touches the graph. */
+typedef struct { uint64_t from, to; KLoc at; } KLockEdge;
+static pthread_mutex_t k_lo_mu = PTHREAD_MUTEX_INITIALIZER;
+static KLockEdge *k_lo_edges;
+static int64_t k_lo_n, k_lo_cap;
+static _Atomic uint64_t k_lock_ids = 1;
+static _Thread_local struct KLockB **k_held;
+static _Thread_local int64_t k_held_n, k_held_cap;
+
 struct KLockB {
   _Atomic int64_t rc;
   pthread_mutex_t mu;
   _Atomic uint64_t owner;
-  int64_t pad_;
-  uint8_t data[];
+  uint64_t id;
+  _Atomic bool ordered; /* appears in the order graph */
+  _Alignas(16) uint8_t data[];
 };
 
 KLock rt_Lock_new(void *v, const KType *T, KLoc l) {
@@ -1020,17 +1034,92 @@ KLock rt_Lock_new(void *v, const KType *T, KLoc l) {
   atomic_init(&k->rc, 1);
   pthread_mutex_init(&k->mu, NULL);
   atomic_init(&k->owner, 0);
+  k->id = atomic_fetch_add(&k_lock_ids, 1);
+  atomic_init(&k->ordered, false);
   memcpy(k->data, v, (size_t)T->size);
   return k;
 }
+
+static bool k_lo_has(uint64_t a, uint64_t b) {
+  for (int64_t i = 0; i < k_lo_n; i++)
+    if (k_lo_edges[i].from == a && k_lo_edges[i].to == b) return true;
+  return false;
+}
+/* is there a path from -> ... -> to? returns the first edge of it, or NULL */
+static KLockEdge *k_lo_path(uint64_t from, uint64_t to) {
+  int64_t cap = 16, n = 0;
+  uint64_t *stack = k_alloc(cap * 8), *seen = k_alloc(cap * 8);
+  KLockEdge **first = k_alloc(cap * 8);
+  int64_t ns = 0;
+  KLockEdge *found = NULL;
+  for (int64_t i = 0; i < k_lo_n; i++)
+    if (k_lo_edges[i].from == from) {
+      if (n == cap) { cap *= 2; stack = k_realloc(stack, cap * 8); first = k_realloc(first, cap * 8); }
+      stack[n] = k_lo_edges[i].to; first[n] = &k_lo_edges[i]; n++;
+    }
+  int64_t scap = 16;
+  while (n > 0 && !found) {
+    n--;
+    uint64_t x = stack[n];
+    KLockEdge *f = first[n];
+    if (x == to) { found = f; break; }
+    bool dup = false;
+    for (int64_t i = 0; i < ns; i++) if (seen[i] == x) { dup = true; break; }
+    if (dup) continue;
+    if (ns == scap) { scap *= 2; seen = k_realloc(seen, scap * 8); }
+    seen[ns++] = x;
+    for (int64_t i = 0; i < k_lo_n; i++)
+      if (k_lo_edges[i].from == x) {
+        if (n == cap) { cap *= 2; stack = k_realloc(stack, cap * 8); first = k_realloc(first, cap * 8); }
+        stack[n] = k_lo_edges[i].to; first[n] = f; n++;
+      }
+  }
+  free(stack); free(seen); free(first);
+  return found;
+}
+static void k_lo_check(KLock k, KLoc l) {
+  pthread_mutex_lock(&k_lo_mu);
+  for (int64_t i = 0; i < k_held_n; i++) {
+    KLock h = k_held[i];
+    if (k_lo_has(h->id, k->id)) continue;
+    KLockEdge *rev = k_lo_path(k->id, h->id);
+    if (rev) {
+      KLoc at = rev->at;
+      pthread_mutex_unlock(&k_lo_mu);
+      k_panicf(l, "lock order inversion (potential deadlock): taking lock #%llu while holding lock #%llu, but lock #%llu was taken before lock #%llu at %s",
+               (unsigned long long)k->id, (unsigned long long)h->id, (unsigned long long)k->id, (unsigned long long)h->id, at);
+    }
+    if (k_lo_n == k_lo_cap) { k_lo_cap = k_lo_cap ? k_lo_cap * 2 : 16; k_lo_edges = k_realloc(k_lo_edges, k_lo_cap * (int64_t)sizeof(KLockEdge)); }
+    k_lo_edges[k_lo_n++] = (KLockEdge){h->id, k->id, l};
+    atomic_store(&h->ordered, true);
+    atomic_store(&k->ordered, true);
+  }
+  pthread_mutex_unlock(&k_lo_mu);
+}
+static void k_lo_forget(KLock k) {
+  pthread_mutex_lock(&k_lo_mu);
+  int64_t j = 0;
+  for (int64_t i = 0; i < k_lo_n; i++)
+    if (k_lo_edges[i].from != k->id && k_lo_edges[i].to != k->id) k_lo_edges[j++] = k_lo_edges[i];
+  k_lo_n = j;
+  if (k_lo_n == 0) { free(k_lo_edges); k_lo_edges = NULL; k_lo_cap = 0; }
+  pthread_mutex_unlock(&k_lo_mu);
+}
+
 void *k_lock_acquire(KLock k, KLoc l) {
   uint64_t me = k_tid();
   if (atomic_load(&k->owner) == me) k_panic("lock is already held by this thread", l);
+  if (k_held_n > 0) k_lo_check(k, l);
   pthread_mutex_lock(&k->mu);
   atomic_store(&k->owner, me);
+  if (k_held_n == k_held_cap) { k_held_cap = k_held_cap ? k_held_cap * 2 : 4; k_held = k_realloc(k_held, k_held_cap * (int64_t)sizeof *k_held); }
+  k_held[k_held_n++] = k;
   return k->data;
 }
 void k_lock_release(KLock k) {
+  for (int64_t i = k_held_n - 1; i >= 0; i--)
+    if (k_held[i] == k) { memmove(&k_held[i], &k_held[i + 1], (size_t)(k_held_n - i - 1) * sizeof *k_held); k_held_n--; break; }
+  if (k_held_n == 0 && k_held) { free(k_held); k_held = NULL; k_held_cap = 0; }
   atomic_store(&k->owner, 0);
   pthread_mutex_unlock(&k->mu);
 }
@@ -1040,22 +1129,29 @@ KLock k_lock_copy(KLock k) {
 }
 void k_lock_drop(KLock k, const KType *t) {
   if (k && atomic_fetch_sub_explicit(&k->rc, 1, memory_order_acq_rel) == 1) {
+    if (atomic_load(&k->ordered)) k_lo_forget(k);
     k_drop_elem(t, k->data);
     pthread_mutex_destroy(&k->mu);
     free(k);
   }
 }
 
+/* A channel has one shared buffer. Tx<T> handles send; Chan<T> handles receive.
+ * Tx<T>.new creates the channel with one sender, and new senders only come from copying a
+ * live sender, so once the last sender is dropped the channel is closed for good: recv drains
+ * the buffer and then returns None. Once every receiver has been dropped (and at least one
+ * existed), send drops its value and returns false instead of blocking forever. */
 struct KChanB {
   _Atomic int64_t rc;
   pthread_mutex_t mu;
   pthread_cond_t not_empty, not_full;
   int64_t cap, head, count;
-  bool closed;
+  int64_t senders, receivers;
+  bool closed, rx_gone;
   uint8_t *buf;
 };
 
-KChan rt_Chan_new(int64_t cap, const KType *T, KLoc l) {
+KChan rt_Tx_new(int64_t cap, const KType *T, KLoc l) {
   if (cap < 0) k_panic("channel capacity is negative", l);
   if (cap == 0) cap = 1;
   KChan c = k_alloc((int64_t)sizeof(struct KChanB));
@@ -1065,21 +1161,26 @@ KChan rt_Chan_new(int64_t cap, const KType *T, KLoc l) {
   pthread_cond_init(&c->not_full, NULL);
   c->cap = cap;
   c->head = c->count = 0;
-  c->closed = false;
+  c->senders = 1;
+  c->receivers = 0;
+  c->closed = c->rx_gone = false;
   c->buf = k_alloc(cap * (T->size ? T->size : 1));
   return c;
 }
-void rt_Chan_send(KChan c, void *v, const KType *T, KLoc l) {
-  pthread_mutex_lock(&c->mu);
-  while (c->count == c->cap && !c->closed) pthread_cond_wait(&c->not_full, &c->mu);
-  if (c->closed) {
-    pthread_mutex_unlock(&c->mu);
-    k_panic("send on a closed channel", l);
+static void k_chan_release(KChan c, const KType *T) {
+  if (atomic_fetch_sub_explicit(&c->rc, 1, memory_order_acq_rel) == 1) {
+    for (int64_t i = 0; i < c->count; i++) k_drop_elem(T, c->buf + ((c->head + i) % c->cap) * T->size);
+    pthread_mutex_destroy(&c->mu);
+    pthread_cond_destroy(&c->not_empty);
+    pthread_cond_destroy(&c->not_full);
+    free(c->buf);
+    free(c);
   }
-  memcpy(c->buf + ((c->head + c->count) % c->cap) * T->size, v, (size_t)T->size);
-  c->count++;
-  pthread_cond_signal(&c->not_empty);
-  pthread_mutex_unlock(&c->mu);
+}
+KChan rt_Tx_receiver(KChan c, const KType *T, KLoc l) {
+  (void)T;
+  (void)l;
+  return k_chan_copy(c);
 }
 void rt_Chan_recv(void *out, KChan c, const KType *T, KLoc l) {
   (void)l;
@@ -1096,28 +1197,60 @@ void rt_Chan_recv(void *out, KChan c, const KType *T, KLoc l) {
   }
   pthread_mutex_unlock(&c->mu);
 }
-void rt_Chan_close(KChan c, const KType *T, KLoc l) {
-  (void)T;
+bool rt_Tx_send(KChan c, void *v, const KType *T, KLoc l) {
   (void)l;
   pthread_mutex_lock(&c->mu);
-  c->closed = true;
-  pthread_cond_broadcast(&c->not_empty);
-  pthread_cond_broadcast(&c->not_full);
+  while (c->count == c->cap && !c->rx_gone) pthread_cond_wait(&c->not_full, &c->mu);
+  if (c->rx_gone) {
+    pthread_mutex_unlock(&c->mu);
+    k_drop_elem(T, v);
+    return false;
+  }
+  memcpy(c->buf + ((c->head + c->count) % c->cap) * T->size, v, (size_t)T->size);
+  c->count++;
+  pthread_cond_signal(&c->not_empty);
   pthread_mutex_unlock(&c->mu);
+  return true;
+}
+void rt_Tx_close(KChan self, const KType *T, KLoc l) {
+  (void)l;
+  k_tx_drop(self, T);
 }
 KChan k_chan_copy(KChan c) {
-  if (c) atomic_fetch_add_explicit(&c->rc, 1, memory_order_relaxed);
+  if (!c) return c;
+  atomic_fetch_add_explicit(&c->rc, 1, memory_order_relaxed);
+  pthread_mutex_lock(&c->mu);
+  c->receivers++;
+  pthread_mutex_unlock(&c->mu);
   return c;
 }
 void k_chan_drop(KChan c, const KType *T) {
-  if (c && atomic_fetch_sub_explicit(&c->rc, 1, memory_order_acq_rel) == 1) {
-    for (int64_t i = 0; i < c->count; i++) k_drop_elem(T, c->buf + ((c->head + i) % c->cap) * T->size);
-    pthread_mutex_destroy(&c->mu);
-    pthread_cond_destroy(&c->not_empty);
-    pthread_cond_destroy(&c->not_full);
-    free(c->buf);
-    free(c);
+  if (!c) return;
+  pthread_mutex_lock(&c->mu);
+  if (--c->receivers == 0) {
+    c->rx_gone = true;
+    pthread_cond_broadcast(&c->not_full);
   }
+  pthread_mutex_unlock(&c->mu);
+  k_chan_release(c, T);
+}
+KChan k_tx_copy(KChan c) {
+  if (!c) return c;
+  atomic_fetch_add_explicit(&c->rc, 1, memory_order_relaxed);
+  pthread_mutex_lock(&c->mu);
+  c->senders++;
+  pthread_mutex_unlock(&c->mu);
+  return c;
+}
+void k_tx_drop(KChan c, const KType *T) {
+  if (!c) return;
+  pthread_mutex_lock(&c->mu);
+  if (--c->senders == 0) {
+    c->closed = true;
+    pthread_cond_broadcast(&c->not_empty);
+  }
+  pthread_mutex_unlock(&c->mu);
+  k_chan_release(c, T);
 }
 
 struct KTaskB {

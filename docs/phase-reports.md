@@ -116,26 +116,42 @@ test suite.
    `panic` and `os.exit` flush it.
 8. **`extern "c"` Str arguments** are passed as temporary NUL-terminated copies, so a Str
    containing NUL is cut at that byte on the C side.
-9. **`Chan.new(0)` behaves as capacity 1.** There are no rendezvous channels.
+9. **`Tx.new(0)` behaves as capacity 1.** There are no rendezvous channels.
 
-### Open questions
+### Open questions (resolved after the report)
 
-1. **The unit type cannot be written.** `Vec<Task<?>>` for tasks of functions that return
-   nothing cannot be named, so such functions must return a value (the run tests return `i64`).
-   Options:
-   * (a) add `()` as the unit type's name (1 token);
-   * (b) let a bare `Task` mean a task without a result;
-   * (c) keep the workaround.
-2. **Channels are never closed implicitly.** If a producer forgets `ch.close()`, a
-   `for x in ch` loop blocks forever. Options:
-   * (a) keep explicit `close`;
-   * (b) split each channel into sender and receiver handles, closing when the last sender is
-     dropped (as in Rust; more API);
-   * (c) have the runtime close a channel when only receivers remain (needs typed handles, so
-     it is really (b)).
-3. **Deadlocks.** A thread that re-locks a `Lock` it holds panics with a clear message.
-   Lock-order deadlocks between threads are not detected. Leave it to tests, or add a
-   debug-mode lock-order checker?
+The first three were decided as follows and are implemented, specified and tested:
+
+1. **Unit type: `()`** (option a). `Vec<Task<()>>` now works, and `fn f() ()` is the same as
+   `fn f()`. Diagnostics print unit as `()`.
+2. **Channels split into `Tx<T>` (send) and `Chan<T>` (receive)** (option b).
+   * `Tx<T>.new(cap)` creates the channel and returns its first sender.
+   * `tx.copy()` adds a sender; `tx.receiver()` and `ch.copy()` add receivers.
+   * The channel closes when its last sender is dropped (or `tx.close()` gives one up early).
+     There is no other `close`, so a producer cannot forget it.
+   * `send` returns `false`, dropping the value, once every receiver is gone.
+   * Why channels are created from the sender: senders can then only come from live senders,
+     so closing happens exactly once. An intermediate design, `ch.sender()` made from the
+     receiver, raced: a channel could close before a later sender was made. TSan caught it in
+     `tests/run/concurrency.kl`.
+   * Calling `send`/`close`/`new` on `Chan`, or `recv` on `Tx`, gives an E105 that names the
+     right call.
+3. **Lock-order checker in the runtime.**
+   * Nested lock views record held→taken edges, with call sites, in a global graph.
+   * Taking a lock that closes a cycle panics with
+     `lock order inversion (potential deadlock): taking lock #a while holding lock #b, but lock #a was taken before lock #b at <site>`.
+     This happens on the first inverted acquisition, even if that run would not have deadlocked.
+   * Edges are removed when a lock is freed.
+   * Unnested locking never touches the graph.
+   * Tests: `tests/run/lock_order.kl` (direct A→B / B→A) and `tests/run/lock_cycle.kl`
+     (A→B, B→C, C→A).
+
+Also fixed along the way:
+* **Runtime cache race.** When parallel threads of one process compiled the runtime, they
+  shared a temporary directory. This was latent, and the new runtime hash exposed it under the
+  sanitizers.
+* **`keel check --json file.kl`** now accepts flags before the file.
+
 4. The 44 remaining `cargo clippy` warnings are style-only and will be cleaned up during Phase C.
 
 ### Next step

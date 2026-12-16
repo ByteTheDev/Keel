@@ -23,9 +23,9 @@ const mode = process.argv[2];
 if (mode === "keywords") {
   const kw = "fn struct enum trait type match if else while for in break continue return mut own view spawn unsafe reason extern test assert requires ensures true false self".split(" ");
   const sym = ":= => .. ? ! + - * / % == != < <= > >= && || += -= { } ( ) [ ] , . <".split(" ");
-  const names = ("Str Vec Map Set Lock Chan Task Error Json Val Row Db Req Resp Conn Listener Some None Ok Err " +
+  const names = ("Str Vec Map Set Lock Chan Tx () Task Error Json Val Row Db Req Resp Conn Listener Some None Ok Err " +
     "print log panic copy len is_empty push pop get first last insert remove contains find sort sort_by reverse join extend truncate swap clear keys values " +
-    "split lines trim upper lower replace starts_with ends_with int float bytes text repeat or unwrap ok ok_or send recv close new " +
+    "split lines trim upper lower replace starts_with ends_with int float bytes text repeat or unwrap ok ok_or send receiver recv close new " +
     "u16le u32le u64le is_digit is_alpha is_space abs min max " +
     "io fs net time db os fmt math json tcp http read write append exists list now mono sleep args env exit parse encode obj arr set listen accept connect serve one query exec last_id fixed pad hex sqrt floor ceil round").split(" ");
   const prims = "i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 bool ptr".split(" ");

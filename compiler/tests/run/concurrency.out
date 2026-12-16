@@ -1,5 +1,8 @@
 [1, 2, 3] [1, 4, 9]
 4950
+["ping 0", "ping 1", "ping 2"]
+true
+false
 8000 8000
 Ok(5) Err(Invalid("negative -1"))
 {"k": 1, "w": 2}

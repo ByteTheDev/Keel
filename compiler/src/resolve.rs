@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 
 pub const PRELUDE: &str = "prelude";
 pub const STD_MODULES: &[&str] = &["io", "fs", "time", "json", "tcp", "http", "db", "os", "fmt", "math", "net"];
-pub const BUILTIN_TYPES: &[&str] = &["Str", "Vec", "Map", "Set", "Lock", "Chan", "Task", "Conn", "Listener", "Db", "Option", "Result"];
+pub const BUILTIN_TYPES: &[&str] = &["Str", "Vec", "Map", "Set", "Lock", "Chan", "Tx", "Task", "Conn", "Listener", "Db", "Option", "Result"];
 
 #[derive(Clone, Debug)]
 pub enum AdtKind {
@@ -282,7 +282,7 @@ impl Program {
             Ty::Float(FloatK::F64) => "f64".into(),
             Ty::Bool => "bool".into(),
             Ty::Str => "Str".into(),
-            Ty::Unit => "nothing".into(),
+            Ty::Unit => "()".into(),
             Ty::Never => "never".into(),
             Ty::Ptr => "ptr".into(),
             Ty::Vec(a) => format!("Vec<{}>", self.ty_str(a)),
@@ -299,6 +299,7 @@ impl Program {
             Ty::Slice(a) => format!("[]{}", self.ty_str(a)),
             Ty::Lock(a) => format!("Lock<{}>", self.ty_str(a)),
             Ty::Chan(a) => format!("Chan<{}>", self.ty_str(a)),
+            Ty::Tx(a) => format!("Tx<{}>", self.ty_str(a)),
             Ty::Task(a) => format!("Task<{}>", self.ty_str(a)),
             Ty::Opaque(o) => o.name().into(),
             Ty::Fn(f) => {
@@ -348,6 +349,7 @@ impl Program {
 
 pub fn resolve_ty(p: &Program, diags: &mut Diags, module: &str, te: &TypeExpr, gs: &GScope) -> Ty {
     match te {
+        TypeExpr::Unit(_) => Ty::Unit,
         TypeExpr::Opt(t, _) => Ty::Opt(Box::new(resolve_ty(p, diags, module, t, gs))),
         TypeExpr::Slice(t, _) => Ty::Slice(Box::new(resolve_ty(p, diags, module, t, gs))),
         TypeExpr::Fn { params, ret, err, effects, .. } => {
@@ -391,6 +393,7 @@ pub fn resolve_ty(p: &Program, diags: &mut Diags, module: &str, te: &TypeExpr, g
                     "Map" => Some((2, Ty::Map(b(0), b(1)))),
                     "Lock" => Some((1, Ty::Lock(b(0)))),
                     "Chan" => Some((1, Ty::Chan(b(0)))),
+                    "Tx" => Some((1, Ty::Tx(b(0)))),
                     "Task" => Some((1, Ty::Task(b(0)))),
                     "Option" => Some((1, Ty::Opt(b(0)))),
                     "Result" => Some((2, Ty::Res(b(0), b(1)))),
@@ -822,6 +825,7 @@ impl<'a> Collector<'a> {
                 "Result" => Some((TyKey::Res, Ty::Res(Box::new(a1(0)), Box::new(a1(1))))),
                 "Lock" => Some((TyKey::Lock, Ty::Lock(Box::new(a1(0))))),
                 "Chan" => Some((TyKey::Chan, Ty::Chan(Box::new(a1(0))))),
+                "Tx" => Some((TyKey::Tx, Ty::Tx(Box::new(a1(0))))),
                 "Task" => Some((TyKey::Task, Ty::Task(Box::new(a1(0))))),
                 "Int" if is_std => Some((TyKey::Int, a1(0))),
                 "Float" if is_std => Some((TyKey::Float, a1(0))),

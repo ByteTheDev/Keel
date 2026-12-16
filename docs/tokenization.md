@@ -6,7 +6,7 @@ Columns give the token count of the bare word and of the word preceded by a spac
 ## Summary
 
 * Keywords: 28; multi-token after a space: none. Bare (line-initial) multi-token: `ensures` — contracts are written `f ensures e`, so `ensures` is never line-initial.
-* Prelude and stdlib names: 117; multi-token after a space: `is_empty`, `sort_by`, `starts_with`, `ends_with`, `ok_or`, `u16le`, `u32le`, `u64le`, `is_digit`, `is_alpha`, `is_space`, `last_id`.
+* Prelude and stdlib names: 120; multi-token after a space: `is_empty`, `sort_by`, `starts_with`, `ends_with`, `ok_or`, `u16le`, `u32le`, `u64le`, `is_digit`, `is_alpha`, `is_space`, `last_id`.
 * Primitive types: multi-token after a space: `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `f32`, `f64`. These follow the mandated reference syntax (`f64`); see open question Q1 for the 1-token alternatives (`int`, `float`, `byte`).
 
 ## Keywords
@@ -103,6 +103,8 @@ Columns give the token count of the bare word and of the word preceded by a spac
 | `Set` | 1 | 1 | 1 | 1 |
 | `Lock` | 1 | 1 | 1 | 1 |
 | `Chan` | 1 | 1 | 1 | 1 |
+| `Tx` | 1 | 1 | 1 | 1 |
+| `()` | 1 | 1 | 1 | 1 |
 | `Task` | 1 | 1 | 1 | 1 |
 | `Error` | 1 | 1 | 1 | 1 |
 | `Json` | 1 | 1 | 1 | 1 |
@@ -160,6 +162,7 @@ Columns give the token count of the bare word and of the word preceded by a spac
 | `ok` | 1 | 1 | 1 | 1 |
 | `ok_or` | 2 | 2 | 2 | 2 |
 | `send` | 1 | 1 | 1 | 1 |
+| `receiver` | 1 | 1 | 1 | 1 |
 | `recv` | 1 | 1 | 1 | 1 |
 | `close` | 1 | 1 | 1 | 1 |
 | `new` | 1 | 1 | 1 | 1 |

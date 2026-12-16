@@ -144,3 +144,16 @@ fn effects() {
     expect("fn h(cb fn(i64)) {}\nfn k(x i64) +io {}\nfn j() { h(k) }\nfn main() {}\n", "E301");
     clean("fn h(cb fn(i64) +io) +io { cb(1) }\nfn k(x i64) +io {}\nfn main() { h(k) }\n");
 }
+
+#[test]
+fn unit_type_and_channel_ends() {
+    clean("fn g() +io { print(\"x\") }\nfn main() {\n  ts := Vec<Task<()>>.new()\n  ts.push(spawn g())\n  for t in own ts { t.join() }\n}\n");
+    clean("fn h() () {}\nfn main() { h() }\n");
+    expect("fn main() {\n  tx := Tx<i64>.new(1)\n  ch := tx.receiver()\n  ch.send(1)\n}\n", "E105");
+    expect("fn main() {\n  tx := Tx<i64>.new(1)\n  tx.recv()\n}\n", "E105");
+    expect("fn main() {\n  tx := Tx<i64>.new(1)\n  a := tx\n  tx.send(1)\n}\n", "E204");
+    let ds = diags("fn main() {\n  tx := Tx<i64>.new(1)\n  ch := tx.receiver()\n  ch.send(1)\n}\n");
+    assert!(ds[0].contains("send on the Tx"), "{}", ds[0]);
+    let ds = diags("fn main() {\n  ch := Chan<i64>.new(1)\n}\n");
+    assert!(ds[0].contains("Tx<T>.new(cap)"), "{}", ds[0]);
+}

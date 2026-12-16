@@ -11,10 +11,10 @@ and o200k_base).
 |---|---|---|---|---|---|
 | CLI tool: line/word/byte count | `wc` | 22 / 39 | 180 / 263 | 180 / 265 | 32% |
 | JSON parsing and validation | `json_config` | 50 / 65 | 483 / 592 | 484 / 593 | 18% |
-| Concurrent worker pool | `worker_pool` | 46 / 78 | 363 / 524 | 361 / 523 | 31% |
+| Concurrent worker pool | `worker_pool` | 48 / 78 | 369 / 524 | 367 / 523 | 30% |
 | Persistent BST (linked structure) | `bst` | 47 / 67 | 390 / 485 | 390 / 479 | 19% |
 | Binary parsing with views/slices | `binparse` | 59 / 83 | 592 / 712 | 592 / 712 | 17% |
-| **Total** | | | **2008 / 2576** | **2007 / 2572** | **22%** |
+| **Total** | | | **2014 / 2576** | **2013 / 2572** | **22%** |
 <!-- /table -->
 
 ## Where the savings come from
@@ -26,7 +26,7 @@ and o200k_base).
 | Statement noise | `;`, `let`, `let mut`, `return Ok(..)`, `Ok(())` | newline, `:=`, implicit `Ok` |
 | Error plumbing | `Box<dyn Error>`, `.map_err(..)`, `format!` | `!Error`, auto-lifting `?`, interpolation |
 | Casts | `as usize`, `as i64`, `as u32` everywhere | `i64` lengths, explicit `u32(x)` only at real boundaries |
-| Concurrency | `mpsc` + `Arc<Mutex<Receiver>>` + `move` closures | MPMC `Chan`, `spawn f(args)` |
+| Concurrency | `mpsc` + `Arc<Mutex<Receiver>>` + `move` closures | MPMC `Tx`/`Chan` (closes with its last sender), `spawn f(args)`, runtime lock-order check |
 | Formatting | rustfmt puts every `if` body on its own lines | `if c { x }` stays on one line |
 
 ## Where Keel costs more

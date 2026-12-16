@@ -154,6 +154,7 @@ pub struct ContractDecl {
 #[derive(Clone, Debug, PartialEq)]
 pub enum TypeExpr {
     Named { module: Option<Ident>, name: Ident, args: Vec<TypeExpr>, span: Span },
+    Unit(Span),
     Opt(Box<TypeExpr>, Span),
     Slice(Box<TypeExpr>, Span),
     Fn { params: Vec<(Mode, TypeExpr)>, ret: Option<Box<TypeExpr>>, err: Option<Box<TypeExpr>>, effects: Vec<Ident>, span: Span },
@@ -162,7 +163,7 @@ pub enum TypeExpr {
 impl TypeExpr {
     pub fn span(&self) -> Span {
         match self {
-            TypeExpr::Named { span, .. } | TypeExpr::Opt(_, span) | TypeExpr::Slice(_, span) | TypeExpr::Fn { span, .. } => *span,
+            TypeExpr::Named { span, .. } | TypeExpr::Unit(span) | TypeExpr::Opt(_, span) | TypeExpr::Slice(_, span) | TypeExpr::Fn { span, .. } => *span,
         }
     }
 }

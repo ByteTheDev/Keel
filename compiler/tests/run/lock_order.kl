@@ -1,0 +1,27 @@
+// exit: 101
+// stderr: panic: lock order inversion (potential deadlock): taking lock #1 while holding lock #2, but lock #1 was taken before lock #2 at lock_order.kl:8:19
+// Taking two locks in opposite orders on two code paths can deadlock between threads.
+// The runtime records the order of nested lock views and panics on the first inversion,
+// even when this run would not have deadlocked.
+fn transfer(from Lock<i64>, to Lock<i64>, n i64) +io {
+  view mut f in from {
+    view mut t in to {
+      f -= n
+      t += n
+    }
+  }
+}
+
+fn main() {
+  a := Lock.new(100)
+  b := Lock.new(100)
+  transfer(a, b, 10)
+  print("a->b ok")
+  // same order again: fine
+  transfer(a, b, 5)
+  // separate, unnested views: fine
+  view x in a { print(x) }
+  view y in b { print(y) }
+  // opposite order: inversion
+  transfer(b, a, 1)
+}
