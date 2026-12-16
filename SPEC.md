@@ -107,7 +107,7 @@ bound only inside `ensures` contracts.
 
 **Newlines are terminators.** A newline ends a statement when the previous token can end an
 expression (identifier, literal, `)`, `]`, `}`, `?`, `_`, `break`, `continue`, `return`,
-`true`, `false`, `self`) and the next line does not start with `.`, `&&`, `||` or `else`.
+`true`, `false`, `self`, and `>`/`>>`, which may close type arguments) and the next line does not start with `.`, `&&`, `||` or `else`.
 Newlines inside `(...)` and `[...]` are ignored. A newline after a binary operator or `,`
 continues the expression. Semicolons are accepted as terminators and deleted by `keel fmt`
 (they are never needed).
