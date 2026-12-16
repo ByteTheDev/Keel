@@ -118,6 +118,7 @@ pub struct Lo<'a> {
     extra: Vec<String>,
     nspawn: usize,
     uses_db: bool,
+    links: Vec<String>,
 }
 
 impl<'a> Lo<'a> {
@@ -148,6 +149,7 @@ impl<'a> Lo<'a> {
             extra: vec![],
             nspawn: 0,
             uses_db: false,
+            links: vec![],
         }
     }
 
@@ -801,9 +803,14 @@ impl<'a> Lo<'a> {
             return n.clone();
         }
         let fd = self.p.func(fid).clone();
+        if let Some(lib) = fd.abi.as_deref().and_then(|a| a.strip_prefix("c:")) {
+            if !self.links.iter().any(|l| l == lib) {
+                self.links.push(lib.to_string());
+            }
+        }
         let n = self.fresh_global(&format!("kx_{}", fd.name));
         let ret = match &fd.ret {
-            Ty::Str => "const char*".to_string(),
+            Ty::Str | Ty::Opt(_) => "const char*".to_string(),
             t => self.ret_cty(t),
         };
         let ps: Vec<String> = fd
@@ -811,6 +818,7 @@ impl<'a> Lo<'a> {
             .iter()
             .map(|pd| match &pd.ty {
                 Ty::Str => "const char*".to_string(),
+                Ty::Slice(e) => format!("{}{}*", if pd.mode == Mode::Mut { "" } else { "const " }, self.cty(e)),
                 t => self.cty(t),
             })
             .collect();
@@ -3058,9 +3066,16 @@ impl<'l, 'a> Fx<'l, 'a> {
     fn call_c(&mut self, name: &str, params: &[(Mode, Ty)], args: &[Arg], ret: &Ty) -> V {
         let mut done: Vec<(V, Ty)> = vec![];
         for (i, a) in args.iter().enumerate() {
-            let pt = params.get(i).map(|p| p.1.clone()).unwrap_or(Ty::Unit);
+            let (pm, pt) = params.get(i).cloned().unwrap_or((Mode::Read, Ty::Unit));
             let saved = self.sub_code();
-            let v = self.ex(&a.expr, &Mo::Ref);
+            let v = match &pt {
+                // Vec or slice -> a view of its elements; `mut` makes the buffer unique first
+                Ty::Slice(e) => {
+                    let xt = self.ty(&a.expr);
+                    self.slice_arg(&a.expr, &xt, e, pm == Mode::Mut)
+                }
+                _ => self.ex(&a.expr, &Mo::Ref),
+            };
             let code = self.restore(saved);
             self.seq(&mut done, code);
             done.push((v, pt));
@@ -3074,6 +3089,9 @@ impl<'l, 'a> Fx<'l, 'a> {
                 self.decl("char*", &n, format!("k_cstr({})", s));
                 frees.push(format!("free({});", n));
                 cargs.push(n);
+            } else if let Ty::Slice(e) = pt {
+                let c = self.cty(e);
+                cargs.push(format!("({} *)({}).p", c, s));
             } else {
                 cargs.push(s);
             }
@@ -3085,8 +3103,17 @@ impl<'l, 'a> Fx<'l, 'a> {
                 V::U
             }
             Ty::Str => {
-                let n = self.tmp(&Ty::Str, format!("k_str_from_c({})", call));
+                let n = self.tmp(&Ty::Str, format!("k_str_from_c0({})", call));
                 let id = self.reg_drop(&Ty::Str, &n);
+                V::R(n, id)
+            }
+            Ty::Opt(_) => {
+                // ?Str: NULL is None, anything else a copy
+                let cp = self.fresh("cr");
+                self.decl("const char*", &cp, call);
+                let oc = self.cty(ret);
+                let n = self.tmp(ret, format!("({}){{.some = {} != NULL, .v = {} ? k_str_from_c({}) : (KStr){{0}}}}", oc, cp, cp, cp));
+                let id = self.reg_drop(ret, &n);
                 V::R(n, id)
             }
             t => {
@@ -3673,6 +3700,7 @@ pub fn lower(p: &Program, info: &TypeInfo, opts: Options) -> Module {
     module.fns = std::mem::take(&mut l.fns);
     module.extra = l.extra.clone();
     module.uses_db = l.uses_db;
+    module.links = l.links.clone();
     module
 }
 

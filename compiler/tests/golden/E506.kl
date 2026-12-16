@@ -1,0 +1,3 @@
+extern "c" fn take(v Vec<i64>, own s Str) i64
+extern "c" fn give() Vec<u8>
+fn main() {}

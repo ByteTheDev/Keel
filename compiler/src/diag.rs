@@ -192,6 +192,7 @@ pub const CATALOG: &[(&str, &str)] = &[
     ("E503", "Standard module names are reserved."),
     ("E504", "Only the C ABI is supported."),
     ("E505", "A module name is its file stem, so two files with the same stem clash."),
+    ("E506", "Only C-compatible types cross the C boundary."),
 ];
 
 pub fn why(code: &str) -> &'static str {

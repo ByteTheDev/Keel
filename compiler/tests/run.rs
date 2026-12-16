@@ -115,10 +115,11 @@ fn run_case(c: &Case) -> Result<(), String> {
         let msgs: Vec<String> = diags.sorted().iter().map(|d| d.render(&checked.program.sm)).collect();
         return Err(format!("diagnostics:\n{}", msgs.join("\n")));
     }
-    let (csrc, db) = driver::emit_c(&checked, c.tests);
+    let (csrc, mut link) = driver::emit_c(&checked, c.tests);
+    link.c_files = driver::c_sources_for(&c.src.display().to_string());
     let dir = work_dir();
     let exe = dir.join("prog");
-    driver::compile_c(&csrc, db, &exe)?;
+    driver::compile_c(&csrc, &link, &exe)?;
     let mut child = Command::new(&exe)
         .args(&c.args)
         .current_dir(c.src.parent().unwrap())
@@ -224,10 +225,10 @@ fn start_server(name: &str) -> (std::process::Child, u16, PathBuf) {
     let mut diags = Diags::default();
     let c = driver::check(&inputs, &mut diags);
     assert!(!diags.has_errors());
-    let (csrc, db) = driver::emit_c(&c, false);
+    let (csrc, link) = driver::emit_c(&c, false);
     let dir = work_dir();
     let exe = dir.join(name);
-    driver::compile_c(&csrc, db, &exe).unwrap();
+    driver::compile_c(&csrc, &link, &exe).unwrap();
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let mut child = Command::new(&exe).env("PORT", port.to_string()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     let mut line = String::new();

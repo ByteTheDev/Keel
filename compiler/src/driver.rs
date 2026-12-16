@@ -121,10 +121,40 @@ pub fn require_main(c: &Checked, diags: &mut Diags) {
     }
 }
 
+/// What an executable links besides the runtime.
+#[derive(Clone, Debug, Default)]
+pub struct Link {
+    /// SQLite (the program uses `db`)
+    pub db: bool,
+    /// `-l` libraries from `extern "c:lib"` declarations
+    pub libs: Vec<String>,
+    /// the program's own C sources (see `c_sources_for`)
+    pub c_files: Vec<String>,
+}
+
 /// Lowers a checked program and prints it as C. `tests` builds the test runner instead of main.
-pub fn emit_c(c: &Checked, tests: bool) -> (String, bool) {
+pub fn emit_c(c: &Checked, tests: bool) -> (String, Link) {
     let m = crate::lower::lower(&c.program, &c.info, crate::lower::Options { tests });
-    (crate::cgen::emit(&m), m.uses_db)
+    (crate::cgen::emit(&m), Link { db: m.uses_db, libs: m.links.clone(), c_files: vec![] })
+}
+
+/// C sources compiled into a program: every `.c` file under a project's source root, or the
+/// sibling `x.c` of a single file `x.kl`.
+pub fn c_sources_for(path: &str) -> Vec<String> {
+    let p = std::path::Path::new(path);
+    if p.is_dir() {
+        let mut v = vec![];
+        let _ = walk_ext(&source_root(path), "c", &mut v);
+        v.sort();
+        v.iter().map(|p| p.display().to_string()).collect()
+    } else {
+        let c = format!("{}.c", path.trim_end_matches(".kl"));
+        if std::path::Path::new(&c).is_file() {
+            vec![c]
+        } else {
+            vec![]
+        }
+    }
 }
 
 fn fnv(s: &[u8]) -> u64 {
@@ -207,7 +237,7 @@ fn runtime_dir() -> Result<std::path::PathBuf, String> {
 }
 
 /// Compiles generated C into an executable at `out`.
-pub fn compile_c(src: &str, uses_db: bool, out: &std::path::Path) -> Result<(), String> {
+pub fn compile_c(src: &str, link: &Link, out: &std::path::Path) -> Result<(), String> {
     let rt = runtime_dir()?;
     let cfile = out.with_extension("c");
     std::fs::write(&cfile, src).map_err(|e| format!("cannot write {}: {}", cfile.display(), e))?;
@@ -217,13 +247,16 @@ pub fn compile_c(src: &str, uses_db: bool, out: &std::path::Path) -> Result<(), 
     }
     args.push(format!("-I{}", rt.display()));
     args.push(cfile.display().to_string());
+    args.extend(link.c_files.iter().cloned());
     args.push(rt.join("core.o").display().to_string());
     args.push(rt.join("net.o").display().to_string());
-    if uses_db {
+    if link.db {
         args.push(rt.join("db.o").display().to_string());
     }
-    args.extend(["-o".into(), out.display().to_string(), "-lpthread".into(), "-lm".into()]);
-    if uses_db {
+    args.extend(["-o".into(), out.display().to_string()]);
+    args.extend(link.libs.iter().map(|l| format!("-l{}", l)));
+    args.extend(["-lpthread".into(), "-lm".into()]);
+    if link.db {
         args.push("-lsqlite3".into());
     }
     let r = run_cc(&args);
@@ -303,6 +336,10 @@ pub fn project_files(dir: &str) -> Result<Vec<ProjectFile>, String> {
 }
 
 fn walk(d: &std::path::Path, out: &mut Vec<std::path::PathBuf>) -> std::io::Result<()> {
+    walk_ext(d, "kl", out)
+}
+
+fn walk_ext(d: &std::path::Path, ext: &str, out: &mut Vec<std::path::PathBuf>) -> std::io::Result<()> {
     for e in std::fs::read_dir(d)? {
         let p = e?.path();
         let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
@@ -310,8 +347,8 @@ fn walk(d: &std::path::Path, out: &mut Vec<std::path::PathBuf>) -> std::io::Resu
             continue;
         }
         if p.is_dir() {
-            walk(&p, out)?;
-        } else if name.ends_with(".kl") {
+            walk_ext(&p, ext, out)?;
+        } else if p.extension().is_some_and(|e| e == ext) {
             out.push(p);
         }
     }

@@ -132,8 +132,9 @@ fn write_ifaces(c: &Checked, check: bool) -> Result<Vec<String>, String> {
 
 fn build(path: &str, tests: bool, out: &std::path::Path) {
     let c = front(path, tests, false, !tests);
-    let (src, db) = driver::emit_c(&c, tests);
-    if let Err(e) = driver::compile_c(&src, db, out) {
+    let (src, mut link) = driver::emit_c(&c, tests);
+    link.c_files = driver::c_sources_for(path);
+    if let Err(e) = driver::compile_c(&src, &link, out) {
         eprintln!("error: {}", e);
         exit(3)
     }

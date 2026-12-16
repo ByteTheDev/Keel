@@ -442,6 +442,38 @@ impl<'a> Checker<'a> {
         self.p.sm.text(sp).to_string()
     }
 
+    /// Only C-compatible types cross the C boundary (E506): numbers, bool, ptr, Str (a
+    /// NUL-terminated copy), `[]T`/`mut []T` of numbers (a pointer to the elements), and as a
+    /// result also `?Str` (NULL is None).
+    fn check_extern(&mut self, fid: FnId) {
+        let fd = self.p.func(fid).clone();
+        let scalar = |t: &Ty| matches!(t, Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Ptr);
+        for pd in &fd.params {
+            let ok = match (&pd.ty, pd.mode) {
+                (t, Mode::Read) if scalar(t) || *t == Ty::Str => true,
+                (Ty::Slice(e), Mode::Read | Mode::Mut) => matches!(**e, Ty::Int(_) | Ty::Float(_)),
+                _ => false,
+            };
+            if !ok {
+                let what = format!("{}{}", pd.mode.marker(), self.p.ty_str(&pd.ty));
+                self.err(
+                    Diag::new("E506", pd.span, format!("{} cannot be passed to C", what))
+                        .why("C sees numbers, bool, ptr, Str (as a NUL-terminated copy) and []T or mut []T of numbers (as a pointer to the elements). Pass other values through those, or write a C shim."),
+                );
+            }
+        }
+        let ok = match &fd.ret {
+            Ty::Unit => true,
+            t if scalar(t) || *t == Ty::Str => true,
+            Ty::Opt(a) => **a == Ty::Str,
+            _ => false,
+        };
+        if fd.err.is_some() || !ok {
+            let what = self.p.ty_str(&fd.full_ret());
+            self.err(Diag::new("E506", fd.span, format!("C cannot return {}", what)).why("A C function returns a number, bool, ptr, Str (copied) or ?Str (NULL is None)."));
+        }
+    }
+
     fn run(&mut self) {
         // constants first (their types are needed by bodies)
         for i in 0..self.p.consts.len() {
@@ -486,6 +518,12 @@ impl<'a> Checker<'a> {
                     }
                     _ => {}
                 }
+            }
+        }
+        for fid in 0..self.p.fns.len() {
+            let d = self.p.func(fid as FnId);
+            if !d.is_std && d.abi.as_deref().is_some_and(|a| a == "c" || a.starts_with("c:")) {
+                self.check_extern(fid as FnId);
             }
         }
         // main

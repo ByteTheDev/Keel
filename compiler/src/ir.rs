@@ -49,6 +49,8 @@ pub struct Module {
     /// Test functions (name, C function) in tests mode.
     pub tests: Vec<(String, String)>,
     pub uses_db: bool,
+    /// C libraries named by `extern "c:lib"` declarations.
+    pub links: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
