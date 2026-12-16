@@ -130,9 +130,6 @@ static inline void k_copy_elem(const KType *t, void *dst, const void *src) {
   else memcpy(dst, src, (size_t)t->size);
 }
 
-#ifdef _WIN32
-#endif
-
 /* ------------------------------------------------------------------ strings */
 
 KStr k_str_with_cap(int64_t cap) {
