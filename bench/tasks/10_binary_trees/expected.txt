@@ -1,0 +1,6 @@
+stretch 11 nodes 4095
+1024 trees depth 4 nodes 31744
+256 trees depth 6 nodes 32512
+64 trees depth 8 nodes 32704
+16 trees depth 10 nodes 32752
+long-lived 10 nodes 2047

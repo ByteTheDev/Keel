@@ -1,0 +1,500 @@
+deposit fay 0
+deposit cat 150
+transfer cat dan 204
+withdraw ann 135
+deposit cat -5
+withdraw fay 324
+withdraw bob 283
+transfer cat bob 6
+transfer ann eve 173
+open cat
+deposit dan 10x
+transfer ann fay 58
+transfer fay fay 187
+deposit ann 10x
+withdraw bob 139
+withdraw bob 249
+transfer eve cat 53
+deposit ann -5
+deposit bob 10x
+deposit eve 301
+withdraw fay 87
+withdraw dan 159
+withdraw dan 214
+transfer ann cat 243
+withdraw dan 316
+close ann
+transfer dan fay 137
+transfer ann fay 208
+close dan
+open fay
+transfer dan cat 183
+deposit bob 10x
+transfer ann dan 51
+open cat
+open ann
+transfer cat eve 184
+deposit ann
+open bob
+transfer ann bob 129
+transfer cat bob 128
+deposit fay -5
+deposit cat 0
+withdraw bob 188
+withdraw bob 199
+withdraw cat 250
+
+open fay
+close dan
+transfer ann cat 53
+deposit ann 0
+deposit dan 0
+withdraw dan 27
+transfer cat fay 189
+withdraw dan 66
+withdraw ann 76
+transfer bob bob 9
+transfer bob fay 181
+deposit eve
+transfer eve fay 24
+transfer dan cat 241
+deposit ann -5
+open fay
+transfer fay eve 50
+
+withdraw ann 27
+transfer bob ann 1
+transfer cat ann 70
+deposit eve
+deposit dan 10x
+transfer ann cat 42
+deposit bob
+deposit eve 331
+withdraw bob 372
+deposit cat
+
+withdraw dan 151
+deposit cat -5
+deposit eve -5
+deposit eve
+transfer dan ann 36
+deposit cat
+transfer eve dan 129
+transfer dan bob 16
+withdraw fay 244
+deposit eve 499
+transfer bob bob 131
+transfer ann bob 47
+withdraw fay 286
+open bob
+transfer fay eve 145
+transfer dan dan 116
+transfer ann fay 39
+transfer bob fay 191
+withdraw bob 197
+deposit cat 0
+transfer cat cat 255
+withdraw cat 26
+deposit fay 0
+
+withdraw cat 274
+open ann
+withdraw fay 158
+withdraw fay 152
+withdraw fay 90
+deposit ann 108
+deposit eve
+deposit cat 10x
+transfer eve cat 91
+withdraw eve 326
+withdraw eve 222
+deposit ann -5
+deposit bob 0
+deposit fay 10x
+deposit dan 10x
+transfer dan eve 40
+transfer eve bob 31
+transfer bob eve 276
+deposit eve
+withdraw eve 42
+deposit fay 245
+deposit fay 488
+transfer eve bob 116
+
+deposit eve -5
+withdraw ann 330
+transfer cat ann 259
+deposit cat 10x
+withdraw fay 400
+deposit cat 10x
+deposit ann 10x
+deposit eve -5
+withdraw bob 144
+withdraw bob 386
+deposit dan
+transfer dan bob 286
+transfer fay dan 79
+transfer eve eve 216
+deposit bob -5
+deposit fay 492
+deposit eve 325
+deposit bob -5
+deposit bob 0
+transfer fay cat 18
+transfer eve bob 113
+deposit bob 118
+transfer bob ann 282
+transfer dan fay 258
+deposit dan 0
+transfer dan bob 233
+deposit fay -5
+deposit bob
+withdraw fay 157
+
+transfer ann dan 273
+deposit dan -5
+withdraw eve 36
+transfer ann cat 33
+deposit bob -5
+withdraw fay 199
+transfer ann dan 293
+deposit fay -5
+deposit eve 0
+transfer fay eve 247
+close dan
+transfer dan cat 185
+withdraw eve 243
+transfer cat dan 144
+withdraw ann 65
+transfer cat ann 253
+transfer fay dan 29
+deposit ann 0
+withdraw bob 305
+deposit fay 10x
+open cat
+deposit ann -5
+open bob
+
+deposit ann 286
+transfer eve dan 77
+transfer cat cat 292
+transfer dan eve 213
+transfer ann fay 278
+withdraw ann 13
+deposit fay
+withdraw eve 306
+open fay
+deposit cat 166
+open fay
+deposit dan -5
+deposit cat -5
+transfer dan dan 100
+transfer fay fay 111
+withdraw eve 256
+deposit dan 83
+deposit dan 10x
+deposit eve 10x
+deposit cat -5
+open cat
+open eve
+withdraw bob 15
+withdraw ann 169
+open bob
+transfer eve dan 196
+transfer eve bob 170
+withdraw ann 68
+transfer eve dan 205
+transfer cat ann 183
+transfer eve cat 258
+
+transfer dan bob 22
+
+transfer ann dan 60
+withdraw cat 61
+close ann
+deposit fay -5
+transfer bob ann 165
+withdraw dan 386
+open eve
+deposit cat 0
+deposit fay -5
+transfer ann ann 230
+withdraw cat 1
+deposit dan -5
+transfer bob bob 44
+deposit eve 0
+close dan
+transfer bob fay 273
+withdraw dan 212
+deposit ann 10x
+deposit bob 0
+transfer dan ann 291
+transfer fay fay 129
+transfer cat eve 160
+withdraw fay 205
+deposit cat 10x
+deposit fay 0
+withdraw fay 195
+deposit eve
+transfer cat bob 21
+transfer cat bob 56
+withdraw ann 393
+open fay
+deposit ann 0
+transfer eve bob 249
+transfer eve bob 111
+open cat
+deposit ann 10x
+withdraw ann 87
+deposit bob 0
+deposit cat 0
+transfer cat dan 136
+
+withdraw cat 391
+deposit cat 266
+open dan
+withdraw eve 146
+open ann
+transfer ann fay 240
+withdraw fay 248
+transfer fay bob 101
+open dan
+transfer fay ann 65
+deposit dan -5
+transfer ann ann 31
+withdraw ann 227
+deposit eve 74
+transfer cat dan 76
+deposit bob -5
+transfer cat bob 152
+transfer ann bob 213
+transfer dan eve 233
+open eve
+transfer eve dan 52
+transfer eve cat 34
+transfer bob eve 174
+transfer eve ann 225
+deposit fay 211
+withdraw eve 77
+transfer dan ann 299
+deposit eve
+transfer ann fay 120
+withdraw bob 119
+close fay
+open bob
+deposit bob 0
+deposit eve 10x
+deposit bob 25
+deposit dan
+deposit cat 10x
+deposit dan 10x
+deposit cat 0
+withdraw ann 375
+transfer cat cat 14
+withdraw eve 208
+open cat
+deposit ann 0
+deposit ann
+close eve
+deposit cat -5
+transfer bob cat 111
+transfer eve dan 42
+withdraw fay 60
+open cat
+deposit ann 286
+open fay
+open dan
+withdraw bob 248
+transfer eve ann 203
+transfer dan bob 130
+transfer dan dan 184
+withdraw cat 331
+
+transfer ann fay 272
+deposit ann 0
+withdraw eve 177
+withdraw dan 300
+deposit eve 10x
+transfer cat fay 296
+open eve
+deposit cat 199
+deposit eve -5
+deposit fay 254
+open fay
+transfer bob dan 187
+transfer dan bob 235
+open dan
+withdraw bob 302
+transfer fay fay 87
+deposit dan 0
+withdraw fay 34
+deposit fay 10x
+
+transfer dan cat 97
+withdraw eve 80
+withdraw bob 183
+transfer fay fay 119
+transfer ann bob 282
+withdraw eve 236
+deposit ann 0
+open fay
+transfer bob fay 189
+transfer dan cat 24
+transfer fay bob 82
+withdraw bob 222
+deposit eve 0
+transfer dan cat 250
+deposit cat 432
+deposit bob -5
+deposit dan 0
+transfer eve dan 154
+transfer ann ann 133
+deposit cat 99
+transfer ann dan 232
+withdraw eve 288
+deposit fay 0
+transfer cat bob 174
+transfer ann ann 35
+withdraw dan 357
+deposit fay 10x
+withdraw bob 269
+deposit ann -5
+transfer eve bob 116
+deposit cat 10x
+deposit dan -5
+open cat
+transfer cat fay 289
+
+withdraw cat 93
+transfer eve fay 138
+transfer dan fay 119
+transfer bob bob 21
+withdraw cat 203
+withdraw cat 258
+withdraw eve 86
+withdraw fay 290
+withdraw cat 346
+transfer eve ann 15
+withdraw ann 76
+deposit fay -5
+transfer fay ann 193
+transfer eve dan 151
+transfer dan cat 152
+withdraw dan 191
+deposit dan 431
+transfer fay ann 166
+transfer dan fay 228
+transfer dan ann 99
+transfer cat ann 220
+transfer cat fay 25
+transfer dan dan 143
+withdraw fay 108
+withdraw cat 355
+open eve
+deposit eve
+transfer dan ann 158
+withdraw cat 214
+deposit dan 0
+withdraw fay 145
+deposit bob 0
+transfer ann cat 291
+deposit cat
+close bob
+deposit ann -5
+deposit eve 10x
+deposit bob 389
+transfer ann ann 246
+deposit ann 0
+transfer ann ann 82
+withdraw ann 287
+open fay
+withdraw fay 72
+transfer ann ann 107
+transfer fay bob 258
+withdraw fay 19
+transfer fay ann 24
+open fay
+transfer fay bob 129
+transfer ann bob 156
+
+deposit fay 10x
+withdraw bob 14
+deposit dan -5
+
+transfer fay cat 229
+open dan
+withdraw dan 271
+close cat
+transfer cat cat 20
+transfer dan eve 297
+deposit eve 386
+deposit ann
+transfer ann ann 155
+withdraw eve 161
+withdraw fay 78
+deposit ann 10x
+deposit cat -5
+transfer cat cat 194
+deposit bob
+open ann
+withdraw cat 373
+deposit bob 10x
+withdraw ann 384
+transfer fay cat 191
+withdraw fay 133
+transfer eve ann 93
+transfer fay fay 24
+withdraw fay 245
+deposit cat 479
+deposit ann 10x
+open ann
+transfer dan ann 57
+transfer fay eve 284
+deposit cat 0
+withdraw dan 360
+withdraw eve 45
+transfer ann ann 52
+open fay
+deposit cat 10x
+deposit cat
+deposit eve
+transfer bob bob 237
+
+deposit bob 10x
+transfer ann fay 227
+open fay
+open eve
+deposit eve -5
+transfer fay ann 39
+transfer dan ann 288
+transfer bob eve 134
+deposit cat 0
+withdraw fay 78
+deposit dan -5
+withdraw bob 397
+deposit ann 6
+deposit fay 85
+deposit eve 127
+deposit dan 0
+withdraw ann 336
+withdraw eve 125
+transfer fay dan 226
+transfer dan fay 197
+transfer ann cat 36
+deposit ann 10x
+deposit bob 10x
+transfer bob ann 250
+transfer eve dan 236
+deposit dan 0
+withdraw bob 5
+transfer ann cat 127
+deposit dan -5
+withdraw dan 148
+transfer dan bob 141
+transfer dan ann 262
+deposit fay -5
+withdraw bob 341
+transfer dan bob 94
+transfer dan dan 159
+deposit bob
+deposit fay

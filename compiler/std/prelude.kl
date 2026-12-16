@@ -3,6 +3,18 @@
 // The standard error type used by the whole standard library.
 enum Error { NotFound(Str), Denied(Str), Invalid(Str), Closed, Timeout, Other(Str) }
 
+// The error's message: the text it carries, or "closed" / "timeout".
+fn Error.msg(self) Str {
+  match self {
+    NotFound(m) => m.copy()
+    Denied(m) => m.copy()
+    Invalid(m) => m.copy()
+    Other(m) => m.copy()
+    Closed => "closed"
+    Timeout => "timeout"
+  }
+}
+
 // A JSON value.
 enum Json { Null, Bool(bool), Num(f64), Text(Str), Arr(Vec<Json>), Obj(Map<Str, Json>) }
 

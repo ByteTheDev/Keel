@@ -1,0 +1,30 @@
+struct Dept {
+  count i64
+  total i64
+}
+
+fn main() {
+  depts := Map<Str, Dept>.new()
+  lines := io.read_all().lines()
+  for i in 1..lines.len() {
+    line := lines[i].copy()
+    if line.is_empty() { continue }
+    f := line.split(",")
+    salary := if f.len() == 3 { f[2].int() } else { None }
+    match salary {
+      None => print("line {i + 1}: bad row")
+      Some(s) => {
+        d := depts.get(f[1]).or(Dept{count: 0, total: 0})
+        d.count += 1
+        d.total += s
+        depts[f[1]] = d
+      }
+    }
+  }
+  names := depts.keys()
+  names.sort()
+  for n in names {
+    d := depts[n]
+    print("{n} {d.count} {d.total} {d.total / d.count}")
+  }
+}

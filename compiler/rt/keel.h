@@ -57,16 +57,29 @@ struct KType {
 
 extern const KType k_type_unit0; /* zero-size value type used by Set */
 
-_Noreturn void k_panic(const char *msg, KLoc loc);
-_Noreturn void k_panicf(KLoc loc, const char *fmt, ...);
+#if defined(__GNUC__)
+#define K_COLD __attribute__((cold))
+#else
+#define K_COLD
+#endif
+_Noreturn K_COLD void k_panic(const char *msg, KLoc loc);
+_Noreturn K_COLD void k_panicf(KLoc loc, const char *fmt, ...);
 _Noreturn void rt_panic(KStr msg, KLoc loc);
 void *k_alloc(int64_t n);
 void *k_realloc(void *p, int64_t n);
 void k_init(int argc, char **argv);
 int k_finish(int code);
 
+/* Release one reference; true if it was the last. A count of 1 seen by a holder of that
+   reference cannot change concurrently (no one else can reach the object to copy or drop it),
+   so the common unshared case skips the atomic read-modify-write. */
+static inline bool k_rc_release(_Atomic int64_t *rc) {
+  if (atomic_load_explicit(rc, memory_order_acquire) == 1) return true;
+  return atomic_fetch_sub_explicit(rc, 1, memory_order_acq_rel) == 1;
+}
+
 static inline void k_str_drop(KStr s) {
-  if (s.b && atomic_fetch_sub_explicit(&s.b->rc, 1, memory_order_acq_rel) == 1) free(s.b);
+  if (s.b && k_rc_release(&s.b->rc)) free(s.b);
 }
 static inline KStr k_str_copy(KStr s) {
   if (s.b) atomic_fetch_add_explicit(&s.b->rc, 1, memory_order_relaxed);
@@ -222,8 +235,18 @@ static inline KVec k_vec_copy(KVec v) {
   if (v) atomic_fetch_add_explicit(&v->rc, 1, memory_order_relaxed);
   return v;
 }
-void k_vec_unique(KVec *v, const KType *t);
-void *k_vec_at_mut(KVec *v, int64_t i, const KType *t, KLoc l);
+/* The slow paths take and return the Vec by value, so a Vec variable whose address is only
+   taken by these inline helpers can stay in a register (element stores cannot alias it). */
+KVec k_vec_unique_slow(KVec v, const KType *t);
+/* make *v's buffer unique (copy-on-write); the common unique case stays inline */
+static inline void k_vec_unique(KVec *v, const KType *t) {
+  if (*v && atomic_load_explicit(&(*v)->rc, memory_order_acquire) != 1) *v = k_vec_unique_slow(*v, t);
+}
+static inline void *k_vec_at_mut(KVec *v, int64_t i, const KType *t, KLoc l) {
+  k_idx(i, k_vec_len(*v), l);
+  k_vec_unique(v, t);
+  return (*v)->data + i * t->size;
+}
 KVec k_vec_new(int64_t cap, const KType *t);
 void k_vec_push(KVec *v, const void *elem, const KType *t); /* moves elem in */
 void k_vec_drop(KVec v, const KType *t);
@@ -323,7 +346,18 @@ KVec rt_Str_bytes(KStr self, KLoc l);
 void rt_Str_push(KStr *self, KStr s, KLoc l);
 void rt_Str_push_byte(KStr *self, uint8_t b, KLoc l);
 
-void rt_Vec_push(KVec *self, void *x, const KType *T, KLoc l);
+KVec k_vec_push_slow(KVec v, const void *elem, const KType *t);
+/* push: the common case (unique buffer with spare capacity) stays inline */
+static inline void rt_Vec_push(KVec *self, void *x, const KType *T, KLoc l) {
+  (void)l;
+  KVec v = *self;
+  if (v && v->len < v->cap && atomic_load_explicit(&v->rc, memory_order_acquire) == 1) {
+    memcpy(v->data + v->len * T->size, x, (size_t)T->size);
+    v->len++;
+  } else {
+    *self = k_vec_push_slow(v, x, T);
+  }
+}
 void rt_Vec_pop(void *out, KVec *self, const KType *T, KLoc l);
 void rt_Vec_insert(KVec *self, int64_t i, void *x, const KType *T, KLoc l);
 void rt_Vec_remove(void *out, KVec *self, int64_t i, const KType *T, KLoc l);

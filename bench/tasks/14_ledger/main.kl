@@ -1,0 +1,56 @@
+fn amount(s Str) i64 !Error {
+  n := s.int().ok_or(Invalid("bad amount"))?
+  if n <= 0 { return Err(Invalid("bad amount")) }
+  Ok(n)
+}
+
+fn need(acc Map<Str, i64>, name Str) i64 !Error +alloc {
+  acc.get(name).ok_or(Invalid("no account {name}"))
+}
+
+fn take(mut acc Map<Str, i64>, name Str, amt i64) !Error +alloc {
+  bal := need(acc, name)?
+  if bal < amt { return Err(Invalid("insufficient funds in {name}")) }
+  acc[name] = bal - amt
+}
+
+fn apply(mut acc Map<Str, i64>, f Vec<Str>) !Error +alloc {
+  cmd := if f.is_empty() { "" } else { f[0].copy() }
+  if cmd == "open" && f.len() == 2 {
+    if acc.contains(f[1]) { return Err(Invalid("account {f[1]} exists")) }
+    acc[f[1]] = 0
+  } else if cmd == "deposit" && f.len() == 3 {
+    amt := amount(f[2])?
+    acc[f[1]] = need(acc, f[1])? + amt
+  } else if cmd == "withdraw" && f.len() == 3 {
+    amt := amount(f[2])?
+    take(mut acc, f[1], amt)?
+  } else if cmd == "transfer" && f.len() == 4 {
+    amt := amount(f[3])?
+    need(acc, f[1])?
+    to := need(acc, f[2])?
+    take(mut acc, f[1], amt)?
+    acc[f[2]] = acc[f[2]] + amt
+  } else {
+    return Err(Invalid("bad command"))
+  }
+}
+
+fn main() {
+  acc := Map<Str, i64>.new()
+  lines := io.read_all().lines()
+  for i in 0..lines.len() {
+    f := Vec<Str>.new()
+    for w in lines[i].split(" ") {
+      if !w.is_empty() { f.push(w.copy()) }
+    }
+    if f.is_empty() { continue }
+    match apply(mut acc, f) {
+      Ok(_) => {}
+      Err(e) => print("line {i + 1}: {e.msg()}")
+    }
+  }
+  names := acc.keys()
+  names.sort()
+  for n in names { print("{n} {acc[n]}") }
+}

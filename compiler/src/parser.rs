@@ -1202,6 +1202,16 @@ impl<'a> Parser<'a> {
             }
             T::LParen => {
                 self.bump();
+                if self.at(&T::RParen) {
+                    let sp = lo.to(self.span());
+                    self.diags.push(Diag::new(
+                        "E003",
+                        sp,
+                        "`()` is not a value: a function returning nothing or `!E` succeeds by reaching its end (delete `Ok(())`/`return ()`)",
+                    ));
+                    self.bump();
+                    return Ok(self.mk(ExprKind::Bool(true), sp));
+                }
                 let saved = self.no_struct;
                 self.no_struct = false;
                 let e = self.expr();
@@ -1607,6 +1617,7 @@ mod tests {
         assert_eq!(parse("fn f(v Vec<i64>) { g(&v) }\n").1, vec!["E011"]);
         assert_eq!(parse("fn f(a i64) bool { 1 < a < 3 }\n").1, vec!["E012"]);
         assert_eq!(parse("fn f() { x := 1..3 }\n").1, vec!["E013"]);
+        assert_eq!(parse("fn f() !Error { Ok(()) }\n").1, vec!["E003"]);
     }
     #[test]
     fn recovery_reports_multiple_errors() {
