@@ -197,8 +197,7 @@ mod tests {
 
     #[test]
     fn result_main_reports_and_frees_the_error() {
-        let mut m = Module::default();
-        m.main = Some(MainKind::Result { func: "f_main".into(), cty: "T_R".into(), show: "SHOW;".into(), drop: "DROP;".into() });
+        let m = Module { main: Some(MainKind::Result { func: "f_main".into(), cty: "T_R".into(), show: "SHOW;".into(), drop: "DROP;".into() }), ..Default::default() };
         let c = emit(&m);
         assert!(c.contains("T_R r = f_main();"), "{}", c);
         assert!(c.contains("SHOW;") && c.contains("k_str_drop(s);") && c.contains("DROP;") && c.contains("return k_finish(1);"), "{}", c);

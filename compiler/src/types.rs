@@ -95,11 +95,13 @@ impl Opq {
 }
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+#[derive(Default)]
 pub enum Ty {
     Int(IntK),
     Float(FloatK),
     Bool,
     Str,
+    #[default]
     Unit,
     Never,
     Ptr,
@@ -265,7 +267,7 @@ impl Ty {
             Ty::Task(a) => Ty::Task(Box::new(f(a))),
             Ty::Map(a, b) => Ty::Map(Box::new(f(a)), Box::new(f(b))),
             Ty::Res(a, b) => Ty::Res(Box::new(f(a)), Box::new(f(b))),
-            Ty::Adt(id, args) => Ty::Adt(*id, args.iter().map(|a| f(a)).collect()),
+            Ty::Adt(id, args) => Ty::Adt(*id, args.iter().map(&mut *f).collect()),
             Ty::Fn(ft) => Ty::Fn(Box::new(FnTy { params: ft.params.iter().map(|(m, t)| (*m, f(t))).collect(), ret: f(&ft.ret), effects: ft.effects })),
             t => t.clone(),
         }
@@ -282,8 +284,3 @@ pub fn subst_list(t: &Ty, params: &[ParamId], args: &[Ty]) -> Ty {
     t.subst(&|p| params.iter().position(|x| *x == p).and_then(|i| args.get(i).cloned()))
 }
 
-impl Default for Ty {
-    fn default() -> Ty {
-        Ty::Unit
-    }
-}

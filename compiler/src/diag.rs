@@ -110,6 +110,9 @@ impl Diags {
     pub fn len(&self) -> usize {
         self.list.len()
     }
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
     pub fn sorted(&self) -> Vec<Diag> {
         let mut v = self.list.clone();
         v.sort_by_key(|d| (d.span.file, d.span.lo, d.code));
@@ -206,8 +209,8 @@ pub fn edit_distance(a: &str, b: &str) -> usize {
     for (i, row) in d.iter_mut().enumerate() {
         row[0] = i;
     }
-    for j in 0..=m {
-        d[0][j] = j;
+    for (j, cell) in d[0].iter_mut().enumerate() {
+        *cell = j;
     }
     for i in 1..=n {
         for j in 1..=m {
@@ -228,8 +231,8 @@ pub fn closest<'a>(name: &str, cands: impl IntoIterator<Item = &'a str>) -> Opti
             continue;
         }
         let d = edit_distance(&name.to_lowercase(), &c.to_lowercase());
-        let lim = (name.len().max(2) / 3).max(1).min(3);
-        if d <= lim && best.map_or(true, |(bd, _)| d < bd) {
+        let lim = (name.len().max(2) / 3).clamp(1, 3);
+        if d <= lim && best.is_none_or(|(bd, _)| d < bd) {
             best = Some((d, c));
         }
     }

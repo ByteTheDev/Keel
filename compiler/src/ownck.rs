@@ -210,9 +210,7 @@ impl<'a> Oc<'a> {
                 _ => None,
             },
             ExprKind::Field(b, f) => {
-                if self.info.fields.get(&e.id).is_none() {
-                    return None;
-                }
+                self.info.fields.get(&e.id)?;
                 let mut pl = self.place(b)?;
                 pl.path.push(Some(f.name.clone()));
                 Some(pl)
@@ -463,12 +461,11 @@ impl<'a> Oc<'a> {
     // ------------------------------------------------------------------ expressions
 
     fn expr(&mut self, e: &Expr, ctx: Ctx) {
-        if ctx == Ctx::Move {
-            if self.place(e).is_some() {
+        if ctx == Ctx::Move
+            && self.place(e).is_some() {
                 self.consume(e, e.span);
                 return;
             }
-        }
         match &e.kind {
             ExprKind::Ident(_) | ExprKind::SelfVal | ExprKind::Field(..) | ExprKind::Index(..) if self.place(e).is_some() => {
                 let pl = self.place(e).unwrap();
@@ -529,10 +526,7 @@ impl<'a> Oc<'a> {
                 let before = self.st.clone();
                 self.block(then, ctx);
                 let after_then = std::mem::replace(&mut self.st, before);
-                match els {
-                    Some(el) => self.expr(el, ctx),
-                    None => {}
-                }
+                if let Some(el) = els { self.expr(el, ctx) }
                 self.st = after_then.join(&self.st);
             }
             ExprKind::Block(b) | ExprKind::Unsafe { body: b, .. } => self.block(b, ctx),
@@ -740,7 +734,7 @@ impl<'a> Oc<'a> {
                     self.err(Diag::new("E211", a.expr.span, format!("spawn argument '{}' must be owned, not mut", src)));
                 } else if is_place && !copy && a.mode != Mode::Own {
                     let pl = self.place(&a.expr).unwrap();
-                    let owned_root = pl.whole() && self.roots.get(&pl.root).map_or(false, |r| r.mode == RMode::Owned);
+                    let owned_root = pl.whole() && self.roots.get(&pl.root).is_some_and(|r| r.mode == RMode::Owned);
                     let fix = if owned_root { format!("own {}", src) } else { format!("{}.copy()", src) };
                     self.err(Diag::new("E211", a.expr.span, format!("spawn argument '{}' must be owned", src)).fix(fix, a.expr.span));
                 }

@@ -153,9 +153,9 @@ impl<'a> Ec<'a> {
         match &e.kind {
             ExprKind::Field(b, f) => {
                 let boxed = match self.info.ty.get(&b.id) {
-                    Some(Ty::Adt(id, _)) => self.info.boxed.get(*id as usize).and_then(|v| v.first()).map_or(false, |slots| {
+                    Some(Ty::Adt(id, _)) => self.info.boxed.get(*id as usize).and_then(|v| v.first()).is_some_and(|slots| {
                         let a = self.p.adt(*id);
-                        a.fields().iter().position(|(n, _)| *n == f.name).map_or(false, |i| slots.get(i).copied().unwrap_or(false))
+                        a.fields().iter().position(|(n, _)| *n == f.name).is_some_and(|i| slots.get(i).copied().unwrap_or(false))
                     }),
                     _ => false,
                 };
@@ -203,7 +203,7 @@ impl<'a> Ec<'a> {
                     self.expr(v);
                 }
                 if let Some(Ty::Adt(id, _)) = self.info.ty.get(&e.id) {
-                    if self.info.boxed.get(*id as usize).map_or(false, |v| v.iter().any(|s| s.iter().any(|b| *b))) {
+                    if self.info.boxed.get(*id as usize).is_some_and(|v| v.iter().any(|s| s.iter().any(|b| *b))) {
                         self.need(E_ALLOC, e.span, "constructing a recursive value");
                     }
                 }
@@ -268,7 +268,7 @@ impl<'a> Ec<'a> {
                     }
                     // payloads in recursive cells are made unique
                     if let Some(Ty::Adt(id, _)) = self.info.ty.get(&scrut.id) {
-                        if self.info.boxed.get(*id as usize).map_or(false, |v| v.iter().any(|s| s.iter().any(|b| *b))) {
+                        if self.info.boxed.get(*id as usize).is_some_and(|v| v.iter().any(|s| s.iter().any(|b| *b))) {
                             self.need(E_ALLOC, e.span, "a mutable match on a recursive value");
                         }
                     }
@@ -366,11 +366,10 @@ impl<'a> Ec<'a> {
                     }
                 }
             }
-            Some(Callee::Variant { ty: Ty::Adt(id, _), idx }) => {
-                if self.info.boxed.get(id as usize).and_then(|v| v.get(idx)).map_or(false, |s| s.iter().any(|b| *b)) {
+            Some(Callee::Variant { ty: Ty::Adt(id, _), idx })
+                if self.info.boxed.get(id as usize).and_then(|v| v.get(idx)).is_some_and(|s| s.iter().any(|b| *b)) => {
                     self.need(E_ALLOC, e.span, "constructing a recursive value");
                 }
-            }
             _ => {}
         }
     }

@@ -287,7 +287,7 @@ impl<'a, 'd> Lexer<'a, 'd> {
     fn push(&mut self, t: T, lo: usize, hi: usize) {
         if let Some(nl) = self.pending_nl.take() {
             let significant = !matches!(self.stack.last(), Some(Delim::Paren));
-            if significant && self.out.last().map_or(false, |p| p.t.can_end()) && !t.continues() {
+            if significant && self.out.last().is_some_and(|p| p.t.can_end()) && !t.continues() {
                 let p = nl as usize;
                 self.out.push(Token { t: T::Newline, span: self.sp(p, p + 1) });
             }
@@ -365,11 +365,11 @@ impl<'a, 'd> Lexer<'a, 'd> {
             }
         }
         let end = self.s.len();
-        if self.pending_nl.is_some() || self.out.last().map_or(false, |t| t.t.can_end()) {
+        if self.pending_nl.is_some() || self.out.last().is_some_and(|t| t.t.can_end()) {
             self.pending_nl = self.pending_nl.or(Some(end as u32));
             // flush a trailing newline if significant
             if let Some(nl) = self.pending_nl.take() {
-                if self.out.last().map_or(false, |p| p.t.can_end()) && !matches!(self.stack.last(), Some(Delim::Paren)) {
+                if self.out.last().is_some_and(|p| p.t.can_end()) && !matches!(self.stack.last(), Some(Delim::Paren)) {
                     let p = nl as usize;
                     self.out.push(Token { t: T::Newline, span: self.sp(p, p) });
                 }

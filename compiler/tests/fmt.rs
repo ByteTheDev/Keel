@@ -10,7 +10,7 @@ fn canonical_files() -> Vec<std::path::PathBuf> {
     for dir in [root.join("../examples"), root.join("std"), root.join("tests/run")] {
         for e in std::fs::read_dir(dir).unwrap() {
             let p = e.unwrap().path();
-            if p.extension().map_or(false, |x| x == "kl") {
+            if p.extension().is_some_and(|x| x == "kl") {
                 v.push(p);
             }
         }

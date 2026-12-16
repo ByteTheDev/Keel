@@ -1,0 +1,3 @@
+// module: util
+// also: lib/util.kl
+fn f() i64 { 1 }

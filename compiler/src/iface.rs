@@ -29,7 +29,7 @@ fn private(name: &str) -> bool {
 fn item(k: &ItemKind, src: &str) -> Option<String> {
     Some(match k {
         ItemKind::Fn(f) => {
-            if private(&f.sig.name.name) || f.sig.owner.as_ref().map_or(false, |o| private(&o.name.name)) || f.sig.name.name == "main" {
+            if private(&f.sig.name.name) || f.sig.owner.as_ref().is_some_and(|o| private(&o.name.name)) || f.sig.name.name == "main" {
                 return None;
             }
             sig(&f.sig)

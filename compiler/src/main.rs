@@ -72,40 +72,9 @@ fn is_program_path(p: &str) -> bool {
     (path.is_file() && p.ends_with(".kl")) || path.is_dir()
 }
 
-fn fail_input(e: &str, json: bool) -> ! {
-    // project-level diagnostics (E505) come back as rendered one-line diagnostics
-    if let Some(rest) = e.strip_prefix("E5") {
-        let code = format!("E5{}", &rest[..2]);
-        let body = &rest[3..];
-        if json {
-            let (loc, msg) = body.split_once(' ').unwrap_or((body, ""));
-            let mut parts = loc.rsplitn(3, ':');
-            let col = parts.next().unwrap_or("1");
-            let line = parts.next().unwrap_or("1");
-            let file = parts.next().unwrap_or("");
-            println!("{{\"code\":\"{}\",\"file\":{},\"line\":{},\"col\":{},\"msg\":{},\"why\":null,\"fix\":null}}", code, jstr(file), line, col, jstr(msg));
-        } else {
-            eprintln!("{}", e);
-        }
-        exit(1)
-    }
+fn fail_input(e: &str) -> ! {
     eprintln!("error: {}", e);
     exit(2)
-}
-
-fn jstr(s: &str) -> String {
-    let mut o = String::from("\"");
-    for c in s.chars() {
-        match c {
-            '"' => o.push_str("\\\""),
-            '\\' => o.push_str("\\\\"),
-            '\n' => o.push_str("\\n"),
-            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
-            c => o.push(c),
-        }
-    }
-    o.push('"');
-    o
 }
 
 fn front(path: &str, tests: bool, json: bool, need_main: bool) -> Checked {
@@ -113,7 +82,7 @@ fn front(path: &str, tests: bool, json: bool, need_main: bool) -> Checked {
 }
 
 fn front_opts(path: &str, tests: bool, json: bool, need_main: bool, ifaces: bool) -> Checked {
-    let inputs = driver::inputs_for(path, tests).unwrap_or_else(|e| fail_input(&e, json));
+    let inputs = driver::inputs_for(path, tests).unwrap_or_else(|e| fail_input(&e));
     let mut diags = Diags::default();
     let c = driver::check(&inputs, &mut diags);
     if need_main && !diags.has_errors() {
@@ -210,7 +179,7 @@ fn kl_files(paths: &[String]) -> Vec<String> {
                     walk(&e, out);
                 }
             }
-        } else if p.extension().map_or(false, |e| e == "kl") {
+        } else if p.extension().is_some_and(|e| e == "kl") {
             out.push(p.display().to_string());
         }
     }

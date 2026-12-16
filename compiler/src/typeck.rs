@@ -150,7 +150,7 @@ fn pred(p: &Program, boxed: &[Vec<Vec<bool>>], t: &Ty, pr: Pred, seen: &mut Vec<
                 return true;
             }
             let a = p.adt(*id);
-            if pr == Pred::Copy && boxed.get(*id as usize).map_or(false, |v| v.iter().any(|s| s.iter().any(|b| *b))) {
+            if pr == Pred::Copy && boxed.get(*id as usize).is_some_and(|v| v.iter().any(|s| s.iter().any(|b| *b))) {
                 return false;
             }
             seen.push(t.clone());
@@ -403,8 +403,7 @@ pub struct Checker<'a> {
 }
 
 pub fn check(p: &Program, diags: &mut Diags) -> TypeInfo {
-    let mut info = TypeInfo::default();
-    info.boxed = compute_boxed(p);
+    let info = TypeInfo { boxed: compute_boxed(p), ..Default::default() };
     let mut c = Checker { p, diags, info, cx: FnCx::default(), const_state: HashMap::new() };
     c.run();
     c.info
@@ -514,7 +513,7 @@ impl<'a> Checker<'a> {
         let d = self.p.consts[c as usize].clone();
         let ItemKind::Const(cd) = &self.p.item(d.loc).kind else { return Ty::Err };
         let saved = std::mem::take(&mut self.cx);
-        let is_std = self.p.modules.get(&d.module).map_or(false, |s| s.is_std);
+        let is_std = self.p.modules.get(&d.module).is_some_and(|s| s.is_std);
         self.begin(&d.module, is_std, Ty::Unit, &d.name);
         let t = self.expr(&cd.value, &Exp::Infer);
         if !is_const_expr(&cd.value) {
@@ -578,7 +577,7 @@ impl<'a> Checker<'a> {
         let mut first_bad: Option<(NodeId, Span)> = None;
         for (id, t) in &cx.ty {
             let t2 = z(t);
-            if t2.has_vars() && first_bad.map_or(true, |(i, _)| *id < i) {
+            if t2.has_vars() && first_bad.is_none_or(|(i, _)| *id < i) {
                 first_bad = Some((*id, Span::default()));
             }
             self.info.ty.insert(*id, erase_vars(&t2));
@@ -595,7 +594,7 @@ impl<'a> Checker<'a> {
         for (id, v) in &cx.values {
             let v2 = match v {
                 ValRef::Fn { fid, targs } => {
-                    let ts: Vec<Ty> = targs.iter().map(|t| z(t)).collect();
+                    let ts: Vec<Ty> = targs.iter().map(&z).collect();
                     if ts.iter().any(|t| t.has_vars()) && first_bad.is_none() {
                         first_bad = Some((*id, Span::default()));
                     }
@@ -623,13 +622,10 @@ impl<'a> Checker<'a> {
         }
         // literal ranges
         for (t, v, sp) in &cx.lits {
-            match z(t) {
-                Ty::Int(k) => {
-                    if *v < k.min() || *v > k.max() {
-                        self.err(Diag::new("E401", *sp, format!("literal {} does not fit in {}", v, k.name())));
-                    }
+            if let Ty::Int(k) = z(t) {
+                if *v < k.min() || *v > k.max() {
+                    self.err(Diag::new("E401", *sp, format!("literal {} does not fit in {}", v, k.name())));
                 }
-                _ => {}
             }
         }
         // operators
@@ -746,7 +742,7 @@ impl<'a> Checker<'a> {
     fn trait_missing(&self, t: &Ty, tid: TraitId) -> Option<String> {
         let tr = &self.p.traits[tid as usize];
         if let Ty::Param(pid) = t {
-            let has = self.p.params[*pid as usize].bounds.iter().any(|b| *b == Bound::Trait(tid));
+            let has = self.p.params[*pid as usize].bounds.contains(&Bound::Trait(tid));
             return if has { None } else { tr.methods.first().map(|m| m.name.clone()).or(Some(tr.name.clone())) };
         }
         let Some(key) = t.key() else { return tr.methods.first().map(|m| m.name.clone()) };
@@ -1952,7 +1948,7 @@ impl<'a> Checker<'a> {
                         let mut d = Diag::new("E104", f.span, format!("type {} has no field '{}'", a.name, f.name));
                         if let Some(s) = closest(&f.name, a.fields().iter().map(|(n, _)| n.as_str())) {
                             d = d.fix(s, f.span);
-                        } else if bt.key().map_or(false, |k| !self.p.methods_for(k, &f.name).is_empty()) {
+                        } else if bt.key().is_some_and(|k| !self.p.methods_for(k, &f.name).is_empty()) {
                             d = d.fix(format!("{}()", f.name), f.span);
                         }
                         self.err(d);
@@ -1969,7 +1965,7 @@ impl<'a> Checker<'a> {
             other => {
                 let ts = self.tstr(other);
                 let mut d = Diag::new("E419", f.span, format!("{} has no fields", ts));
-                if other.key().map_or(false, |k| !self.p.methods_for(k, &f.name).is_empty() || (k == TyKey::Vec && !self.p.methods_for(TyKey::Slice, &f.name).is_empty())) {
+                if other.key().is_some_and(|k| !self.p.methods_for(k, &f.name).is_empty() || (k == TyKey::Vec && !self.p.methods_for(TyKey::Slice, &f.name).is_empty())) {
                     d = d.fix(format!("{}()", f.name), f.span);
                 }
                 self.err(d);
@@ -2278,7 +2274,7 @@ impl<'a> Checker<'a> {
                 _ => rt,
             };
         }
-        let numeric = rt.is_numeric() || self.cx.inf.kind(&rt).map_or(false, |k| k != VK::Any);
+        let numeric = rt.is_numeric() || self.cx.inf.kind(&rt).is_some_and(|k| k != VK::Any);
         if numeric && matches!(name.name.as_str(), "abs" | "min" | "max" | "pow") {
             let op: &'static str = match name.name.as_str() {
                 "abs" => "abs",
@@ -2562,7 +2558,7 @@ impl<'a> Checker<'a> {
         let st_z = self.cx.inf.zonk(&st);
         if !st_z.has_vars() && !st_z.is_err() {
             let rows: Vec<Vec<DPat>> = arms.iter().filter(|a| a.guard.is_none()).flat_map(|a| self.dpat_rows(&a.pat)).collect();
-            if let Some(w) = useful(self.p, &rows, &[DPat::Wild], &[st_z.clone()]) {
+            if let Some(w) = useful(self.p, &rows, &[DPat::Wild], std::slice::from_ref(&st_z)) {
                 let ws = render_witness(self.p, &w[0], &st_z);
                 let at = Span::new(e.span.file, e.span.hi.saturating_sub(1), e.span.hi.saturating_sub(1));
                 self.err(Diag::new("E403", e.span, format!("non-exhaustive match: missing {}", ws)).fix(format!("{} => ...", ws), at));

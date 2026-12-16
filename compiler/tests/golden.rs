@@ -1,7 +1,8 @@
 //! Golden diagnostics: one program per error code in `tests/golden/EXXX.kl` (plus an optional
 //! sibling `EXXX.test.kl`). The rendered one-line diagnostics must equal `EXXX.expected`, and
 //! the first diagnostic must carry the file's code. Header comments: `// module: m` sets the
-//! module name; `// main` also requires an entry point (as `keel build` does).
+//! module name; `// main` also requires an entry point (as `keel build` does); `// also: p.kl`
+//! adds an empty source file `p.kl` of the same module (as a project with two such files).
 //! `KEEL_BLESS=1 cargo test --test golden` rewrites the expected files.
 use keel::diag::Diags;
 use keel::driver::{self, Input};
@@ -11,15 +12,21 @@ fn render(code: &str, dir: &Path, json: bool) -> String {
     let src = std::fs::read_to_string(dir.join(format!("{}.kl", code))).unwrap();
     let mut module = "main".to_string();
     let mut need_main = false;
+    let mut also = vec![];
     for l in src.lines().take_while(|l| l.starts_with("//")) {
         let l = l.trim_start_matches("//").trim();
         if let Some(m) = l.strip_prefix("module: ") {
             module = m.trim().to_string();
+        } else if let Some(p) = l.strip_prefix("also: ") {
+            also.push(p.trim().to_string());
         } else if l == "main" {
             need_main = true;
         }
     }
     let mut inputs = vec![Input::new(&format!("{}.kl", code), &src, &module, false)];
+    for p in &also {
+        inputs.push(Input::new(p, "", &module, false));
+    }
     if let Ok(t) = std::fs::read_to_string(dir.join(format!("{}.test.kl", code))) {
         inputs.push(Input::new(&format!("{}.test.kl", code), &t, &module, true));
     }
