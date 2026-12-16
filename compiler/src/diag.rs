@@ -35,7 +35,8 @@ impl Diag {
             if f.edit.is_empty() {
                 s.push_str("delete it");
             } else {
-                s.push_str(&f.edit);
+                // one line per diagnostic: newlines in an edit are shown escaped
+                s.push_str(&f.edit.replace('\n', "\\n"));
             }
         }
         s
@@ -194,19 +195,29 @@ pub fn why(code: &str) -> &'static str {
 }
 
 /// Levenshtein distance for "did you mean" suggestions.
+/// Optimal-string-alignment distance: insertions, deletions, substitutions and adjacent
+/// transpositions (`cuont` -> `count`) each cost 1.
 pub fn edit_distance(a: &str, b: &str) -> usize {
     let a: Vec<char> = a.chars().collect();
     let b: Vec<char> = b.chars().collect();
-    let mut prev: Vec<usize> = (0..=b.len()).collect();
-    for i in 1..=a.len() {
-        let mut cur = vec![i; b.len() + 1];
-        for j in 1..=b.len() {
-            let c = if a[i - 1] == b[j - 1] { 0 } else { 1 };
-            cur[j] = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + c);
-        }
-        prev = cur;
+    let (n, m) = (a.len(), b.len());
+    let mut d = vec![vec![0usize; m + 1]; n + 1];
+    for (i, row) in d.iter_mut().enumerate() {
+        row[0] = i;
     }
-    prev[b.len()]
+    for j in 0..=m {
+        d[0][j] = j;
+    }
+    for i in 1..=n {
+        for j in 1..=m {
+            let c = if a[i - 1] == b[j - 1] { 0 } else { 1 };
+            d[i][j] = (d[i - 1][j] + 1).min(d[i][j - 1] + 1).min(d[i - 1][j - 1] + c);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                d[i][j] = d[i][j].min(d[i - 2][j - 2] + 1);
+            }
+        }
+    }
+    d[n][m]
 }
 
 pub fn closest<'a>(name: &str, cands: impl IntoIterator<Item = &'a str>) -> Option<String> {

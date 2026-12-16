@@ -1,0 +1,3 @@
+fn main() {
+  print("bad \q escape")
+}

@@ -975,7 +975,7 @@ impl<'a> Collector<'a> {
             let module = self.p.files[fi].module.clone();
             for ii in 0..self.p.files[fi].items.len() {
                 let item = self.p.files[fi].items[ii].clone();
-                let mut r = BodyRes { c: self, module: module.clone(), scopes: vec![], loops: 0 };
+                let mut r = BodyRes { c: self, module: module.clone(), scopes: vec![], loops: 0, recv: false };
                 match &item.kind {
                     ItemKind::Fn(f) => {
                         r.push();
@@ -1018,7 +1018,10 @@ impl<'a> Collector<'a> {
                                 }
                             }
                         }
-                        r.expr(&c.cond);
+                        // an unknown function was reported (E112): its parameters are unknown too
+                        if cref.as_ref().map(|c| c.func.is_some()).unwrap_or(false) {
+                            r.expr(&c.cond);
+                        }
                         r.pop();
                     }
                     _ => {}
@@ -1033,6 +1036,9 @@ struct BodyRes<'c, 'a> {
     module: String,
     scopes: Vec<Vec<(String, NodeId)>>,
     loops: u32,
+    /// The expression being resolved is the receiver of `.field` or `.method()`, where an
+    /// unknown name is more likely a misspelled module.
+    recv: bool,
 }
 
 impl<'c, 'a> BodyRes<'c, 'a> {
@@ -1152,6 +1158,15 @@ impl<'c, 'a> BodyRes<'c, 'a> {
                     if let Some(s) = self.c.p.modules.get(PRELUDE) {
                         cands.extend(s.values.keys().filter(|k| !k.starts_with('_')).cloned());
                     }
+                    let near = closest(name, cands.iter().map(|s| s.as_str()));
+                    if self.recv && near.is_none() {
+                        let mods: Vec<String> = self.c.p.modules.keys().filter(|m| m.as_str() != PRELUDE).cloned().collect();
+                        if let Some(m) = closest(name, mods.iter().map(|s| s.as_str())) {
+                            self.c.err(Diag::new("E106", e.span, format!("unknown module '{}'", name)).fix(m, e.span));
+                            self.c.p.res.insert(e.id, Res::Err);
+                            return;
+                        }
+                    }
                     let mut d = Diag::new("E101", e.span, format!("unknown name '{}'", name));
                     let special = match name.as_str() {
                         "println" | "printf" | "puts" | "console" => Some("print".to_string()),
@@ -1160,7 +1175,7 @@ impl<'c, 'a> BodyRes<'c, 'a> {
                         "this" => Some("self".to_string()),
                         _ => None,
                     };
-                    if let Some(s) = special.or_else(|| closest(name, cands.iter().map(|s| s.as_str()))) {
+                    if let Some(s) = special.or(near) {
                         d = d.fix(s, e.span);
                     }
                     self.c.err(d);
@@ -1197,7 +1212,11 @@ impl<'c, 'a> BodyRes<'c, 'a> {
                     self.expr(v);
                 }
             }
-            ExprKind::Field(b, _) => self.expr(b),
+            ExprKind::Field(b, _) => {
+                self.recv = matches!(b.kind, ExprKind::Ident(_));
+                self.expr(b);
+                self.recv = false;
+            }
             ExprKind::Call { callee, args } => {
                 self.expr(callee);
                 for a in args {
@@ -1205,7 +1224,9 @@ impl<'c, 'a> BodyRes<'c, 'a> {
                 }
             }
             ExprKind::MethodCall { recv, args, .. } => {
+                self.recv = matches!(recv.kind, ExprKind::Ident(_));
                 self.expr(recv);
+                self.recv = false;
                 for a in args {
                     self.expr(&a.expr);
                 }

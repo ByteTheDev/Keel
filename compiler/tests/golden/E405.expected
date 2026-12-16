@@ -1,0 +1,1 @@
+E405 E405.kl:2:8 cannot infer the type of '[]' | fix: Vec<T>.new()

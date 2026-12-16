@@ -75,12 +75,40 @@ pub struct Checked {
 /// Runs every front-end pass: parsing, name resolution, types, effects and ownership.
 pub fn check(inputs: &[Input], diags: &mut Diags) -> Checked {
     let program = load(inputs, diags);
+    // Syntax errors stop checking (as in Go): later passes would only see the parser's
+    // recovery and report noise. E003s caused by a bad token just before are dropped too.
+    if diags.list.iter().any(|d| d.code.starts_with("E0")) {
+        diags.list.retain(|d| d.code.starts_with("E0"));
+        let line = |d: &Diag| program.sm.files[d.span.file as usize].line_col(d.span.lo).0;
+        let lexical: Vec<(u32, u32, u32)> =
+            diags.list.iter().filter(|d| matches!(d.code, "E001" | "E002" | "E004" | "E005" | "E006")).map(|d| (d.span.file, d.span.lo, line(d))).collect();
+        diags.list.retain(|d| {
+            d.code != "E003" || !lexical.iter().any(|(f, lo, l)| *f == d.span.file && *lo <= d.span.lo && (line(d) == *l || line(d) == *l + 1))
+        });
+        return Checked { program, info: crate::typeck::TypeInfo::default() };
+    }
     let info = crate::typeck::check(&program, diags);
     if !diags.has_errors() {
         crate::effects::check(&program, &info, diags);
         crate::ownck::check(&program, &info, diags);
     }
     Checked { program, info }
+}
+
+/// E501 unless the program has `fn main` in module `main` (needed to build or run, not to
+/// check or test).
+pub fn require_main(c: &Checked, diags: &mut Diags) {
+    let has = c.program.fns.iter().any(|f| f.name == "main" && f.module == "main" && f.owner.is_none() && !f.is_std && !f.is_test_file);
+    if has {
+        return;
+    }
+    let fid = c.program.sm.files.iter().position(|f| !f.is_std && !f.is_test && f.module == "main").or_else(|| c.program.sm.files.iter().position(|f| !f.is_std));
+    if let Some(fid) = fid {
+        let n = c.program.sm.files[fid].src.len() as u32;
+        let end = Span::new(fid as u32, n, n);
+        let sep = if c.program.sm.files[fid].src.ends_with('\n') || n == 0 { "" } else { "\n" };
+        diags.push(Diag::new("E501", Span::new(fid as u32, 0, 0), "no fn main").fix(format!("{}\nfn main() {{ }}\n", sep), end));
+    }
 }
 
 /// Lowers a checked program and prints it as C. `tests` builds the test runner instead of main.

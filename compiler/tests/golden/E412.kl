@@ -1,0 +1,5 @@
+fn f() i64 !Error { 1 }
+
+fn main() {
+  f()
+}

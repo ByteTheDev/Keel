@@ -125,12 +125,14 @@ struct Oc<'a> {
     freezes: Vec<(NodeId, bool, Span)>,
     loops: Vec<Loop>,
     stmt_start: Span,
+    /// parameter names of the callee whose arguments are being checked (empty: unknown)
+    pnames: Vec<String>,
 }
 
 pub fn check(p: &Program, info: &TypeInfo, diags: &mut Diags) {
     for (fi, f) in p.files.iter().enumerate() {
         for (ii, item) in f.items.iter().enumerate() {
-            let mut oc = Oc { p, info, diags: &mut *diags, roots: HashMap::new(), st: St::live(), freezes: vec![], loops: vec![], stmt_start: Span::default() };
+            let mut oc = Oc { p, info, diags: &mut *diags, roots: HashMap::new(), st: St::live(), freezes: vec![], loops: vec![], stmt_start: Span::default(), pnames: vec![] };
             match &item.kind {
                 ItemKind::Fn(fd) => {
                     let Some(fid) = p.fns.iter().position(|d| d.loc == Some((fi, ii))) else { continue };
@@ -657,6 +659,7 @@ impl<'a> Oc<'a> {
         let (modes, name): (Vec<Mode>, String) = match &info {
             Some(Callee::Fn { fid, .. }) => {
                 let fd = self.p.func(*fid);
+                self.pnames = fd.params.iter().map(|p| p.name.clone()).collect();
                 (fd.params.iter().map(|p| p.mode).collect(), fd.qual_name())
             }
             Some(Callee::Variant { .. }) => {
@@ -686,6 +689,7 @@ impl<'a> Oc<'a> {
         let (modes, self_mode, name): (Vec<Mode>, Option<Mode>, String) = match &info {
             Some(Callee::Fn { fid, .. }) => {
                 let fd = self.p.func(*fid);
+                self.pnames = fd.params.iter().map(|p| p.name.clone()).collect();
                 (fd.params.iter().map(|p| p.mode).collect(), fd.self_mode, fd.qual_name())
             }
             Some(Callee::Trait { name }) => {
@@ -707,6 +711,8 @@ impl<'a> Oc<'a> {
         self.args(e, &name, recv_arg, &modes, args, spawn);
     }
 
+
+
     fn marker_not_allowed(&mut self, a: &Arg, what: &str) {
         if let Some(ms) = a.mode_span {
             if a.mode != Mode::Read {
@@ -719,6 +725,8 @@ impl<'a> Oc<'a> {
     }
 
     fn args(&mut self, _e: &Expr, name: &str, recv: Option<(&Expr, Mode)>, modes: &[Mode], args: &[Arg], spawn: bool) {
+        // nested calls in the arguments reuse the field: keep this callee's names
+        let pnames = std::mem::take(&mut self.pnames);
         // marker checks
         for (i, a) in args.iter().enumerate() {
             let pm = modes.get(i).copied().unwrap_or(Mode::Read);
@@ -742,7 +750,7 @@ impl<'a> Oc<'a> {
                 (Mode::Read, Mode::Read) => {}
                 (Mode::Read, m) => {
                     let ms = if m == Mode::Mut { "mut" } else { "own" };
-                    self.err(Diag::new("E212", a.expr.span, format!("parameter {} of {} is not {}", i + 1, name, ms)).fix("", marker_span.unwrap_or(a.expr.span.empty_at())));
+                    self.err(Diag::new("E212", a.expr.span, format!("parameter {} of {} is not {}", pdesc(&pnames, i), name, ms)).fix("", marker_span.unwrap_or(a.expr.span.empty_at())));
                 }
                 (Mode::Mut, Mode::Mut) => {
                     if !is_place {
@@ -751,22 +759,22 @@ impl<'a> Oc<'a> {
                 }
                 (Mode::Mut, Mode::Read) => {
                     if is_place {
-                        self.err(Diag::new("E203", a.expr.span, format!("missing 'mut' for parameter {} of {}", i + 1, name)).fix(format!("mut {}", src), a.expr.span));
+                        self.err(Diag::new("E203", a.expr.span, format!("missing 'mut' for parameter {} of {}", pdesc(&pnames, i), name)).fix(format!("mut {}", src), a.expr.span));
                     } else {
                         self.err(Diag::new("E215", a.expr.span, "a mut argument must be a variable or field").fix(format!("tmp := {}\n", src), self.stmt_start.empty_at()));
                     }
                 }
                 (Mode::Mut, Mode::Own) => {
-                    self.err(Diag::new("E212", a.expr.span, format!("parameter {} of {} is mut, not own", i + 1, name)).fix("mut ", marker_span.unwrap_or(a.expr.span.empty_at())));
+                    self.err(Diag::new("E212", a.expr.span, format!("parameter {} of {} is mut, not own", pdesc(&pnames, i), name)).fix("mut ", marker_span.unwrap_or(a.expr.span.empty_at())));
                 }
                 (Mode::Own, Mode::Own) => {}
                 (Mode::Own, Mode::Read) => {
                     if is_place && !copy {
-                        self.err(Diag::new("E206", a.expr.span, format!("missing 'own' for parameter {} of {}", i + 1, name)).fix(format!("own {}", src), a.expr.span));
+                        self.err(Diag::new("E206", a.expr.span, format!("missing 'own' for parameter {} of {}", pdesc(&pnames, i), name)).fix(format!("own {}", src), a.expr.span));
                     }
                 }
                 (Mode::Own, Mode::Mut) => {
-                    self.err(Diag::new("E212", a.expr.span, format!("parameter {} of {} is own, not mut", i + 1, name)).fix("own ", marker_span.unwrap_or(a.expr.span.empty_at())));
+                    self.err(Diag::new("E212", a.expr.span, format!("parameter {} of {} is own, not mut", pdesc(&pnames, i), name)).fix("own ", marker_span.unwrap_or(a.expr.span.empty_at())));
                 }
             }
         }
@@ -866,5 +874,13 @@ fn collect_binds(p: &Pat, out: &mut Vec<(NodeId, String, Span)>) {
             }
         }
         _ => {}
+    }
+}
+
+/// "'name'" of parameter `i`, or its position when the names are unknown (function values).
+fn pdesc(names: &[String], i: usize) -> String {
+    match names.get(i) {
+        Some(n) => format!("'{}'", n),
+        None => format!("{}", i + 1),
     }
 }

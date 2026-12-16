@@ -1,0 +1,5 @@
+fn f(s Str) i64 {
+  s.int()?
+}
+
+fn main() { print(f("1")) }

@@ -424,6 +424,20 @@ impl<'a> Checker<'a> {
     fn res(&self, t: &Ty) -> Ty {
         self.cx.inf.shallow(t)
     }
+    /// A numeric literal variable whose type is needed now (to find fields, methods or
+    /// indexing) takes its default type: i64 or f64.
+    fn settle(&mut self, t: Ty) -> Ty {
+        let d = match self.cx.inf.kind(&t) {
+            Some(VK::Int) => I64,
+            Some(VK::Float) => F64,
+            _ => return t,
+        };
+        if self.cx.inf.unify(&t, &d) {
+            d
+        } else {
+            t
+        }
+    }
     fn src(&self, sp: Span) -> String {
         self.p.sm.text(sp).to_string()
     }
@@ -886,6 +900,23 @@ impl<'a> Checker<'a> {
                         let t = self.expr(e, &Exp::Discard);
                         return if self.res(&t) == Ty::Never { Ty::Never } else { Ty::Unit };
                     }
+                    // A function body ending in `if` without `else` (or a loop) has no value.
+                    // (an `if` whose branch has a value gets E409: add the `else`)
+                    let no_value = match &e.kind {
+                        ExprKind::If { els: None, then, .. } => match &then.tail {
+                            None => true,
+                            Some(t) => matches!(t.kind, ExprKind::Return(_) | ExprKind::Break | ExprKind::Continue),
+                        },
+                        _ => false,
+                    };
+                    if fn_body && no_value && !is_unitish(&w) && !w.is_err() && !matches!(w, Ty::Var(_)) {
+                        let t = self.expr(e, &Exp::Discard);
+                        if self.res(&t) == Ty::Never {
+                            return Ty::Never;
+                        }
+                        self.err(Diag::new("E416", b.span.end(), format!("function {} must return {}, but its body has no value", self.cx.fn_name, self.tstr(&w))));
+                        return Ty::Err;
+                    }
                 }
                 self.expr(e, exp)
             }
@@ -895,7 +926,7 @@ impl<'a> Checker<'a> {
                 }
                 if let Exp::Want(w) = exp {
                     let w = self.res(w);
-                    let ok = is_unitish(&w) || matches!(&w, Ty::Opt(a) if **a == Ty::Unit) || w.is_err() || matches!(w, Ty::Var(_));
+                    let ok = is_unitish(&w) || matches!(&w, Ty::Opt(a) if **a == Ty::Unit) || w.is_err() || (matches!(w, Ty::Var(_)) && self.cx.inf.clone().unify(&w, &Ty::Unit));
                     if !ok {
                         if fn_body {
                             self.err(Diag::new("E416", b.span.end(), format!("function {} must return {}, but its body has no value", self.cx.fn_name, self.tstr(&w))));
@@ -917,18 +948,21 @@ impl<'a> Checker<'a> {
         let t = self.res(&t);
         match t {
             Ty::Bool | Ty::Err | Ty::Never => {}
-            Ty::Var(_) => {
-                self.cx.inf.unify(&t, &Ty::Bool);
-            }
+            Ty::Var(_) if self.cx.inf.unify(&t, &Ty::Bool) => {}
             _ => {
                 let src = self.src(e.span);
-                let fix = match t {
+                let shown = match self.cx.inf.kind(&t) {
+                    Some(VK::Int) => I64,
+                    Some(VK::Float) => F64,
+                    _ => t.clone(),
+                };
+                let fix = match shown {
                     Ty::Opt(_) => format!("{} != None", src),
                     Ty::Int(_) | Ty::Float(_) => format!("{} != 0", src),
                     Ty::Str => format!("{}.len() > 0", src),
                     _ => format!("{} != ...", src),
                 };
-                let ts = self.tstr(&t);
+                let ts = self.tstr(&shown);
                 self.err(Diag::new("E417", e.span, format!("condition must be bool, found {}", ts)).fix(fix, e.span));
             }
         }
@@ -1523,7 +1557,13 @@ impl<'a> Checker<'a> {
                                 self.info.tries.insert(e.id, TryKind::Res { lift: Some((*id, found[0])) });
                             } else {
                                 let (s1, s2) = (self.p.ty_str(&e1z), self.p.ty_str(&e2z));
-                                self.err(Diag::new("E411", e.span, format!("'?' cannot convert error {} into {}", s1, s2)).fix(format!("{}({})", capitalize_first(&s1), s1), a.span.end()));
+                                // insert the variant before the enum's closing brace
+                                let isp = self.p.item(a.loc).span;
+                                let text = self.p.sm.text(isp);
+                                let body = text.trim_end().trim_end_matches('}');
+                                let at = Span::new(isp.file, isp.lo + body.trim_end().len() as u32, isp.lo + body.trim_end().len() as u32);
+                                let sep = if body.trim_end().ends_with('{') { " " } else { ", " };
+                                self.err(Diag::new("E411", e.span, format!("'?' cannot convert error {} into {}", s1, s2)).fix(format!("{}{}({})", sep, capitalize_first(&s1), s1), at));
                                 self.info.tries.insert(e.id, TryKind::Res { lift: None });
                             }
                         } else {
@@ -1714,6 +1754,19 @@ impl<'a> Checker<'a> {
             }
         };
         if module.is_none() {
+            let arity = match n {
+                "Vec" | "Set" | "Lock" | "Chan" | "Task" | "Option" => Some(1),
+                "Map" | "Result" => Some(2),
+                "Str" | "Conn" | "Listener" | "Db" => Some(0),
+                _ if prim_ty(n).is_some() => Some(0),
+                _ => None,
+            };
+            if let Some(k) = arity {
+                if !args.is_empty() && args.len() != k {
+                    self.err(Diag::new("E420", name.span, format!("'{}' takes {} type argument(s), got {}", n, k, args.len())));
+                    return None;
+                }
+            }
             let builtin = match n {
                 "Str" => Some(Ty::Str),
                 "Vec" | "Set" | "Lock" | "Chan" | "Task" | "Option" => {
@@ -1882,6 +1935,7 @@ impl<'a> Checker<'a> {
         }
         let bt = self.expr(base, &Exp::Infer);
         let bt = self.res(&bt);
+        let bt = self.settle(bt);
         match &bt {
             Ty::Adt(id, args) if !self.p.adt(*id).is_enum() => {
                 let a = self.p.adt(*id).clone();
@@ -1923,6 +1977,7 @@ impl<'a> Checker<'a> {
     fn index(&mut self, e: &Expr, base: &Expr, idx: &Expr) -> Ty {
         let bt = self.expr(base, &Exp::Infer);
         let bt = self.res(&bt);
+        let bt = self.settle(bt);
         if let ExprKind::Range(lo, hi) = &idx.kind {
             for x in [lo, hi].into_iter().flatten() {
                 self.expr(x, &Exp::Exact(I64));
@@ -2209,6 +2264,7 @@ impl<'a> Checker<'a> {
         }
         let rt = self.expr(recv, &Exp::Infer);
         let rt = self.res(&rt);
+        let rt = self.settle(rt);
         // intrinsics
         if name.name == "copy" && args.is_empty() {
             self.cx.copies.push((rt.clone(), e.span));

@@ -1,0 +1,4 @@
+fn main() {
+  n := 3
+  if n { print(n) }
+}

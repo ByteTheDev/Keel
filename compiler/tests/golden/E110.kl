@@ -1,0 +1,5 @@
+enum Color { Red, Green }
+
+fn main() {
+  c := Color.Blue
+}

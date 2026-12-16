@@ -543,7 +543,7 @@ fn parse_port(s Str) i64 !Error {
 * **No imports.** Other modules are referenced by path (`user.load(..)`, `user.User`);
   the compiler finds them. Standard modules (`io fs net time json tcp http db os fmt math`) are
   always in scope. A local variable shadows a module of the same name. A user module may not
-  reuse a standard module name (E505).
+  reuse a standard module name (E503).
 * **Visibility.** Every top-level name is public, except names starting with `_`, which are
   private to their module and its test file (E109).
 * **Entry point.** `fn main()` or `fn main() !E` in `src/main.kl` (or the single file).

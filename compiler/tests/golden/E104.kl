@@ -1,0 +1,6 @@
+struct User { name Str, age i64 }
+
+fn main() {
+  u := User{name: "a", age: 1}
+  print(u.agee)
+}

@@ -1,0 +1,7 @@
+fn work(v Vec<i64>) i64 { v.len() }
+
+fn main() {
+  v := [1, 2]
+  t := spawn work(v)
+  print(t.join())
+}

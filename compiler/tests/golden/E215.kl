@@ -1,0 +1,5 @@
+fn add(mut v Vec<i64>) +alloc { v.push(1) }
+
+fn main() {
+  add(mut [1, 2])
+}
