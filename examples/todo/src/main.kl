@@ -1,0 +1,13 @@
+// A multi-module project: `keel run examples/todo add "buy milk"`, `keel test examples/todo`.
+fn main() !Error {
+  args := os.args()
+  s := store.Store.new()
+  s.add("write the spec")
+  s.add("build the compiler")
+  s.done(0)?
+  if args.len() > 2 && args[1] == "add" {
+    s.add(text.title(args[2]))
+  }
+  for line in s.report() { print(line) }
+  print("{s.open_count()} open")
+}

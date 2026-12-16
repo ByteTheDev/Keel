@@ -223,8 +223,21 @@ pub fn compile_c(src: &str, uses_db: bool, out: &std::path::Path) -> Result<(), 
     r
 }
 
-/// The inputs for a program path: `x.kl` plus its sibling `x.test.kl` when `tests` is set.
+/// The inputs for a program path: a single `x.kl` file (module `main`, plus its sibling
+/// `x.test.kl` when `tests` is set), or a project directory (see `project_files`).
 pub fn inputs_for(path: &str, tests: bool) -> Result<Vec<Input>, String> {
+    if std::path::Path::new(path).is_dir() {
+        let files = project_files(path)?;
+        let mut v = vec![];
+        for f in files {
+            if f.is_test && !tests {
+                continue;
+            }
+            let src = std::fs::read_to_string(&f.path).map_err(|e| format!("cannot read {}: {}", f.path, e))?;
+            v.push(Input::new(&f.path, &src, &f.module, f.is_test));
+        }
+        return Ok(v);
+    }
     let src = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {}", path, e))?;
     let mut v = vec![Input::new(path, &src, "main", false)];
     if tests {
@@ -234,6 +247,70 @@ pub fn inputs_for(path: &str, tests: bool) -> Result<Vec<Input>, String> {
         }
     }
     Ok(v)
+}
+
+/// One source file of a project.
+#[derive(Clone, Debug)]
+pub struct ProjectFile {
+    pub path: String,
+    pub module: String,
+    pub is_test: bool,
+}
+
+/// The source root of a project directory: `dir/src` if it exists, else `dir` itself.
+pub fn source_root(dir: &str) -> std::path::PathBuf {
+    let d = std::path::Path::new(dir);
+    if d.join("src").is_dir() {
+        d.join("src")
+    } else {
+        d.to_path_buf()
+    }
+}
+
+/// Every `.kl` file under a project's source root, sorted by path. A file's module is its file
+/// stem (`src/net/http_util.kl` is module `http_util`; directories only organize files);
+/// `x.test.kl` belongs to module `x`. Two source files with the same stem are an error.
+pub fn project_files(dir: &str) -> Result<Vec<ProjectFile>, String> {
+    let root = source_root(dir);
+    let mut paths = vec![];
+    walk(&root, &mut paths).map_err(|e| format!("cannot read {}: {}", root.display(), e))?;
+    paths.sort();
+    let mut out: Vec<ProjectFile> = vec![];
+    let mut seen: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for p in paths {
+        let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let (stem, is_test) = match name.strip_suffix(".test.kl") {
+            Some(s) => (s.to_string(), true),
+            None => (name.trim_end_matches(".kl").to_string(), false),
+        };
+        let path = p.display().to_string();
+        if !is_test {
+            if let Some(prev) = seen.insert(stem.clone(), path.clone()) {
+                return Err(format!("E505 {}:1:1 module '{}' is defined twice (also {}); module names are file stems, so rename one file", path, stem, prev));
+            }
+        }
+        out.push(ProjectFile { path, module: stem, is_test });
+    }
+    if out.iter().all(|f| f.is_test) {
+        return Err(format!("no .kl files in {}", root.display()));
+    }
+    Ok(out)
+}
+
+fn walk(d: &std::path::Path, out: &mut Vec<std::path::PathBuf>) -> std::io::Result<()> {
+    for e in std::fs::read_dir(d)? {
+        let p = e?.path();
+        let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        if name.starts_with('.') {
+            continue;
+        }
+        if p.is_dir() {
+            walk(&p, out)?;
+        } else if name.ends_with(".kl") {
+            out.push(p);
+        }
+    }
+    Ok(())
 }
 
 /// Test helpers shared by the unit tests of every pass.

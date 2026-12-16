@@ -3,3 +3,5 @@ target/
 *.o
 /build/
 .keel/
+# build outputs of example projects
+/examples/todo/todo

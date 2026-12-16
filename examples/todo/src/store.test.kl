@@ -1,0 +1,20 @@
+test "add and complete" {
+  s := Store.new()
+  s.add("a")
+  s.add("b")
+  assert s.open_count() == 2
+  s.done(1).unwrap()
+  assert s.open_count() == 1
+  assert s.report() == ["[ ] a", "[x] b"]
+}
+
+test "done on a missing item fails" {
+  s := Store.new()
+  assert s.done(3).is_err()
+}
+
+test "private helpers are visible to the module's tests" {
+  assert _line(Item{title: "t", done: true}) == "[x] t"
+}
+
+Store.done requires i > -10
