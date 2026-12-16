@@ -257,6 +257,9 @@ pub fn compile_c(src: &str, link: &Link, out: &std::path::Path) -> Result<(), St
     args.extend(["-o".into(), out.display().to_string()]);
     args.extend(link.libs.iter().map(|l| format!("-l{}", l)));
     args.extend(["-lpthread".into(), "-lm".into()]);
+    if cfg!(windows) {
+        args.push("-lws2_32".into());
+    }
     if link.db {
         args.push("-lsqlite3".into());
     }
