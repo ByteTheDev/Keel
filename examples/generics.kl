@@ -1,0 +1,38 @@
+// Generic types and functions, trait bounds, and function values.
+struct Stack<T> { items Vec<T> }
+
+fn Stack<T>.new() Stack<T> { Stack{items: Vec.new()} }
+fn Stack<T>.push(mut self, own x T) +alloc { self.items.push(own x) }
+fn Stack<T>.pop(mut self) ?T +alloc { self.items.pop() }
+fn Stack<T>.len(self) i64 { self.items.len() }
+
+fn largest<T: Ord>(v Vec<T>) ?T {
+  if v.len() == 0 { return None }
+  best := 0
+  for i, x in v {
+    if x > v[best] { best = i }
+  }
+  v[best].copy()
+}
+
+fn count_if<T>(v Vec<T>, pred fn(T) bool) i64 {
+  n := 0
+  for x in v {
+    if pred(x) { n += 1 }
+  }
+  n
+}
+
+fn is_even(x i64) bool { x % 2 == 0 }
+
+fn main() {
+  s := Stack<Str>.new()
+  s.push("a")
+  s.push("b")
+  top := s.pop().unwrap()
+  print("popped {top}, left {s.len()}")
+  nums := [3, 9, 2, 7]
+  print("largest {largest(nums).unwrap()}, evens {count_if(nums, is_even)}")
+  words := ["pear", "apple", "fig"]
+  print("largest word {largest(words).or("none")}")
+}

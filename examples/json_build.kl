@@ -1,0 +1,34 @@
+// Builds a JSON document from structs, serializes it and parses it back.
+struct Item { id i64, name Str, price f64, tags Vec<Str> }
+
+fn item_json(it Item) Json +alloc {
+  tags := json.arr()
+  for t in it.tags { tags.push(Text(t.copy())) }
+  o := json.obj()
+  o.set("id", Num(f64(it.id)))
+  o.set("name", Text(it.name.copy()))
+  o.set("price", Num(it.price))
+  o.set("tags", own tags)
+  o
+}
+
+fn main() {
+  items := [
+    Item{id: 1, name: "pen", price: 1.5, tags: ["office"]},
+    Item{id: 2, name: "mug", price: 7.25, tags: ["kitchen", "gift"]},
+  ]
+  arr := json.arr()
+  total := 0.0
+  for it in items {
+    arr.push(item_json(it))
+    total += it.price
+  }
+  doc := json.obj()
+  doc.set("items", own arr)
+  doc.set("total", Num(total))
+  out := json.encode(doc)
+  print(out)
+  back := json.parse(out).unwrap()
+  assert back == doc
+  print("round trip ok, {back.get("items").unwrap().len()} items")
+}

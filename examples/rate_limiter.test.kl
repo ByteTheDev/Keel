@@ -1,0 +1,16 @@
+test "burst then refill" {
+  l := Limiter.new(1.0, 2.0)
+  assert l.allow("k", 0)
+  assert l.allow("k", 0)
+  assert !l.allow("k", 0)
+  assert l.allow("k", 1000)
+}
+
+test "clients are independent" {
+  l := Limiter.new(1.0, 1.0)
+  assert l.allow("a", 0)
+  assert l.allow("b", 0)
+}
+
+Limiter.new requires rate > 0.0 && burst >= 1.0
+Limiter.allow ensures self.buckets.contains(key)

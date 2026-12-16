@@ -1,0 +1,20 @@
+// Minimal HTTP server: GET /hello?name=x returns a greeting and a request counter.
+fn handle(req Req, hits Lock<i64>) Resp +io {
+  n := view mut h in hits {
+    h += 1
+    h
+  }
+  match req.path {
+    "/hello" => {
+      name := req.query.get("name").or("world")
+      http.text(200, "hello, {name}! (request #{n})\n")
+    }
+    _ => http.text(404, "not found\n")
+  }
+}
+
+fn main() !Error {
+  port := os.env("PORT").or("8080").int().or(8080)
+  print("listening on :{port}")
+  http.serve(port, Lock.new(0), handle)
+}

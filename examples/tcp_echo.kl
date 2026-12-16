@@ -1,0 +1,27 @@
+// TCP echo server (uppercases what it receives) and a client, in one process.
+fn echo(own c Conn) !Error +net {
+  while true {
+    data := c.read(4096)?
+    if data.len() == 0 { return }
+    c.write(data.upper())?
+  }
+}
+
+fn server(own l Listener, n i64) !Error +io +net {
+  for _ in 0..n {
+    c := l.accept()?
+    spawn echo(own c)
+  }
+}
+
+fn main() !Error {
+  l := tcp.listen(7070)?
+  srv := spawn server(own l, 2)
+  for msg in ["hello", "keel"] {
+    c := tcp.connect("127.0.0.1", 7070)?
+    c.write(msg)?
+    reply := c.read(4096)?
+    print("{msg} -> {reply}")
+  }
+  srv.join()?
+}

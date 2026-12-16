@@ -1,0 +1,24 @@
+// Sums a large vector on several threads. Each thread gets an O(1) copy-on-write share
+// of the same immutable data plus its range; no data is copied and nothing is shared mutably.
+fn sum_range(v Vec<i64>, lo i64, hi i64) i64 {
+  s := 0
+  view part in v[lo..hi] {
+    for x in part { s += x }
+  }
+  s
+}
+
+fn main() {
+  data := Vec<i64>.new()
+  for i in 0..1_000_000 { data.push(i % 1000) }
+  chunks := 4
+  size := data.len() / chunks
+  tasks := Vec<Task<i64>>.new()
+  for c in 0..chunks {
+    tasks.push(spawn sum_range(data.copy(), c * size, (c + 1) * size))
+  }
+  total := 0
+  for t in own tasks { total += t.join() }
+  assert total == sum_range(data, 0, data.len())
+  print("total = {total}")
+}

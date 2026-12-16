@@ -1,0 +1,45 @@
+// HTTP key-value store with shared state behind a Lock.
+//   GET /kv/<key>   PUT /kv/<key> (body = value)   DELETE /kv/<key>   GET /stats
+struct Store { data Map<Str, Str>, writes i64 }
+
+fn stats(db Lock<Store>) Resp +io {
+  view s in db {
+    o := json.obj()
+    o.set("keys", Num(f64(s.data.len())))
+    o.set("writes", Num(f64(s.writes)))
+    http.json(200, json.encode(o))
+  }
+}
+
+fn handle(req Req, db Lock<Store>) Resp +io {
+  if req.path == "/stats" { return stats(db) }
+  if !req.path.starts_with("/kv/") { return http.text(404, "not found\n") }
+  key := req.path[4..]
+  match req.method {
+    "GET" => view s in db {
+      match s.data.get(key) {
+        Some(v) => http.text(200, v)
+        None => http.text(404, "no such key\n")
+      }
+    }
+    "PUT" => view mut s in db {
+      s.data[key] = req.body.copy()
+      s.writes += 1
+      http.text(201, "stored\n")
+    }
+    "DELETE" => view mut s in db {
+      match s.data.remove(key) {
+        Some(_) => http.text(200, "deleted\n")
+        None => http.text(404, "no such key\n")
+      }
+    }
+    _ => http.text(405, "method not allowed\n")
+  }
+}
+
+fn main() !Error {
+  db := Lock.new(Store{data: Map.new(), writes: 0})
+  port := os.env("PORT").or("8081").int().or(8081)
+  print("kv store on :{port}")
+  http.serve(port, own db, handle)
+}
