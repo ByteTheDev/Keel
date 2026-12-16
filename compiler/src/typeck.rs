@@ -1045,6 +1045,7 @@ impl<'a> Checker<'a> {
         }
         let t = self.expr(iter, &Exp::Infer);
         let t = self.res(&t);
+        let t = self.settle(t);
         let (kind, ta, tb): (Option<ForKind>, Ty, Option<Ty>) = match &t {
             Ty::Vec(e) => (Some(ForKind::Vec), (**e).clone(), Some((**e).clone())),
             Ty::Slice(e) => (Some(ForKind::Slice), (**e).clone(), Some((**e).clone())),
@@ -1516,6 +1517,7 @@ impl<'a> Checker<'a> {
     fn try_expr(&mut self, e: &Expr, x: &Expr) -> Ty {
         let t = self.expr(x, &Exp::Infer);
         let t = self.res(&t);
+        let t = self.settle(t);
         let ret = self.res(&self.cx.ret.clone());
         match &t {
             Ty::Opt(inner) => {
@@ -2520,6 +2522,7 @@ impl<'a> Checker<'a> {
         let _ = (own, mutable);
         let st = self.expr(scrut, &Exp::Infer);
         let st_res = self.res(&st);
+        let st_res = self.settle(st_res);
         if let Ty::Var(_) = st_res {
             self.cx.reported_infer = true;
             self.err(Diag::new("E405", scrut.span, "cannot infer the type of the match scrutinee"));

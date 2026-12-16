@@ -57,3 +57,93 @@ Each phase ends with: what was done, open questions, and the next step.
 
 Phase B: the compiler in Rust (`compiler/`), targeting the examples above as its end-to-end
 test suite.
+
+## Phase B — Compiler
+
+### Done
+
+* **Pipeline** (`compiler/src`, Rust, no dependencies): lexer → parser with error recovery →
+  name resolution → type checker (unification, literal typing from context, coercions, bounds)
+  → effect checker → ownership checker (flow-sensitive moves, modes, exclusivity, views) →
+  lowering to a C-level IR (monomorphization, zero-on-move drops, both calling conventions,
+  `spawn` trampolines, views, `match`, contracts and the test runner) → C11 text → `cc`.
+* **Runtime** (`compiler/rt`, ~2,100 lines of C11): strings, copy-on-write Vec/Map/Set,
+  boxes, Lock/Chan/Task on pthreads, io/fs/os/time/fmt/math, TCP, SQLite (linked only when the
+  program uses `db`), a fork-per-test runner. It is embedded in the compiler and compiled once
+  per runtime version into a cache directory.
+* **CLI** (minimal; Phase C completes it): `keel build|run|test|check [--json]|emit-c`.
+* **Tests** (`cargo test`, 113 tests in all):
+  * 70 unit tests covering every pass (lexer, parser, resolve, typeck, effects, ownck, lower,
+    cgen, driver, diag) and 36 negative tests (`typeck_errors`, `ownck_errors`);
+  * golden tests: one program per error code (**69/69**), compared line for line with the
+    expected one-line output; a test fails if a code in the spec's catalog has no golden file;
+    a JSON-shape test;
+  * 18 run tests (`tests/run`): programs with expected stdout, exit code and stderr (arithmetic
+    and panics, strings, Vec/Map/Set and copy-on-write, matching, results, generics, places
+    and views, concurrency, contracts, an allocation stress test, common agent patterns);
+  * **all 20 examples are compiled to native code and run**: 18 against golden output, and
+    both HTTP servers over real sockets.
+* **Memory and thread safety, checked**: the whole run suite, examples included, passes with
+  zero reports under AddressSanitizer + UBSan + LeakSanitizer (`KEEL_SANITIZE=1 cargo test
+  --test run`) and under ThreadSanitizer (`KEEL_SANITIZE=thread`).
+* **Speed**: `keel check` on a 9,700-line program takes 73 ms (release build); building it
+  natively takes 0.19 s, since only reachable instances are emitted.
+* **Bugs the end-to-end and golden tests found and fixed**:
+  * a `mut` argument could be passed as a copy when a later argument had side effects;
+  * `main() !E` leaked its error value;
+  * `Task<()>.join()` generated a call missing an argument;
+  * `if n {}` with `n := 3` and `Vec<i64, i64>` were accepted without an error;
+  * several diagnostics reported the wrong code or cascaded (E106, E416, E419, E012, E302).
+
+### Decisions taken in this phase (provisional; each is cheap to flip)
+
+1. **Syntax errors stop checking**, as in Go. Until every file parses, only E0xx codes are
+   reported, so agents never see type errors caused by parser recovery. `a < b < c` recovers as
+   `a < b && b < c` and offers that as the fix.
+2. **A temporary `match` scrutinee is owned** by the match, so arms may move out of it
+   (`match f() { Some(s) => s }`).
+3. **Every check is on in every build.** Overflow, division by zero, shift range, conversion
+   range and bounds checks all panic. There is no unchecked release mode.
+4. **Panics in standard-library functions report the user's call site**, like Rust's
+   `#[track_caller]`.
+5. **Output format of `{x}`:**
+   * strings print raw at the top level and quoted inside containers (`["a"]`);
+   * floats print the shortest round-trip form, with `.0` added to integral values (`1.0`,
+     `0.30000000000000004`, `1e+21`);
+   * structs print as `P{x: 1}`, variants as `Some(1)`, maps as `{k: v}`.
+6. **`json.encode` writes integral numbers without a fraction** (`1`, not `1.0`).
+7. **stdout is line-buffered**, as in Rust, so a server's "listening" line shows up at once.
+   `panic` and `os.exit` flush it.
+8. **`extern "c"` Str arguments** are passed as temporary NUL-terminated copies, so a Str
+   containing NUL is cut at that byte on the C side.
+9. **`Chan.new(0)` behaves as capacity 1.** There are no rendezvous channels.
+
+### Open questions
+
+1. **The unit type cannot be written.** `Vec<Task<?>>` for tasks of functions that return
+   nothing cannot be named, so such functions must return a value (the run tests return `i64`).
+   Options:
+   * (a) add `()` as the unit type's name (1 token);
+   * (b) let a bare `Task` mean a task without a result;
+   * (c) keep the workaround.
+2. **Channels are never closed implicitly.** If a producer forgets `ch.close()`, a
+   `for x in ch` loop blocks forever. Options:
+   * (a) keep explicit `close`;
+   * (b) split each channel into sender and receiver handles, closing when the last sender is
+     dropped (as in Rust; more API);
+   * (c) have the runtime close a channel when only receivers remain (needs typed handles, so
+     it is really (b)).
+3. **Deadlocks.** A thread that re-locks a `Lock` it holds panics with a clear message.
+   Lock-order deadlocks between threads are not detected. Leave it to tests, or add a
+   debug-mode lock-order checker?
+4. The 44 remaining `cargo clippy` warnings are style-only and will be cleaned up during Phase C.
+
+### Next step
+
+Phase C: the full CLI. That means:
+* `keel fmt`, the single canonical formatter;
+* project mode: a `src/` tree of modules, `src/main.kl`;
+* `keel check --json` over a project;
+* `keel audit`, listing every `unsafe` block with its reason and its effect path;
+* `keel iface`, generating `.kli` files;
+* a regression test that checks 10k lines in under 1 s.

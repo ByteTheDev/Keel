@@ -189,3 +189,80 @@ fn run_programs() {
 fn run_examples() {
     run_all(example_cases());
 }
+
+/// Sends one HTTP/1.1 request and returns (status line, body).
+fn http(port: u16, method: &str, path: &str, body: &str) -> (String, String) {
+    use std::io::Read;
+    // the examples print their "listening" line just before binding: retry briefly
+    let mut tries = 0;
+    let mut s = loop {
+        match std::net::TcpStream::connect(("127.0.0.1", port)) {
+            Ok(s) => break s,
+            Err(e) if tries < 100 => {
+                let _ = e;
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(e) => panic!("cannot connect to port {}: {}", port, e),
+        }
+    };
+    s.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+    let req = format!("{} {} HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", method, path, body.len(), body);
+    s.write_all(req.as_bytes()).unwrap();
+    let mut out = String::new();
+    s.read_to_string(&mut out).unwrap();
+    let status = out.lines().next().unwrap_or("").to_string();
+    let body = out.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
+    (status, body)
+}
+
+/// Builds an example server, starts it on a free port and waits for its first stdout line.
+fn start_server(name: &str) -> (std::process::Child, u16, PathBuf) {
+    use std::io::BufRead;
+    let src = root().join(format!("examples/{}.kl", name));
+    let inputs = driver::inputs_for(&src.display().to_string(), false).unwrap();
+    let mut diags = Diags::default();
+    let c = driver::check(&inputs, &mut diags);
+    assert!(!diags.has_errors());
+    let (csrc, db) = driver::emit_c(&c, false);
+    let dir = work_dir();
+    let exe = dir.join(name);
+    driver::compile_c(&csrc, db, &exe).unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let mut child = Command::new(&exe).env("PORT", port.to_string()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut line = String::new();
+    std::io::BufReader::new(child.stdout.as_mut().unwrap()).read_line(&mut line).unwrap();
+    assert!(line.contains(&port.to_string()), "unexpected first line: {}", line);
+    (child, port, dir)
+}
+
+#[test]
+fn run_http_examples() {
+    let (mut hello, port, d1) = start_server("http_hello");
+    let r1 = http(port, "GET", "/hello?name=ada", "");
+    let r2 = http(port, "GET", "/hello", "");
+    let r3 = http(port, "GET", "/nope", "");
+    let _ = hello.kill();
+    let _ = hello.wait();
+    let _ = std::fs::remove_dir_all(d1);
+    assert_eq!(r1, ("HTTP/1.1 200 OK".into(), "hello, ada! (request #1)\n".into()));
+    assert_eq!(r2.1, "hello, world! (request #2)\n");
+    assert!(r3.0.starts_with("HTTP/1.1 404"), "{:?}", r3);
+
+    let (mut kv, port, d2) = start_server("http_kv");
+    let a = http(port, "PUT", "/kv/a", "1");
+    let b = http(port, "GET", "/kv/a", "");
+    let st = http(port, "GET", "/stats", "");
+    let del = http(port, "DELETE", "/kv/a", "");
+    let gone = http(port, "GET", "/kv/a", "");
+    let bad = http(port, "POST", "/kv/a", "");
+    let _ = kv.kill();
+    let _ = kv.wait();
+    let _ = std::fs::remove_dir_all(d2);
+    assert_eq!(a.1, "stored\n");
+    assert_eq!(b.1, "1");
+    assert_eq!(st.1, "{\"keys\":1,\"writes\":1}");
+    assert_eq!(del.1, "deleted\n");
+    assert!(gone.0.starts_with("HTTP/1.1 404"), "{:?}", gone);
+    assert!(bad.0.starts_with("HTTP/1.1 405"), "{:?}", bad);
+}
