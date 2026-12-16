@@ -596,7 +596,8 @@ impl<'a> Oc<'a> {
                     (RMode::Mut, RKind::MatchBind, Some((pl.root, true)))
                 }
                 None => {
-                    self.expr(scrut, Ctx::Read);
+                    // a temporary scrutinee is owned by the match: places inside it are moved
+                    self.expr(scrut, Ctx::Move);
                     (RMode::Owned, RKind::Local, None)
                 }
             }
@@ -608,7 +609,8 @@ impl<'a> Oc<'a> {
                     (RMode::Read, RKind::MatchBind, Some((pl.root, false)))
                 }
                 None => {
-                    self.expr(scrut, Ctx::Read);
+                    // a temporary scrutinee is owned by the match: places inside it are moved
+                    self.expr(scrut, Ctx::Move);
                     (RMode::Owned, RKind::Local, None)
                 }
             }
@@ -716,7 +718,7 @@ impl<'a> Oc<'a> {
         }
     }
 
-    fn args(&mut self, e: &Expr, name: &str, recv: Option<(&Expr, Mode)>, modes: &[Mode], args: &[Arg], spawn: bool) {
+    fn args(&mut self, _e: &Expr, name: &str, recv: Option<(&Expr, Mode)>, modes: &[Mode], args: &[Arg], spawn: bool) {
         // marker checks
         for (i, a) in args.iter().enumerate() {
             let pm = modes.get(i).copied().unwrap_or(Mode::Read);

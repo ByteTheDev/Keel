@@ -2,8 +2,11 @@
 pub mod ast;
 pub mod diag;
 pub mod driver;
+pub mod cgen;
 pub mod effects;
+pub mod ir;
 pub mod lexer;
+pub mod lower;
 pub mod ownck;
 pub mod parser;
 pub mod span;

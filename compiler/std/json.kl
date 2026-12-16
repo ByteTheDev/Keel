@@ -196,7 +196,13 @@ fn _enc(j Json, mut out Str) +alloc {
     Null => out.push("null")
     Bool(b) => out.push(if b { "true" } else { "false" })
     Num(n) => {
-      if n != n || n - n != 0.0 { out.push("null") } else { out.push("{n}") }
+      if n != n || n - n != 0.0 {
+        out.push("null")
+      } else if n >= -9007199254740992.0 && n <= 9007199254740992.0 && f64(i64(n)) == n {
+        out.push("{i64(n)}")
+      } else {
+        out.push("{n}")
+      }
     }
     Text(s) => _enc_str(s, mut out)
     Arr(a) => {
