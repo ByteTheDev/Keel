@@ -1,0 +1,4 @@
+/api/users   n=3 err=1 p50=15ms p99=15ms
+/api/orders  n=2 err=1 p50=40ms p99=40ms
+/health      n=1 err=0 p50=1ms p99=1ms
+unparsed lines: 1

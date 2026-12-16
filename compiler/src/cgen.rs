@@ -148,11 +148,11 @@ pub fn emit(m: &Module) -> String {
         Some(MainKind::Plain(f)) => {
             let _ = writeln!(out, "int main(int argc, char **argv) {{\n  k_init(argc, argv);\n  {}();\n  return k_finish(0);\n}}", f);
         }
-        Some(MainKind::Result { func, cty, show }) => {
+        Some(MainKind::Result { func, cty, show, drop }) => {
             let _ = writeln!(
                 out,
-                "int main(int argc, char **argv) {{\n  k_init(argc, argv);\n  {} r = {}();\n  if (r.tag == 1) {{\n    KStr s = {{0}};\n    k_show_lit(&s, \"error: \");\n    {}\n    k_str_append(&s, \"\\n\", 1);\n    rt__out(2, s, \"\");\n    return k_finish(1);\n  }}\n  return k_finish(0);\n}}",
-                cty, func, show
+                "int main(int argc, char **argv) {{\n  k_init(argc, argv);\n  {} r = {}();\n  if (r.tag == 1) {{\n    KStr s = {{0}};\n    k_show_lit(&s, \"error: \");\n    {}\n    k_str_append(&s, \"\\n\", 1);\n    rt__out(2, s, \"\");\n    k_str_drop(s);\n    {}\n    return k_finish(1);\n  }}\n  return k_finish(0);\n}}",
+                cty, func, show, drop
             );
         }
         None => {}

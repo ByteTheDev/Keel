@@ -1405,6 +1405,13 @@ impl<'l, 'a> Fx<'l, 'a> {
             StmtKind::While { cond, body } => self.while_loop(cond, body),
             StmtKind::For { a, b, own, iter, body } => self.for_loop(a, b.as_ref(), *own, iter, body),
             StmtKind::Assert { cond, src } => {
+                if let ExprKind::Binary(op, a, b) = &cond.kind {
+                    let (at, bt) = (self.ty(a), self.ty(b));
+                    if op.is_cmp() && at == bt && !is_none_path(a) && !is_none_path(b) && typeck::is_show(self.l.p, self.l.info, &at) {
+                        self.assert_cmp(*op, a, b, &at, src, s.span);
+                        return;
+                    }
+                }
                 self.push_scope(SK::Stmt);
                 let v = self.ex(cond, &Mo::Ref);
                 let c = self.val(&v);
@@ -2425,12 +2432,7 @@ impl<'l, 'a> Fx<'l, 'a> {
         self.seq(&mut done, code);
         let (x, y) = (self.val(&done[0].0), self.val(&bv));
         let r = match op {
-            BinOp::Eq => self.l.eq_lv(&at, &x, &y),
-            BinOp::Ne => format!("(!{})", self.l.eq_lv(&at, &x, &y)),
-            BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => match &at {
-                Ty::Str => format!("(k_str_cmp({}, {}) {} 0)", x, y, op.text()),
-                _ => format!("({} {} {})", x, op.text(), y),
-            },
+            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => self.compare(op, &at, &x, &y),
             _ => {
                 let _ = bt;
                 let r = self.arith(op, t, &x, &y, sp);
@@ -2443,6 +2445,47 @@ impl<'l, 'a> Fx<'l, 'a> {
         let rt = if op.is_cmp() { Ty::Bool } else { t.clone() };
         let n = self.tmp(&rt, r);
         V::R(n, 0)
+    }
+
+    /// C expression comparing the values `x` and `y` of type `t`.
+    fn compare(&mut self, op: BinOp, t: &Ty, x: &str, y: &str) -> String {
+        match op {
+            BinOp::Eq => self.l.eq_lv(t, x, y),
+            BinOp::Ne => format!("(!{})", self.l.eq_lv(t, x, y)),
+            _ => match t {
+                Ty::Str => format!("(k_str_cmp({}, {}) {} 0)", x, y, op.text()),
+                _ => format!("({} {} {})", x, op.text(), y),
+            },
+        }
+    }
+
+    /// `assert a OP b`: evaluates each side once and reports both values on failure.
+    fn assert_cmp(&mut self, op: BinOp, a: &Expr, b: &Expr, t: &Ty, src: &str, sp: Span) {
+        self.push_scope(SK::Stmt);
+        let mut done: Vec<(V, Ty)> = vec![];
+        let av = self.ex(a, &Mo::Ref);
+        done.push((av, t.clone()));
+        let saved = self.sub_code();
+        let bv = self.ex(b, &Mo::Ref);
+        let code = self.restore(saved);
+        self.seq(&mut done, code);
+        let (x, y) = (self.val(&done[0].0), self.val(&bv));
+        let r = self.compare(op, t, &x, &y);
+        let n = self.tmp(&Ty::Bool, r);
+        let m = self.fresh("m");
+        let loc = self.loc(sp);
+        let head = format!("assertion failed: {} (left: ", src);
+        let fail = vec![
+            St::Decl { ty: "KStr".into(), name: m.clone(), init: "{0}".into() },
+            St::Do(format!("k_show_lit(&{}, {});", m, c_str_lit(head.as_bytes()))),
+            St::Do(self.l.show_lv(t, &format!("&{}", m), &x, "false")),
+            St::Do(format!("k_show_lit(&{}, \", right: \");", m)),
+            St::Do(self.l.show_lv(t, &format!("&{}", m), &y, "false")),
+            St::Do(format!("k_show_lit(&{}, \")\");", m)),
+            St::Do(format!("rt_panic({}, {});", m, loc)),
+        ];
+        self.emit(St::If(format!("!{}", n), fail, vec![]));
+        self.pop_scope();
     }
 
     // ------------------------------------------------------------------ indexing
@@ -2981,7 +3024,19 @@ impl<'l, 'a> Fx<'l, 'a> {
             cargs.push(self.desc(t));
         }
         cargs.push(loc.to_string());
-        let ret_erased = layout_erased(&fd.full_ret()) && !matches!(ret, Ty::Unit | Ty::Never);
+        let ret_erased = layout_erased(&fd.full_ret());
+        if ret_erased && matches!(ret, Ty::Unit | Ty::Never) {
+            // the ABI follows the declaration: the out pointer is passed even for a unit result
+            let n = self.fresh("t");
+            self.decl("KUnit", &n, "0".into());
+            let mut all = vec![format!("&{}", n)];
+            all.extend(cargs);
+            self.emit_do(format!("{}({});", name, all.join(", ")));
+            for id in owned {
+                self.take(id);
+            }
+            return V::U;
+        }
         if ret_erased {
             let z = self.zero(ret);
             let n = self.tmp(ret, z);
@@ -3561,8 +3616,10 @@ pub fn lower(p: &Program, info: &TypeInfo, opts: Options) -> Module {
         module.main = Some(match &fd.err {
             Some(e) => {
                 let show = l.show_lv(e, "&s", "r.u.err", "true");
-                let cty = l.cty(&fd.full_ret());
-                MainKind::Result { func: name, cty, show }
+                let rt = fd.full_ret();
+                let cty = l.cty(&rt);
+                let drop = l.drop_lv(&rt, "r").unwrap_or_default();
+                MainKind::Result { func: name, cty, show, drop }
             }
             None => MainKind::Plain(name),
         });

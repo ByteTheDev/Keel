@@ -1,0 +1,2 @@
+{"items":[{"id":1,"name":"pen","price":1.5,"tags":["office"]},{"id":2,"name":"mug","price":7.25,"tags":["kitchen","gift"]}],"total":8.75}
+round trip ok, 2 items
