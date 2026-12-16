@@ -1,20 +1,16 @@
-struct Dept {
-  count i64
-  total i64
-}
+struct Dept { count, total int }
 
 fn main() {
-  depts := Map<Str, Dept>.new()
-  lines := io.read_all().lines()
+  depts := Map.new()
+  lines := input().lines()
   for i in 1..lines.len() {
-    line := lines[i].copy()
-    if line.is_empty() { continue }
-    f := line.split(",")
+    if lines[i].is_empty() { continue }
+    f := lines[i].split(",")
     salary := if f.len() == 3 { f[2].int() } else { None }
     match salary {
       None => print("line {i + 1}: bad row")
       Some(s) => {
-        d := depts.get(f[1]).or(Dept{count: 0, total: 0})
+        d := depts.get(f[1]).or(Dept(0, 0))
         d.count += 1
         d.total += s
         depts[f[1]] = d

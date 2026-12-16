@@ -1,7 +1,7 @@
 // Error handling: a custom error enum, `?` propagation, and automatic lifting of Error.
 enum AppErr { Io(Error), Parse(Str), Range(i64) }
 
-fn parse_line(line Str) i64 !AppErr +alloc {
+fn parse_line(line Str) i64 !AppErr {
   t := line.trim()
   n := match t.int() {
     Some(v) => v

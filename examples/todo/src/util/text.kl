@@ -1,5 +1,5 @@
 // Upper-cases the first byte of `s`.
-fn title(s Str) Str +alloc {
+fn title(s Str) Str {
   if s.is_empty() { return s.copy() }
   "{s[0..1].upper()}{s[1..]}"
 }

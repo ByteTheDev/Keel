@@ -289,6 +289,7 @@ pub fn format(src: &str) -> Option<String> {
                             Role::PostfixQ
                         }
                     }
+                    T::Bang if prev.is_some_and(|(r, pt)| is_operand_end(r, pt)) && prev_tok.is_some_and(|p| toks[p].span.hi == t.span.lo) => Role::PostfixQ,
                     T::Bang => Role::Unary,
                     T::Plus if sigs.last() == Some(&stack.len()) && stack.last().is_none_or(|f| f.kind != Open::Gen) => Role::Unary,
                     T::Minus => {

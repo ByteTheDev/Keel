@@ -1,6 +1,6 @@
 // grep: prints the lines of a file that contain a pattern, with line numbers.
 // usage: grep <pattern> <file> [-i]      exit status: 0 found, 1 not found, 2 error
-fn matches(line Str, pat Str, fold bool) bool +alloc {
+fn matches(line Str, pat Str, fold bool) bool {
   if fold { line.lower().contains(pat.lower()) } else { line.contains(pat) }
 }
 

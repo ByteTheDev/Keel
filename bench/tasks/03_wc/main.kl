@@ -1,17 +1,6 @@
 fn main() {
-  text := io.read_all()
+  text := input()
   lines := 0
-  words := 0
-  in_word := false
-  for i in 0..text.len() {
-    c := text[i]
-    if c == '\n' { lines += 1 }
-    if c.is_space() {
-      in_word = false
-    } else if !in_word {
-      in_word = true
-      words += 1
-    }
-  }
-  print("{lines} {words} {text.len()}")
+  for i in 0..text.len() { if text[i] == '\n' { lines += 1 } }
+  print("{lines} {text.words().len()} {text.len()}")
 }

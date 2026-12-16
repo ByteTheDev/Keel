@@ -7,7 +7,7 @@ fn obj() Json { Obj(Map.new()) }
 fn arr() Json { Arr(Vec.new()) }
 
 // Parses a JSON document.
-fn parse(s Str) Json !Error +alloc {
+fn parse(s Str) Json !Error {
   i := 0
   v := _value(s, mut i, 0)?
   _ws(s, mut i)
@@ -19,7 +19,7 @@ fn _ws(s Str, mut i i64) {
   while i < s.len() && s[i].is_space() { i += 1 }
 }
 
-fn _err(s Str, i i64, what Str) Error +alloc {
+fn _err(s Str, i i64, what Str) Error {
   if i >= s.len() { return Invalid("json: unexpected end, expected {what}") }
   Invalid("json: expected {what} at byte {i}")
 }
@@ -33,7 +33,7 @@ fn _lit(s Str, mut i i64, word Str) bool {
   true
 }
 
-fn _value(s Str, mut i i64, depth i64) Json !Error +alloc {
+fn _value(s Str, mut i i64, depth i64) Json !Error {
   if depth > 500 { return Err(Invalid("json: nesting too deep")) }
   _ws(s, mut i)
   if i >= s.len() { return Err(_err(s, i, "a value")) }
@@ -112,7 +112,7 @@ fn _hex4(s Str, i i64) ?i64 {
   n
 }
 
-fn _push_utf8(mut out Str, cp i64) +alloc {
+fn _push_utf8(mut out Str, cp i64) {
   if cp < 0x80 {
     out.push_byte(u8(cp))
   } else if cp < 0x800 {
@@ -130,7 +130,7 @@ fn _push_utf8(mut out Str, cp i64) +alloc {
   }
 }
 
-fn _str(s Str, mut i i64) Str !Error +alloc {
+fn _str(s Str, mut i i64) Str !Error {
   i += 1
   out := ""
   start := i
@@ -185,13 +185,13 @@ fn _str(s Str, mut i i64) Str !Error +alloc {
 }
 
 // Encodes a JSON value compactly.
-fn encode(j Json) Str +alloc {
+fn encode(j Json) Str {
   out := ""
   _enc(j, mut out)
   out
 }
 
-fn _enc(j Json, mut out Str) +alloc {
+fn _enc(j Json, mut out Str) {
   match j {
     Null => out.push("null")
     Bool(b) => out.push(if b { "true" } else { "false" })
@@ -228,7 +228,7 @@ fn _enc(j Json, mut out Str) +alloc {
   }
 }
 
-fn _enc_str(s Str, mut out Str) +alloc {
+fn _enc_str(s Str, mut out Str) {
   out.push_byte('"')
   start := 0
   for i in 0..s.len() {

@@ -1,5 +1,5 @@
 fn main() {
-  grid := io.read_all().lines()
+  grid := input().lines()
   h := grid.len()
   w := grid[0].len()
   start := 0
@@ -10,8 +10,7 @@ fn main() {
       if grid[y][x] == 'E' { goal = y * w + x }
     }
   }
-  parent := Vec<i64>.new()
-  for _ in 0..w * h { parent.push(-1) }
+  parent := [-1; w * h]
   parent[start] = start
   queue := [start]
   head := 0
@@ -31,7 +30,7 @@ fn main() {
     print("no path")
     return
   }
-  out := Vec<Vec<u8>>.new()
+  out := []
   for row in grid { out.push(row.bytes()) }
   steps := 0
   at := goal
@@ -41,5 +40,5 @@ fn main() {
     steps += 1
   }
   print("steps {steps}")
-  for row in out { print(row[0..row.len()].text().unwrap()) }
+  for row in out { print(row[0..row.len()].text()!) }
 }

@@ -62,7 +62,7 @@ impl<'a> Parser<'a> {
 }
 
 fn is_prim(s: &str) -> bool {
-    matches!(s, "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "f32" | "f64" | "bool" | "ptr")
+    matches!(s, "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "f32" | "f64" | "bool" | "ptr" | "int" | "float")
 }
 
 impl<'a> Parser<'a> {
@@ -479,14 +479,40 @@ impl<'a> Parser<'a> {
         let generics = self.gparams_opt()?;
         self.expect(T::LParen)?;
         let mut params = vec![];
+        let mut pending: Vec<Param> = vec![];
         loop {
             if self.at(&T::RParen) {
                 break;
             }
-            params.push(self.param()?);
+            // `a, b T`: names without a type share the next parameter's type
+            let k = if matches!(self.peek(), T::Mut | T::Own) { 1 } else { 0 };
+            if matches!(self.peek_at(k), T::Ident(_)) && *self.peek_at(k + 1) == T::Comma {
+                let lo = self.span();
+                let mode = if self.eat(&T::Mut) {
+                    Mode::Mut
+                } else if self.eat(&T::Own) {
+                    Mode::Own
+                } else {
+                    Mode::Read
+                };
+                let name = self.ident()?;
+                pending.push(Param { id: self.ids.next(), mode, name, ty: None, span: lo.to(self.prev_span()) });
+                self.bump();
+                continue;
+            }
+            let p = self.param()?;
+            for mut q in pending.drain(..) {
+                q.ty = p.ty.clone();
+                params.push(q);
+            }
+            params.push(p);
             if !self.eat(&T::Comma) {
                 break;
             }
+        }
+        if let Some(q) = pending.first() {
+            self.diags.push(Diag::new("E003", q.name.span, format!("parameter '{}' has no type", q.name.name)));
+            return Err(());
         }
         self.expect(T::RParen)?;
         if self.at(&T::ThinArrow) {
@@ -580,18 +606,28 @@ impl<'a> Parser<'a> {
         let generics = self.gparams_opt()?;
         self.expect(T::LBrace)?;
         let mut fields = vec![];
+        let mut pending: Vec<Ident> = vec![];
         loop {
             self.skip_nl();
             if self.eat(&T::RBrace) {
                 break;
             }
             let f = self.ident()?;
+            // `x, y int`
+            if self.at(&T::Comma) && matches!(self.peek_at(1), T::Ident(_)) && matches!(self.peek_at(2), T::Ident(_) | T::Comma) {
+                self.bump();
+                pending.push(f);
+                continue;
+            }
             if self.at(&T::Colon) {
                 let sp = self.span();
                 self.diags.push(Diag::new("E009", sp, "field types follow the name without ':'").fix("", sp));
                 self.bump();
             }
             let t = self.ty()?;
+            for q in pending.drain(..) {
+                fields.push((q, t.clone()));
+            }
             fields.push((f, t));
             if !self.eat(&T::Comma) && !self.at(&T::Newline) && !self.at(&T::RBrace) {
                 self.err_expected("',' or '}'", "");
@@ -1122,6 +1158,13 @@ impl<'a> Parser<'a> {
                     let sp = e.span.to(self.bump().span);
                     e = self.mk(ExprKind::Try(Box::new(e)), sp);
                 }
+                // postfix `x!` (no space before it) is `x.unwrap()`
+                T::Bang if self.prev_span().hi == self.span().lo => {
+                    let bsp = self.bump().span;
+                    let sp = e.span.to(bsp);
+                    let name = Ident { name: "unwrap".into(), span: bsp };
+                    e = self.mk(ExprKind::MethodCall { recv: Box::new(e), name, args: vec![] }, sp);
+                }
                 _ => break,
             }
         }
@@ -1241,6 +1284,19 @@ impl<'a> Parser<'a> {
                             self.no_struct = saved;
                             return Err(());
                         }
+                    }
+                    if elems.len() == 1 && self.eat(&T::Semi) {
+                        // `[x; n]` is `Vec.fill(n, x)`
+                        let n = self.expr();
+                        self.no_struct = saved;
+                        let n = n?;
+                        self.expect(T::RBracket)?;
+                        let sp = lo.to(self.prev_span());
+                        let x = elems.pop().unwrap();
+                        let recv = self.mk(ExprKind::TypePath { module: None, name: Ident { name: "Vec".into(), span: lo }, args: vec![], variant: None }, lo);
+                        let name = Ident { name: "fill".into(), span: lo };
+                        let args = vec![Arg { mode: Mode::Read, mode_span: None, expr: n }, Arg { mode: Mode::Read, mode_span: None, expr: x }];
+                        return Ok(self.mk(ExprKind::MethodCall { recv: Box::new(recv), name, args }, sp));
                     }
                     if !self.eat(&T::Comma) {
                         break;

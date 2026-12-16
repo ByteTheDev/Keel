@@ -1,17 +1,8 @@
-fn fields(line Str) Vec<Str> +alloc {
-  out := Vec<Str>.new()
-  for f in line.split(" ") {
-    t := f.trim()
-    if !t.is_empty() { out.push(own t) }
-  }
-  out
-}
-
 fn main() {
-  rows := Vec<Vec<Str>>.new()
-  widths := Vec<i64>.new()
-  for line in io.read_all().lines() {
-    f := fields(line)
+  rows := []
+  widths := []
+  for line in input().lines() {
+    f := line.words()
     if f.is_empty() { continue }
     for i in 0..f.len() {
       if i == widths.len() { widths.push(0) }

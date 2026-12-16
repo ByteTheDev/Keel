@@ -1,21 +1,21 @@
 // Parses and validates a JSON config into a typed struct.
 struct Config { name Str, port i64, debug bool, hosts Vec<Str> }
 
-fn get_str(j Json, key Str) Str !Error +alloc {
+fn get_str(j Json, key Str) Str !Error {
   match j.get(key) {
     Some(Text(s)) => s
     _ => Err(Invalid("'{key}' must be a string"))
   }
 }
 
-fn get_int(j Json, key Str) i64 !Error +alloc {
+fn get_int(j Json, key Str) i64 !Error {
   match j.get(key) {
     Some(Num(n)) => i64(n)
     _ => Err(Invalid("'{key}' must be a number"))
   }
 }
 
-fn get_list(j Json, key Str) Vec<Str> !Error +alloc {
+fn get_list(j Json, key Str) Vec<Str> !Error {
   items := match j.get(key) {
     Some(Arr(a)) => a
     _ => return Err(Invalid("'{key}' must be an array"))
@@ -30,7 +30,7 @@ fn get_list(j Json, key Str) Vec<Str> !Error +alloc {
   out
 }
 
-fn parse_config(src Str) Config !Error +alloc {
+fn parse_config(src Str) Config !Error {
   j := json.parse(src)?
   port := get_int(j, "port")?
   if port < 1 || port > 65535 { return Err(Invalid("port out of range: {port}")) }

@@ -1,18 +1,17 @@
 fn main() {
   deps := Map<Str, Set<Str>>.new()
-  for line in io.read_all().lines() {
+  for line in input().lines() {
     parts := line.split(":")
     if parts.len() != 2 { continue }
     name := parts[0].trim()
-    if !deps.contains(name) { deps[name] = Set<Str>.new() }
-    for d in parts[1].split(" ") {
-      if d.is_empty() { continue }
-      if !deps.contains(d) { deps[d] = Set<Str>.new() }
+    if !deps.contains(name) { deps[name] = Set.new() }
+    for d in parts[1].words() {
+      if !deps.contains(d) { deps[d] = Set.new() }
       deps[name].insert(d.copy())
     }
   }
-  done := Set<Str>.new()
-  order := Vec<Str>.new()
+  done := Set.new()
+  order := []
   while true {
     next := ""
     found := false
@@ -32,7 +31,7 @@ fn main() {
   if order.len() == deps.len() {
     for n in order { print(n) }
   } else {
-    left := Vec<Str>.new()
+    left := []
     for n, _ in deps { if !done.contains(n) { left.push(n.copy()) } }
     left.sort()
     print("cycle among: {left.join(" ")}")

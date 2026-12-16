@@ -473,6 +473,7 @@ impl<'a> Lo<'a> {
     fn cmp_lv(&mut self, t: &Ty, a: &str, b: &str) -> String {
         match t {
             Ty::Str => format!("k_str_cmp({}, {})", a, b),
+            Ty::Adt(..) => format!("{}(&{}, &{})", self.glue_name(G_CMP, t), a, b),
             _ => format!("(({0}) < ({1}) ? -1 : ({0}) > ({1}))", a, b),
         }
     }
@@ -647,6 +648,18 @@ impl<'a> Lo<'a> {
                     b.push_str(&format!("  {}\n", e));
                 }
                 b.push_str("}\n");
+            }
+            _ if matches!(t, Ty::Adt(..)) => {
+                self.protos.push(format!("static int kg5_{}(const void *a, const void *b);", id));
+                b.push_str(&format!("static int kg5_{}(const void *a_, const void *b_) {{\n  {} *a = ({} *)a_;\n  {} *b = ({} *)b_;\n  int r;\n", id, c, c, c, c));
+                if let Shape::Struct { slots, .. } = self.shape(t) {
+                    for s in &slots {
+                        let (x, y) = (self.slot_lv("a->", s), self.slot_lv("b->", s));
+                        let e = self.cmp_lv(&s.ty, &x, &y);
+                        b.push_str(&format!("  if ((r = {}) != 0) return r;\n", e));
+                    }
+                }
+                b.push_str("  return 0;\n}\n");
             }
             _ => {
                 self.protos.push(format!("static int kg5_{}(const void *a, const void *b);", id));
@@ -1748,7 +1761,8 @@ impl<'l, 'a> Fx<'l, 'a> {
                 if tt == Ty::Str && bop == BinOp::Add {
                     let v = self.ex(value, &Mo::Ref);
                     let s = self.val(&v);
-                    let lv = self.target_lv(target, false);
+                    // `m[k] += s` on a missing key starts from ""
+                    let lv = self.target_lv(target, true);
                     let loc = self.loc(value.span);
                     self.emit_do(format!("rt_Str_push(&{}, {}, {});", lv, s, loc));
                     return;
@@ -1756,7 +1770,8 @@ impl<'l, 'a> Fx<'l, 'a> {
                 let v = self.ex(value, &Mo::Own(tt.clone()));
                 let v = self.freeze(v, &tt);
                 let s = self.val(&v);
-                let lv = self.target_lv(target, false);
+                // `m[k] += n` on a missing key starts from 0
+                let lv = self.target_lv(target, matches!(tt, Ty::Int(_) | Ty::Float(_)));
                 let c = self.cty(&tt);
                 let p = self.fresh("p");
                 self.decl(&format!("{}*", c), &p, format!("&{}", lv));
@@ -2064,6 +2079,12 @@ impl<'l, 'a> Fx<'l, 'a> {
                 let s = self.val(&v);
                 let id = if let V::R(_, id) = v { id } else { 0 };
                 V::R(format!("(({}){{.tag = 0, .u.ok = {}}})", c, s), id)
+            }
+            Ty::Res(_, err) if **err == *from => {
+                let c = self.cty(to);
+                let s = self.val(&v);
+                let id = if let V::R(_, id) = v { id } else { 0 };
+                V::R(format!("(({}){{.tag = 1, .u.err = {}}})", c, s), id)
             }
             Ty::Slice(_) => match from {
                 Ty::Vec(_) => {
@@ -2464,6 +2485,7 @@ impl<'l, 'a> Fx<'l, 'a> {
             BinOp::Ne => format!("(!{})", self.l.eq_lv(t, x, y)),
             _ => match t {
                 Ty::Str => format!("(k_str_cmp({}, {}) {} 0)", x, y, op.text()),
+                Ty::Adt(..) => format!("({} {} 0)", self.l.cmp_lv(t, x, y), op.text()),
                 _ => format!("({} {} {})", x, op.text(), y),
             },
         }

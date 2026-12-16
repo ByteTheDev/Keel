@@ -7,7 +7,7 @@ fn Limiter.new(rate f64, burst f64) Limiter {
 }
 
 // Returns true if a request from `key` at `now_ms` is allowed.
-fn Limiter.allow(mut self, key Str, now_ms i64) bool +alloc {
+fn Limiter.allow(mut self, key Str, now_ms i64) bool {
   b := self.buckets.get(key).or(Bucket{tokens: self.burst, last: now_ms})
   elapsed := f64(now_ms - b.last) / 1000.0
   b.tokens = (b.tokens + elapsed * self.rate).min(self.burst)

@@ -1,7 +1,7 @@
 // Persistent binary search tree: a recursive enum, no Box, no lifetimes, O(1) snapshots.
 enum Tree { Leaf, Node(Tree, i64, Tree) }
 
-fn insert(own t Tree, x i64) Tree +alloc {
+fn insert(own t Tree, x i64) Tree {
   match own t {
     Leaf => Node(Leaf, x, Leaf)
     Node(l, v, r) => {
@@ -23,7 +23,7 @@ fn contains(t Tree, x i64) bool {
   }
 }
 
-fn walk(t Tree, mut out Vec<i64>) +alloc {
+fn walk(t Tree, mut out Vec<i64>) {
   match t {
     Leaf => {}
     Node(l, v, r) => {

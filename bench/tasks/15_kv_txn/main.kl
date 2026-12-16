@@ -1,7 +1,7 @@
 fn main() {
   db := Map<Str, Str>.new()
-  saved := Vec<Map<Str, Str>>.new()
-  for line in io.read_all().lines() {
+  saved := []
+  for line in input().lines() {
     f := line.split(" ")
     cmd := f[0].copy()
     if cmd == "SET" {

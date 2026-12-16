@@ -284,10 +284,15 @@ impl<'a, 'd> Lexer<'a, 'd> {
     fn peek(&self, k: usize) -> u8 {
         *self.s.get(self.i + k).unwrap_or(&0)
     }
+    /// The last token is a postfix `!` (unwrap): it directly follows an operand.
+    fn postfix_bang_last(&self) -> bool {
+        let n = self.out.len();
+        n >= 2 && self.out[n - 1].t == T::Bang && self.out[n - 2].t.can_end() && self.out[n - 2].span.hi == self.out[n - 1].span.lo
+    }
     fn push(&mut self, t: T, lo: usize, hi: usize) {
         if let Some(nl) = self.pending_nl.take() {
             let significant = !matches!(self.stack.last(), Some(Delim::Paren));
-            if significant && self.out.last().is_some_and(|p| p.t.can_end()) && !t.continues() {
+            if significant && (self.out.last().is_some_and(|p| p.t.can_end()) || self.postfix_bang_last()) && !t.continues() {
                 let p = nl as usize;
                 self.out.push(Token { t: T::Newline, span: self.sp(p, p + 1) });
             }
@@ -365,11 +370,11 @@ impl<'a, 'd> Lexer<'a, 'd> {
             }
         }
         let end = self.s.len();
-        if self.pending_nl.is_some() || self.out.last().is_some_and(|t| t.t.can_end()) {
+        if self.pending_nl.is_some() || self.out.last().is_some_and(|t| t.t.can_end()) || self.postfix_bang_last() {
             self.pending_nl = self.pending_nl.or(Some(end as u32));
             // flush a trailing newline if significant
             if let Some(nl) = self.pending_nl.take() {
-                if self.out.last().is_some_and(|p| p.t.can_end()) && !matches!(self.stack.last(), Some(Delim::Paren)) {
+                if (self.out.last().is_some_and(|p| p.t.can_end()) || self.postfix_bang_last()) && !matches!(self.stack.last(), Some(Delim::Paren)) {
                     let p = nl as usize;
                     self.out.push(Token { t: T::Newline, span: self.sp(p, p) });
                 }
@@ -440,6 +445,11 @@ impl<'a, 'd> Lexer<'a, 'd> {
             }
         };
         self.i += n;
+        if t == T::Semi && matches!(self.stack.last(), Some(Delim::Paren)) {
+            // `[x; n]`
+            self.push(t, lo, lo + n);
+            return;
+        }
         if t == T::Semi {
             // semicolons are tolerated terminators: treat as a newline
             if self.pending_nl.is_none() {

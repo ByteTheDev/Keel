@@ -1,21 +1,11 @@
-struct Body {
-  x f64
-  y f64
-  z f64
-  vx f64
-  vy f64
-  vz f64
-  m f64
-}
+struct Body { x, y, z, vx, vy, vz, m float }
 
 pi := 3.141592653589793
 year := 365.24
 
-fn body(x f64, y f64, z f64, vx f64, vy f64, vz f64, m f64) Body {
-  Body{x, y, z, vx: vx * year, vy: vy * year, vz: vz * year, m: m * 4.0 * pi * pi}
-}
+fn body(x, y, z, vx, vy, vz, m float) Body { Body(x, y, z, vx * year, vy * year, vz * year, m * 4.0 * pi * pi) }
 
-fn energy(bs Vec<Body>) f64 {
+fn energy(bs Vec<Body>) float {
   e := 0.0
   for i in 0..bs.len() {
     b := bs[i]
@@ -31,7 +21,7 @@ fn energy(bs Vec<Body>) f64 {
   e
 }
 
-fn advance(mut bs Vec<Body>, dt f64) +alloc {
+fn advance(mut bs Vec<Body>, dt float) {
   n := bs.len()
   for i in 0..n {
     for j in i + 1..n {
@@ -58,7 +48,7 @@ fn advance(mut bs Vec<Body>, dt f64) +alloc {
 }
 
 fn main() {
-  steps := io.read_all().trim().int().unwrap()
+  steps := input().trim().int()!
   bs := [
     body(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0),
     body(4.84143144246472090e+00, -1.16032004402742839e+00, -1.03622044471123109e-01, 1.66007664274403694e-03, 7.69901118419740425e-03, -6.90460016972063023e-05, 9.54791938424326609e-04),
