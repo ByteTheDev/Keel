@@ -175,7 +175,10 @@ fn runtime_dir() -> Result<std::path::PathBuf, String> {
     if dir.join("done").exists() {
         return Ok(dir);
     }
-    let tmp = base.join(format!("rt-tmp-{}-{}", std::process::id(), fnv(&all)));
+    // Unique per call: threads of one process (e.g. parallel tests) must not share it.
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = base.join(format!("rt-tmp-{}-{}-{:016x}", std::process::id(), seq, fnv(&all)));
     std::fs::create_dir_all(&tmp).map_err(|e| format!("cannot create {}: {}", tmp.display(), e))?;
     for (n, s) in RT_FILES {
         std::fs::write(tmp.join(n), s).map_err(|e| e.to_string())?;

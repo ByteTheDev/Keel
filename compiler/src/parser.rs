@@ -534,7 +534,7 @@ impl<'a> Parser<'a> {
     }
 
     fn starts_type(&self) -> bool {
-        matches!(self.peek(), T::TName(_) | T::Question | T::LBracket | T::Fn) || matches!(self.peek(), T::Ident(s) if is_prim(s) || matches!(self.peek_at(1), T::Dot))
+        matches!(self.peek(), T::TName(_) | T::Question | T::LBracket | T::Fn) || (self.at(&T::LParen) && *self.peek_at(1) == T::RParen) || matches!(self.peek(), T::Ident(s) if is_prim(s) || matches!(self.peek_at(1), T::Dot))
     }
 
     fn param(&mut self) -> PResult<Param> {
@@ -661,6 +661,11 @@ impl<'a> Parser<'a> {
                 let t = self.ty()?;
                 let sp = lo.to(t.span());
                 Ok(TypeExpr::Opt(Box::new(t), sp))
+            }
+            T::LParen if *self.peek_at(1) == T::RParen => {
+                self.bump();
+                self.bump();
+                Ok(TypeExpr::Unit(lo.to(self.prev_span())))
             }
             T::LBracket => {
                 self.bump();

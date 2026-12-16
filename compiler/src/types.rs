@@ -111,6 +111,7 @@ pub enum Ty {
     Slice(Box<Ty>),
     Lock(Box<Ty>),
     Chan(Box<Ty>),
+    Tx(Box<Ty>),
     Task(Box<Ty>),
     Opaque(Opq),
     Fn(Box<FnTy>),
@@ -193,6 +194,7 @@ pub enum TyKey {
     Res,
     Lock,
     Chan,
+    Tx,
     Task,
     Int,
     Float,
@@ -213,6 +215,7 @@ impl Ty {
             Ty::Res(..) => TyKey::Res,
             Ty::Lock(_) => TyKey::Lock,
             Ty::Chan(_) => TyKey::Chan,
+            Ty::Tx(_) => TyKey::Tx,
             Ty::Task(_) => TyKey::Task,
             Ty::Int(_) => TyKey::Int,
             Ty::Float(_) => TyKey::Float,
@@ -229,7 +232,7 @@ impl Ty {
     }
     pub fn children(&self) -> Vec<&Ty> {
         match self {
-            Ty::Vec(a) | Ty::Set(a) | Ty::Opt(a) | Ty::Slice(a) | Ty::Lock(a) | Ty::Chan(a) | Ty::Task(a) => vec![a],
+            Ty::Vec(a) | Ty::Set(a) | Ty::Opt(a) | Ty::Slice(a) | Ty::Lock(a) | Ty::Chan(a) | Ty::Tx(a) | Ty::Task(a) => vec![a],
             Ty::Map(a, b) | Ty::Res(a, b) => vec![a, b],
             Ty::Adt(_, args) => args.iter().collect(),
             Ty::Fn(f) => {
@@ -258,6 +261,7 @@ impl Ty {
             Ty::Slice(a) => Ty::Slice(Box::new(f(a))),
             Ty::Lock(a) => Ty::Lock(Box::new(f(a))),
             Ty::Chan(a) => Ty::Chan(Box::new(f(a))),
+            Ty::Tx(a) => Ty::Tx(Box::new(f(a))),
             Ty::Task(a) => Ty::Task(Box::new(f(a))),
             Ty::Map(a, b) => Ty::Map(Box::new(f(a)), Box::new(f(b))),
             Ty::Res(a, b) => Ty::Res(Box::new(f(a)), Box::new(f(b))),

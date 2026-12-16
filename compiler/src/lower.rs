@@ -176,6 +176,7 @@ impl<'a> Lo<'a> {
             Ty::Slice(a) => format!("Slice_{}", self.mangle(a)),
             Ty::Lock(a) => format!("Lock_{}", self.mangle(a)),
             Ty::Chan(a) => format!("Chan_{}", self.mangle(a)),
+            Ty::Tx(a) => format!("Tx_{}", self.mangle(a)),
             Ty::Task(a) => format!("Task_{}", self.mangle(a)),
             Ty::Opt(a) => format!("Opt_{}", self.mangle(a)),
             Ty::Map(a, b) => format!("Map_{}_{}", self.mangle(a), self.mangle(b)),
@@ -227,7 +228,7 @@ impl<'a> Lo<'a> {
             Ty::Map(..) | Ty::Set(_) => "KMap".into(),
             Ty::Slice(_) => "KSlice".into(),
             Ty::Lock(_) => "KLock".into(),
-            Ty::Chan(_) => "KChan".into(),
+            Ty::Chan(_) | Ty::Tx(_) => "KChan".into(),
             Ty::Task(_) => "KTask".into(),
             Ty::Opaque(Opq::Conn) => "KConn".into(),
             Ty::Opaque(Opq::Listener) => "KListener".into(),
@@ -337,7 +338,7 @@ impl<'a> Lo<'a> {
     fn needs_drop(&mut self, t: &Ty) -> bool {
         match t {
             Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Unit | Ty::Never | Ty::Ptr | Ty::Fn(_) | Ty::Slice(_) | Ty::Err => false,
-            Ty::Str | Ty::Vec(_) | Ty::Map(..) | Ty::Set(_) | Ty::Lock(_) | Ty::Chan(_) | Ty::Task(_) | Ty::Opaque(_) => true,
+            Ty::Str | Ty::Vec(_) | Ty::Map(..) | Ty::Set(_) | Ty::Lock(_) | Ty::Chan(_) | Ty::Tx(_) | Ty::Task(_) | Ty::Opaque(_) => true,
             Ty::Opt(a) => self.needs_drop(a),
             Ty::Res(a, b) => self.needs_drop(a) || self.needs_drop(b),
             Ty::Adt(..) => {
@@ -392,6 +393,7 @@ impl<'a> Lo<'a> {
             Ty::Set(a) => format!("k_map_drop({}, {}, &k_type_unit0);", lv, self.desc(a)),
             Ty::Lock(a) => format!("k_lock_drop({}, {});", lv, self.desc(a)),
             Ty::Chan(a) => format!("k_chan_drop({}, {});", lv, self.desc(a)),
+            Ty::Tx(a) => format!("k_tx_drop({}, {});", lv, self.desc(a)),
             Ty::Task(a) => format!("k_task_drop({}, {});", lv, self.desc(a)),
             Ty::Opaque(Opq::Conn) => format!("k_conn_drop({});", lv),
             Ty::Opaque(Opq::Listener) => format!("k_listener_drop({});", lv),
@@ -411,6 +413,7 @@ impl<'a> Lo<'a> {
             Ty::Map(..) | Ty::Set(_) => format!("k_map_copy({})", lv),
             Ty::Lock(_) => format!("k_lock_copy({})", lv),
             Ty::Chan(_) => format!("k_chan_copy({})", lv),
+            Ty::Tx(_) => format!("k_tx_copy({})", lv),
             Ty::Task(_) | Ty::Opaque(_) => format!("(k_panic(\"internal: a resource was copied\", \"\"), {})", lv),
             _ => {
                 self.glue_name(G_COPY, t);
@@ -1179,7 +1182,7 @@ impl<'l, 'a> Fx<'l, 'a> {
         let c = self.cty(t);
         match t {
             Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Unit | Ty::Never | Ty::Err => "0".into(),
-            Ty::Ptr | Ty::Fn(_) | Ty::Vec(_) | Ty::Map(..) | Ty::Set(_) | Ty::Lock(_) | Ty::Chan(_) | Ty::Task(_) | Ty::Opaque(Opq::Db) => format!("({})0", c),
+            Ty::Ptr | Ty::Fn(_) | Ty::Vec(_) | Ty::Map(..) | Ty::Set(_) | Ty::Lock(_) | Ty::Chan(_) | Ty::Tx(_) | Ty::Task(_) | Ty::Opaque(Opq::Db) => format!("({})0", c),
             _ => format!("({}){{0}}", c),
         }
     }
@@ -3589,7 +3592,7 @@ fn match_ty(pat: &Ty, t: &Ty, m: &mut HashMap<ParamId, Ty>) -> bool {
             true
         }
         (Ty::Adt(a, xs), Ty::Adt(b, ys)) => a == b && xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| match_ty(x, y, m)),
-        (Ty::Vec(a), Ty::Vec(b)) | (Ty::Set(a), Ty::Set(b)) | (Ty::Opt(a), Ty::Opt(b)) | (Ty::Slice(a), Ty::Slice(b)) | (Ty::Lock(a), Ty::Lock(b)) | (Ty::Chan(a), Ty::Chan(b)) | (Ty::Task(a), Ty::Task(b)) => match_ty(a, b, m),
+        (Ty::Vec(a), Ty::Vec(b)) | (Ty::Set(a), Ty::Set(b)) | (Ty::Opt(a), Ty::Opt(b)) | (Ty::Slice(a), Ty::Slice(b)) | (Ty::Lock(a), Ty::Lock(b)) | (Ty::Chan(a), Ty::Chan(b)) | (Ty::Tx(a), Ty::Tx(b)) | (Ty::Task(a), Ty::Task(b)) => match_ty(a, b, m),
         (Ty::Map(a, b), Ty::Map(c, d)) | (Ty::Res(a, b), Ty::Res(c, d)) => match_ty(a, c, m) && match_ty(b, d, m),
         (a, b) => a == b,
     }

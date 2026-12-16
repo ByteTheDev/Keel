@@ -133,7 +133,7 @@ fn pred(p: &Program, boxed: &[Vec<Vec<bool>>], t: &Ty, pr: Pred, seen: &mut Vec<
         Ty::Map(a, b) => pr != Pred::Copy && pred(p, boxed, a, pr, seen) && pred(p, boxed, b, pr, seen),
         Ty::Opt(a) => pred(p, boxed, a, pr, seen),
         Ty::Res(a, b) => pred(p, boxed, a, pr, seen) && pred(p, boxed, b, pr, seen),
-        Ty::Lock(_) | Ty::Chan(_) | Ty::Task(_) | Ty::Opaque(_) => false,
+        Ty::Lock(_) | Ty::Chan(_) | Ty::Tx(_) | Ty::Task(_) | Ty::Opaque(_) => false,
         Ty::Param(id) => param_has(
             p,
             *id,
@@ -314,6 +314,7 @@ impl Infer {
             | (Ty::Slice(x), Ty::Slice(y))
             | (Ty::Lock(x), Ty::Lock(y))
             | (Ty::Chan(x), Ty::Chan(y))
+            | (Ty::Tx(x), Ty::Tx(y))
             | (Ty::Task(x), Ty::Task(y)) => self.unify(x, y),
             (Ty::Map(a1, b1), Ty::Map(a2, b2)) | (Ty::Res(a1, b1), Ty::Res(a2, b2)) => self.unify(a1, a2) && self.unify(b1, b2),
             (Ty::Adt(x, xs), Ty::Adt(y, ys)) => x == y && xs.len() == ys.len() && xs.iter().zip(ys.iter()).all(|(p, q)| self.unify(p, q)),
@@ -1757,7 +1758,7 @@ impl<'a> Checker<'a> {
         };
         if module.is_none() {
             let arity = match n {
-                "Vec" | "Set" | "Lock" | "Chan" | "Task" | "Option" => Some(1),
+                "Vec" | "Set" | "Lock" | "Chan" | "Tx" | "Task" | "Option" => Some(1),
                 "Map" | "Result" => Some(2),
                 "Str" | "Conn" | "Listener" | "Db" => Some(0),
                 _ if prim_ty(n).is_some() => Some(0),
@@ -1771,7 +1772,7 @@ impl<'a> Checker<'a> {
             }
             let builtin = match n {
                 "Str" => Some(Ty::Str),
-                "Vec" | "Set" | "Lock" | "Chan" | "Task" | "Option" => {
+                "Vec" | "Set" | "Lock" | "Chan" | "Tx" | "Task" | "Option" => {
                     let a = fresh(self, 1);
                     let a0 = Box::new(a.first().cloned().unwrap_or(Ty::Err));
                     Some(match n {
@@ -1779,6 +1780,7 @@ impl<'a> Checker<'a> {
                         "Set" => Ty::Set(a0),
                         "Lock" => Ty::Lock(a0),
                         "Chan" => Ty::Chan(a0),
+                        "Tx" => Ty::Tx(a0),
                         "Task" => Ty::Task(a0),
                         _ => Ty::Opt(a0),
                     })
@@ -2432,7 +2434,15 @@ impl<'a> Checker<'a> {
                 "parse" | "to_int" | "atoi" if key == TyKey::Str => Some("int"),
                 _ => None,
             };
-            if let Some(s) = special.map(|s| s.to_string()).or_else(|| closest(&name.name, names.iter().map(|s| s.as_str()))) {
+            let chan_hint = match (key, name.name.as_str()) {
+                (TyKey::Chan, "send") => Some("Chan is the receiving end; send on the Tx it came from"),
+                (TyKey::Chan, "close") => Some("a channel closes when its last sender (Tx) is dropped or closed: tx.close()"),
+                (TyKey::Tx, "recv") => Some("Tx only sends; receive on the Chan it came from"),
+                _ => None,
+            };
+            if let Some(h) = chan_hint {
+                d.msg = format!("{} ({})", d.msg, h);
+            } else if let Some(s) = special.map(|s| s.to_string()).or_else(|| closest(&name.name, names.iter().map(|s| s.as_str()))) {
                 d = d.fix(s, name.span);
             }
             if matches!(name.name.as_str(), "to_string" | "string" | "str") {
@@ -2485,7 +2495,11 @@ impl<'a> Checker<'a> {
             let mut d = if has_method {
                 Diag::new("E105", name.span, format!("'{}' is a method of {}; call it on a value: x.{}(...)", name.name, ts, name.name))
             } else {
-                Diag::new("E105", name.span, format!("{} has no function '{}'", ts, name.name))
+                let mut m = format!("{} has no function '{}'", ts, name.name);
+                if key == Some(TyKey::Chan) && name.name == "new" {
+                    m.push_str(" (a channel is created from its sender: tx := Tx<T>.new(cap), then rx := tx.receiver())");
+                }
+                Diag::new("E105", name.span, m)
             };
             if let Some(k) = key {
                 let names: Vec<String> = self.p.method_names(k).into_iter().filter(|n| !n.starts_with('_')).collect();

@@ -1,0 +1,17 @@
+// exit: 101
+// stderr: panic: lock order inversion (potential deadlock): taking lock #1 while holding lock #3, but lock #1 was taken before lock #3
+// A longer cycle: a before b, b before c, then c before a.
+fn nest(outer Lock<i64>, inner Lock<i64>) +io {
+  view x in outer {
+    view y in inner { print(x + y) }
+  }
+}
+
+fn main() {
+  a := Lock.new(1)
+  b := Lock.new(2)
+  c := Lock.new(3)
+  nest(a, b)
+  nest(b, c)
+  nest(c, a)
+}

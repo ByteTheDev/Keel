@@ -149,7 +149,8 @@ contract    = qname ( "requires" | "ensures" ) expr ;        (* only in *.test.k
 qname       = IDENT | TNAME "." IDENT ;
 
 (* ---- types ---- *)
-type        = "?" type                                       (* option *)
+type        = "(" ")"                                        (* unit *)
+            | "?" type                                       (* option *)
             | "[" "]" type                                   (* slice view, second-class *)
             | "fn" "(" [ ptype { "," ptype } ] ")" [ ret ] { effect }
             | [ IDENT "." ] TNAME [ "<" type { "," type } ">" ]   (* named, maybe module-qualified *)
@@ -240,6 +241,7 @@ pat1        = "_" | INT | "-" INT | BYTE | STRING | "true" | "false"
 | `f32 f64` | IEEE-754 floats (`f64` default) | yes |
 | `bool` | `true` / `false` | yes |
 | `ptr` | opaque C pointer; usable only in `unsafe` | yes |
+| `()` | unit: the result of a function with no return type (`Task<()>`, `Vec<Task<()>>`) | yes |
 
 Lengths, indices and counts are `i64` everywhere (no `usize` casts).
 
@@ -255,7 +257,8 @@ Lengths, indices and counts are `i64` everywhere (no `usize` casts).
 | `T !E` | result: `Ok(x)` or `Err(e)`; only written as a return type | if both are | yes |
 | `[]T` | read-only (or `mut`) view of contiguous elements; second-class (§6) | — | → `Vec<T>` |
 | `Lock<T>` | mutex-protected shared value (handle) | no | aliases the handle |
-| `Chan<T>` | multi-producer multi-consumer channel (handle) | no | aliases the handle |
+| `Tx<T>` | sending end of a channel (handle) | no | adds a sender |
+| `Chan<T>` | receiving end of a channel (handle) | no | adds a receiver |
 | `Task<T>` | running thread; `join()` yields `T` | no | not copyable |
 | `fn(A, mut B) R !E +eff` | non-capturing function value | yes | — |
 
@@ -306,8 +309,9 @@ fn Point.new(x f64, y f64) Point { ... }                 // static fn: no self
 * Methods are called `p.len()`; static fns `Point.new(1.0, 2.0)`; functions in other modules
   `geo.dist(a, b)`.
 * The receiver mode (`self`, `mut self`, `own self`) is not repeated at the call site.
-* No return type means the function returns nothing. The last expression of the body is the
-  return value; `return` is only for early exit.
+* No return type means the function returns nothing (the unit type `()`, which can also be
+  written: `fn f() ()` is the same signature). The last expression of the body is the return
+  value; `return` is only for early exit.
 * Overloading does not exist; names are unique per scope.
 
 ### 4.6 Typing rules (summary)
@@ -439,6 +443,11 @@ Rules:
 2. **Freezing.** During a read view the root of the source cannot be mutated or moved; during a
    `mut` view the root cannot be used at all (E208). Lock views do not freeze anything: the lock
    itself provides exclusion. Re-locking a lock already held by the same thread panics.
+   **Lock order.** The runtime records the order of nested lock views (lock A held while
+   taking lock B) and panics with `lock order inversion (potential deadlock)` the first time
+   any thread takes two locks in an order that closes a cycle (B then A; or A→B, B→C, C→A),
+   naming the site that recorded the opposite order. The inversion is caught even on runs that
+   would not have deadlocked. Unnested lock views pay nothing for this.
 3. **Slices are second-class.** `[]T` may appear only as the type of a read/`mut` parameter or a
    view binding. Passing `v`, `v[a..b]` or another slice to a `[]T` parameter creates a
    temporary view for the duration of the call. `[]T` in a field, payload, return type, generic
@@ -479,7 +488,7 @@ allocation), `+unsafe` (C calls, raw pointers).
 ## 8. Concurrency
 
 ```keel
-fn work(jobs Chan<Job>, out Chan<Res>) i64 +io {
+fn work(jobs Chan<Job>, out Tx<Res>) i64 +io {
   n := 0
   for j in jobs {
     out.send(run(j))
@@ -488,10 +497,15 @@ fn work(jobs Chan<Job>, out Chan<Res>) i64 +io {
   n
 }
 fn main() {
-  jobs := Chan<Job>.new(64)
-  out := Chan<Res>.new(64)
+  jobs := Tx<Job>.new(64)
+  out := Tx<Res>.new(64)
+  results := out.receiver()
   tasks := Vec<Task<i64>>.new()
-  for i in 0..4 { tasks.push(spawn work(jobs.copy(), out.copy())) }
+  for i in 0..4 { tasks.push(spawn work(jobs.receiver(), out.copy())) }
+  out.close()                     // workers now hold the only senders of `out`
+  for j in load() { jobs.send(j) }
+  jobs.close()                    // workers' `for j in jobs` loops end once drained
+  for r in results { show(r) }    // ends when every worker has returned
 }
 ```
 
@@ -500,10 +514,18 @@ fn main() {
    are not allowed.
 2. `t.join()` waits and returns `R`. Dropping an unjoined task detaches it.
 3. The only shared mutable state is `Lock<T>` (accessed with `view [mut] x in lock {}`) and
-   `Chan<T>`. Their `.copy()` returns another handle to the same lock/channel.
-4. `Chan<T>.new(cap)`; `ch.send(own v)` blocks while full and panics if the channel is closed;
-   `ch.recv()` returns `?T` (`None` once closed and drained); `ch.close()`; `for x in ch { }`
-   receives until closed (here `x` is owned).
+   channels. `.copy()` of a `Lock<T>` returns another handle to the same lock.
+4. **Channels have two ends.** `Tx<T>.new(cap)` creates a channel and returns its first
+   sender; `tx.copy()` adds a sender and `tx.receiver()` adds a receiver, a `Chan<T>`, whose
+   `.copy()` adds another. New senders come only from live senders, so a channel closes exactly
+   once: when its last `Tx` is dropped, or given up early with `tx.close()`. There is no other
+   way to close one, so a producer cannot forget to.
+   * `tx.send(own v) bool` blocks while the buffer is full. It returns `false` (and drops `v`)
+     once every receiver has been dropped, so a producer never blocks forever on a dead
+     consumer.
+   * `ch.recv() ?T` blocks while the channel is empty and open; it returns `None` once the
+     channel is closed and drained. `for x in ch { }` receives until then (`x` is owned).
+   * Sends before the first receiver exists are buffered.
 5. **Data-race freedom.** Ordinary values are logically disjoint; sharing exists only at the
    copy-on-write level, where buffers are reference-counted atomically and written only when
    their count is 1. A thread therefore only ever writes memory no other thread can reach, except
@@ -720,8 +742,10 @@ The compiler emits C11; any optimizing C compiler produces the binary.
 * **Borrows** compile to pointers (`const T*` / `T*`); `own` to by-value passing.
 * **Moves** copy the bits and zero the source; dropping a zeroed value is a no-op, so drops at
   scope exit need no flags.
-* **Threads** are pthreads; `Lock` is a pthread mutex with an owner check; `Chan` is a bounded
-  ring buffer with a mutex and two condition variables.
+* **Threads** are pthreads; `Lock` is a pthread mutex with an owner check and a unique id for
+  the lock-order graph, which is touched only by nested locking; a channel is one bounded ring
+  buffer with a mutex, two condition variables and sender/receiver counts, shared by its `Tx`
+  and `Chan` handles.
 * Generic code is monomorphized. Runtime functions shared by every element type (Vec, Map,
   channel operations) receive a static per-type descriptor (size, alignment, drop, copy, eq,
   hash, show, cmp); there is no reflection.
@@ -870,10 +894,11 @@ fn (T !E).ok(own self) ?T
 ```keel
 fn Lock<T>.new(own v T) Lock<T> +alloc
 // view x in l { } / view mut x in l { } holds the lock (+io); l.copy() aliases
-fn Chan<T>.new(cap i64) Chan<T> +alloc
-fn Chan<T>.send(self, own v T) +io        // blocks while full; panics if closed
-fn Chan<T>.recv(self) ?T +io              // None when closed and empty
-fn Chan<T>.close(self) +io
+fn Tx<T>.new(cap i64) Tx<T> +alloc       // new channel; its first sender
+fn Tx<T>.receiver(self) Chan<T>           // adds a receiver; tx.copy() adds a sender
+fn Tx<T>.send(self, own v T) bool +io     // blocks while full; false once all receivers are gone
+fn Tx<T>.close(own self)                  // drop this sender now; the last one closes the channel
+fn Chan<T>.recv(self) ?T +io              // None once closed and drained; ch.copy() adds a receiver
 fn Task<T>.join(own self) T +io
 // spawn f(args) -> Task<R>
 ```

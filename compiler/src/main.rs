@@ -74,7 +74,23 @@ fn main() {
         eprintln!("{}", USAGE);
         exit(2)
     }
-    let path = args[1].as_str();
+    // run/test pass everything after the file to the program; elsewhere flags may come first.
+    let path = if matches!(args[0].as_str(), "run" | "test") {
+        args[1].as_str()
+    } else {
+        let mut skip = false;
+        let found = args[1..].iter().find(|a| {
+            let s = std::mem::replace(&mut skip, a.as_str() == "-o");
+            !s && !a.starts_with('-')
+        });
+        match found {
+            Some(p) => p.as_str(),
+            None => {
+                eprintln!("{}", USAGE);
+                exit(2)
+            }
+        }
+    };
     match args[0].as_str() {
         "build" => {
             let out = match args.iter().position(|a| a == "-o") {

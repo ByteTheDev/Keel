@@ -267,10 +267,11 @@ fn Result<T, E>.ok(own self) ?T {
 // ---------------------------------------------------------------- concurrency
 
 extern "rt" fn Lock<T>.new(own v T) Lock<T> +alloc
-extern "rt" fn Chan<T>.new(cap i64) Chan<T> +alloc
-extern "rt" fn Chan<T>.send(self, own v T) +io
+extern "rt" fn Tx<T>.new(cap i64) Tx<T> +alloc
+extern "rt" fn Tx<T>.receiver(self) Chan<T>
+extern "rt" fn Tx<T>.send(self, own v T) bool +io
 extern "rt" fn Chan<T>.recv(self) ?T +io
-extern "rt" fn Chan<T>.close(self) +io
+extern "rt" fn Tx<T>.close(own self)
 extern "rt" fn Task<T>.join(own self) T +io
 
 // ---------------------------------------------------------------- Json

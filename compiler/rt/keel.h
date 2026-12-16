@@ -287,6 +287,8 @@ KLock k_lock_copy(KLock l);
 void k_lock_drop(KLock l, const KType *t);
 KChan k_chan_copy(KChan c);
 void k_chan_drop(KChan c, const KType *t);
+KChan k_tx_copy(KChan c);
+void k_tx_drop(KChan c, const KType *t);
 KTask k_spawn(void (*fn)(void *arg, void *out), void *arg, const KType *r);
 void k_task_drop(KTask t, const KType *r);
 
@@ -346,10 +348,11 @@ bool rt_Set_remove(KMap *self, const void *x, const KType *T, KLoc l);
 KVec rt_Set_items(KMap self, const KType *T, KLoc l);
 
 KLock rt_Lock_new(void *v, const KType *T, KLoc l);
-KChan rt_Chan_new(int64_t cap, const KType *T, KLoc l);
-void rt_Chan_send(KChan self, void *v, const KType *T, KLoc l);
+KChan rt_Tx_new(int64_t cap, const KType *T, KLoc l);
+KChan rt_Tx_receiver(KChan self, const KType *T, KLoc l);
 void rt_Chan_recv(void *out, KChan self, const KType *T, KLoc l);
-void rt_Chan_close(KChan self, const KType *T, KLoc l);
+bool rt_Tx_send(KChan self, void *v, const KType *T, KLoc l);
+void rt_Tx_close(KChan self, const KType *T, KLoc l);
 void rt_Task_join(void *out, KTask self, const KType *T, KLoc l);
 
 KStr rt_io__read_line(bool *ok, KLoc l);
