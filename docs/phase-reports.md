@@ -234,3 +234,47 @@ Phase C: the full CLI. That means:
 ### Next step
 
 Phase D: complete the standard library v0 and the C FFI.
+
+## Phase D — Standard library v0 and C FFI
+
+### Done
+
+* **Standard library v0 is complete and verified.**
+  * Every function in SPEC §17 is exercised and checked by `tests/run/stdlib.kl`, about 150
+    assertions. That covers Str, Vec and slices, the byte readers, Map, Set, Option/Result,
+    numbers and conversions, fmt, math, fs (round-trips and error paths), time, os, io and
+    json (parse, navigate, build, encode, errors).
+  * All 150 passed on the first run. The only gaps found (in Phase C) were the predicates
+    `Option.is_some/is_none` and `Result.is_ok/is_err/err`, now added.
+* **C FFI** (SPEC §13.1):
+  * `extern "c:lib"` links a C library right where its functions are declared (`-llib`). A
+    zlib `crc32` call through `extern "c:z"` matches Python's `zlib.crc32`.
+  * A project's `.c` files, or the sibling `x.c` of a single file, are compiled and linked
+    automatically.
+  * Only C-compatible types cross; anything else is the new **E506**.
+  * Allowed types: numbers, `bool`, `ptr` (opaque), `Str` (a NUL-terminated copy), and
+    `[]T`/`mut []T` of numbers (a pointer to the elements). A `mut` buffer is made unique by
+    copy-on-write first, so C writes only memory the call owns.
+  * Results may be `Str` (copied; NULL becomes `""`) and `?Str` (NULL is `None`).
+* **Tests:**
+  * `tests/run/ffi.kl` with its `ffi.c` covers: a C shim summing a `[]i64` (whole and as a
+    sub-slice), C writing into a `mut []u8` buffer, a `?Str` returning NULL and non-NULL,
+    `getenv`, an opaque counter object handled through `ptr`, and `extern "c:m"`.
+  * There is a golden file for E506.
+  * The run suite, now including `ffi.kl` and `stdlib.kl`, is clean under ASan + UBSan +
+    LSan and TSan.
+
+### Decisions taken in this phase (provisional; each is cheap to flip)
+
+1. **Libraries are named in the ABI string** (`extern "c:z"`), not in a build file or a CLI
+   flag. An agent then sees where a symbol comes from at its declaration, and `keel audit`
+   shows it.
+2. **No structs by value, callbacks or variadics in v0.** Each needs layout or calling
+   convention guarantees that Keel does not make yet. The workaround (a small C shim in a `.c`
+   file next to the program) is one step and keeps the unsafe surface visible.
+3. A NULL `Str` result becomes `""` instead of undefined behavior. Use `?Str` to tell NULL
+   apart from an empty string.
+
+### Next step
+
+Phase E: AGENT_GUIDE.md under 1500 tokens.

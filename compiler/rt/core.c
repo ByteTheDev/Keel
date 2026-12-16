@@ -102,6 +102,7 @@ static KStr k_str_from(const void *p, int64_t n) {
 }
 
 KStr k_str_from_c(const char *c) { return k_str_from(c, (int64_t)strlen(c)); }
+KStr k_str_from_c0(const char *c) { return c ? k_str_from_c(c) : (KStr){0}; }
 
 bool k_str_eq(KStr a, KStr b) { return a.n == b.n && (a.p == b.p || a.n == 0 || memcmp(a.p, b.p, (size_t)a.n) == 0); }
 

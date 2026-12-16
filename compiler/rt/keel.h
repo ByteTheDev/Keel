@@ -86,6 +86,7 @@ static inline uint8_t k_str_at(KStr s, int64_t i, KLoc loc) {
 }
 char *k_cstr(KStr s); /* malloc'd NUL-terminated copy, for C FFI */
 KStr k_str_from_c(const char *c);
+KStr k_str_from_c0(const char *c); /* NULL is "" */
 KStr k_str_with_cap(int64_t cap);
 
 /* formatting (append to out) */

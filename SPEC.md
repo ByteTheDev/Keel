@@ -758,8 +758,9 @@ codes marked "—" below.
 | E501 | no `fn main` | add `fn main() { }` |
 | E502 | `test`/contract outside a `.test.kl` file | move it to the test file |
 | E503 | module `m` is a standard module name | rename the file |
-| E504 | `extern` ABI must be `"c"` | `"c"` |
+| E504 | `extern` ABI must be `"c"` or `"c:lib"` | `"c"` |
 | E505 | module `m` is defined twice (two files with the same stem) | rename one file |
+| E506 | `T` cannot be passed to C / C cannot return `T` (§13.1) | change the type or add a C shim |
 
 Runtime panics print `panic: <msg> at file:line:col` and exit with status 101.
 
@@ -788,6 +789,41 @@ The compiler emits C11; any optimizing C compiler produces the binary.
   hash, show, cmp); there is no reflection.
 * Panics inside standard-library functions report the location of the user's call.
 * No GC, no hidden allocation outside `+alloc` code.
+
+### 13.1 Calling C
+
+```keel
+extern "c" fn render(mut buf []u8, cap i64, name Str, value i64) i64   // from the program's own .c
+extern "c:z" fn zlibVersion() Str                                      // links -lz
+fn version() Str +unsafe +alloc {
+  unsafe { zlibVersion() } reason "returns a static string"
+}
+```
+
+* **Declaring.** `extern "c" fn` names a C function; `extern "c:lib"` also links `-llib`
+  (letters, digits, `_ . + -`). Anything else is E504. Every call must sit in
+  `unsafe { } reason "..."` (E303), which needs `+unsafe` (E302); `keel audit` lists them all.
+* **C sources.** A project's `.c` files (anywhere under its source root), or the sibling `x.c`
+  of a single file `x.kl`, are compiled with the program and linked in.
+* **Types that cross** (anything else is E506):
+
+  | Keel | C | notes |
+  |---|---|---|
+  | `i8` … `u64`, `f32`, `f64`, `bool` | `int8_t` … `uint64_t`, `float`, `double`, `bool` | by value |
+  | `ptr` | `void *` | opaque; Keel never dereferences it |
+  | `Str` parameter | `const char *` | a NUL-terminated copy, freed after the call (cut at an embedded NUL) |
+  | `[]T` / `mut []T` (`T` a number) | `const T *` / `T *` | pointer to the elements; pass the length yourself. A `mut` buffer is made unique (copy-on-write) first, so C writes only memory this call owns |
+  | `Str` result | `const char *` | copied; NULL becomes `""` |
+  | `?Str` result | `const char *` | copied; NULL becomes `None` |
+  | no result | `void` | |
+
+* **Not supported in v0:** structs by value (use a `ptr` and C accessor functions in a `.c`
+  file), callbacks into Keel, variadic functions (write a fixed-arity shim), `own`
+  parameters, results other than those above.
+* **Safety contract.** Keel guarantees what it passes (valid, correctly sized, NUL-terminated,
+  unaliased when `mut`). Everything C does with it is on the `reason`: C must not keep a
+  pointer to a `Str` or slice argument after returning, must not write past a buffer, and must
+  give `ptr` values back only to functions that accept them.
 
 ---
 

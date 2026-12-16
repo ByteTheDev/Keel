@@ -296,7 +296,8 @@ impl<'a> Parser<'a> {
                             Some(StrPiece::Lit(s)) => s.clone(),
                             _ => String::new(),
                         };
-                        if s != "c" && !(self.is_std && s == "rt") {
+                        let lib_ok = s.strip_prefix("c:").is_some_and(|l| !l.is_empty() && l.chars().all(|c| c.is_ascii_alphanumeric() || "_.+-".contains(c)));
+                        if s != "c" && !lib_ok && !(self.is_std && s == "rt") {
                             self.diags.push(Diag::new("E504", sp, format!("unsupported ABI \"{}\"", s)).fix("\"c\"", sp));
                         }
                         s
