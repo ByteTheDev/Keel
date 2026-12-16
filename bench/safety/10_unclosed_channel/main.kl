@@ -1,0 +1,12 @@
+fn produce(out Tx<i64>) +io {
+  for i in 0..3 { out.send(i) }
+}
+
+fn main() {
+  tx := Tx<i64>.new(8)
+  rx := tx.receiver()
+  spawn produce(own tx)
+  n := 0
+  for v in rx { n += v }
+  print(if n == 3 { "ok" } else { "BUG" })
+}

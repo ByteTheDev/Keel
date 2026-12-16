@@ -47,7 +47,7 @@ fn main() !Error {
 ```
 
 * No semicolons; the last expression is the value. `if`/`match` are expressions.
-* `x := e` declares a local and `x = e` assigns. Locals cannot be redeclared (E102). Constants are lowercase `name := 1` at the top level.
+* `x := e` declares, `x = e` assigns; no redeclaring (E102). Top-level constants: `name := 1`.
 * Uppercase names are types and variants; write `Shape.Circle(r)` only if ambiguous.
 * A match must be exhaustive (`_ =>` is the fallback).
 * String interpolation is `"{expr}"`; write `\{` for a literal brace.
@@ -57,7 +57,7 @@ fn main() !Error {
 ## Ownership (no lifetimes)
 * Parameters are read borrows by default. `mut x T` lets the function write to `x`, and the caller writes `f(mut x)`. `own x T` takes ownership, and the caller writes `f(own x)`.
 * Only numbers, bool and plain enums copy implicitly; everything else needs `.copy()` (cheap, copy-on-write).
-* E204 (use after move) and E205 (implicit copy) fix as `x.copy()`.
+* E204 (use after move), E205 (implicit copy) and E210 (move out of `v[i]`/`x.f`) fix as `.copy()`.
 * No stored references. Borrow part of a value with a scoped view: `view s in buf[0..4] { ... }` or `view mut c in st.counts { c += 1 }`.
 * Slices (`[]T`) appear only as parameters and views.
 
@@ -107,7 +107,7 @@ parse_qty ensures result >= 0
 ```
 
 ## Unsafe and C
-Calling C looks like this: `extern "c:z" fn crc32(c u64, b []u8, n u32) u64 +unsafe`. Call it as `unsafe { crc32(0, buf, n) } reason "zlib"`, and the enclosing fn needs `+unsafe`. `keel audit` lists every such use.
+`extern "c:z" fn crc32(c u64, b []u8, n u32) u64 +unsafe`, called as `unsafe { crc32(0, buf, n) } reason "zlib"` inside a `+unsafe` fn. `keel audit` lists each use.
 
 ## Habits that fail
 | Don't write | Write |
@@ -121,7 +121,7 @@ Calling C looks like this: `extern "c:z" fn crc32(c u64, b []u8, n u32) u64 +uns
 | `println!("{}", x)` | `print("{x}")` |
 | `nil`, `null` | `None` |
 | `try`/`throw` | `!Error`, `?` |
+| `Ok(())` | nothing: a `!E` fn succeeds at its end |
 | closures, tuples, shadowing | named fns, structs, new names |
 | `const MAX = 3` | `max := 3` |
-| `import` | nothing: call `fs.read(p)` and `mod.f()` directly |
-| `x as f64` | `f64(x)` |
+| `import` | nothing: `fs.read(p)`, `mod.f()` |

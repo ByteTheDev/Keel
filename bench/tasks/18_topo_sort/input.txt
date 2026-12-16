@@ -1,0 +1,9 @@
+app: lib util log
+lib: core util
+util: core
+log: core fmt
+core:
+fmt: core
+test: app mock
+mock: lib
+docs: fmt

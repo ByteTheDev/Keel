@@ -1,0 +1,29 @@
+fn describe(path Str) Str +fs {
+  match fs.read(path) {
+    Ok(s) => {
+      lines := 0
+      for i in 0..s.len() { if s[i] == '\n' { lines += 1 } }
+      words := 0
+      for l in s.lines() {
+        for w in l.split(" ") { if !w.trim().is_empty() { words += 1 } }
+      }
+      "{path}: {lines} lines, {words} words, {s.len()} bytes"
+    }
+    Err(_) => "{path}: not found"
+  }
+}
+
+fn main() !Error {
+  report := ""
+  missing := false
+  args := os.args()
+  for i in 1..args.len() {
+    d := describe(args[i])
+    if d.ends_with("not found") { missing = true }
+    report.push(d + "\n")
+  }
+  fs.write("report.tmp", report)?
+  io.write(fs.read("report.tmp")?)
+  fs.remove("report.tmp")?
+  if missing { os.exit(1) }
+}

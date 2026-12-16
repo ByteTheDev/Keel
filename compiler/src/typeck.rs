@@ -2313,13 +2313,19 @@ impl<'a> Checker<'a> {
             };
         }
         let numeric = rt.is_numeric() || self.cx.inf.kind(&rt).is_some_and(|k| k != VK::Any);
-        if numeric && matches!(name.name.as_str(), "abs" | "min" | "max" | "pow") {
+        if numeric && matches!(name.name.as_str(), "abs" | "min" | "max" | "pow" | "wrap_add" | "wrap_sub" | "wrap_mul") {
             let op: &'static str = match name.name.as_str() {
                 "abs" => "abs",
                 "min" => "min",
                 "max" => "max",
+                "wrap_add" => "wrap_add",
+                "wrap_sub" => "wrap_sub",
+                "wrap_mul" => "wrap_mul",
                 _ => "pow",
             };
+            if op.starts_with("wrap_") && (matches!(rt, Ty::Float(_)) || self.cx.inf.kind(&rt) == Some(VK::Float)) {
+                self.err(Diag::new("E105", name.span, format!("floats have no {} method (wrapping arithmetic is for integers)", op)));
+            }
             let ps: Vec<(Mode, Ty)> = match op {
                 "abs" => vec![],
                 "pow" => vec![(Mode::Read, I64)],

@@ -1,0 +1,1198 @@
+[
+ {
+  "task": "01_word_freq",
+  "langs": {
+   "keel": {
+    "built": true,
+    "tokens": [
+     225,
+     225
+    ],
+    "lines": 28,
+    "correct": true,
+    "status": 0,
+    "binary_kb": 75
+   },
+   "rust": {
+    "built": true,
+    "tokens": [
+     185,
+     189
+    ],
+    "lines": 15,
+    "correct": true,
+    "status": 0,
+    "binary_kb": 4300
+   },
+   "go": {
+    "built": true,
+    "tokens": [
+     272,
+     275
+    ],
+    "lines": 38,
+    "correct": true,
+    "status": 0,
+    "binary_kb": 2214
+   }
+  }
+ },
+ {
+  "task": "02_csv_dept",
+  "langs": {
+   "keel": {
+    "built": true,
+    "tokens": [
+     220,
+     221
+    ],
+    "lines": 29,
+    "correct": true,
+    "status": 0,
+    "binary_kb": 75
+   },
+   "rust": {
+    "built": true,
+    "tokens": [
+     246,
+     248
+    ],
+    "lines": 25,
+    "correct": true,
+    "status": 0,
+    "binary_kb": 4281
+   },
+   "go": {
+    "built": true,
+    "tokens": [
+     280,
+     283
+    ],
+    "lines": 46,
+    "correct": true,
+    "status": 0,
+    "binary_kb": 2241
+   }
+  }
+ },
+ {
+  "task": "03_wc",
+  "langs": {
+   "keel": {
+    "built": true,
+    "tokens": [
+     110,
+     110
+    ],
+    "lines": 17,
+    "correct": true,
+    "status": 0,
+    "perf_s": 0.013,
+    "binary_kb": 71
+   },
+   "rust": {
+    "built": true,
+    "tokens": [
+     135,
+     135
+    ],
+    "lines": 9,
+    "correct": true,
+    "status": 0,
+    "perf_s": 0.0113,
+    "binary_kb": 4267
+   },
+   "go": {
+    "built": true,
+    "tokens": [
+     131,
+     132
+    ],
+    "lines": 25,
+    "correct": true,
+    "status": 0,
+    "perf_s": 0.0448,
+    "binary_kb": 2172
+   }
+  },
+  "perf_agree": true
+ },
+ {
+  "task": "04_columns",
+  "langs": {
+   "keel": {
+    "built": true,
+    "tokens": [
+     225,
+     225
+    ],
+    "lines": 32,
+    "correct": true,
+    "status": 0,
+    "binary_kb": 75
+   },
+   "rust": {
+    "built": true,
+    "tokens": [
+     232,
+     236
+    ],
+    "lines": 30,
+    "correct": true,
+    "status": 0,
+    "binary_kb": 4276
+   },
+   "go": {
+    "built": true,
+    "tokens": [
+     202,
+     205
+    ],
+    "lines": 36,
+    "correct": true,
+    "status": 0,
+    "binary_kb": 2203
+   }
+  }
+ },
+ {
+  "task": "05_uniq_count",
+  "langs": {
+   "keel": {
+    "built": true,
+    "tokens": [
+     141,
+     141
+    ],
+    "lines": 16,
+    "correct": true,
+    "status": 0,
+    "binary_kb": 75
+   },
+   "rust": {
+    "built": true,
+    "tokens": [
+     156,
+     159
+    ],
+    "lines": 15,
+    "correct": true,
+    "status": 0,
+    "binary_kb": 4296
+   },
+   "go": {
+    "built": true,
+    "tokens": [
+     156,
+     159
+    ],
+    "lines": 27,
+    "correct": true,
+    "status": 0,
+    "binary_kb": 2207
+   }
+  }
+ },
+ {
+  "task": "06_primes",
+  "langs": {
+   "keel": {
+    "built": true,
+    "tokens": [
+     123,
+     123
+    ],
+    "lines": 18,
+    "correct": true,
+    "status": 0,
+    "perf_s": 0.357,
+    "binary_kb": 75
+   },
+   "rust": {
+    "built": true,
+    "tokens": [
+     159,
+     159
+    ],
+    "lines": 21,
+    "correct": true,
+    "status": 0,
+    "perf_s": 0.3031,
+    "binary_kb": 4269
+   },
+   "go": {
+    "built": true,
+    "tokens": [
+     112,
+     112
+    ],
+    "lines": 21,
+    "correct": true,
+    "status": 0,
+    "perf_s": 0.2693,
+    "binary_kb": 2301
+   }
+  },
+  "perf_agree": true
+ },
+ {
+  "task": "07_collatz",
+  "langs": {
+   "keel": {
+    "built": true,
+    "tokens": [
+     143,
+     143
+    ],
+    "lines": 22,
+    "correct": true,
+    "status": 0,
+    "perf_s": 1.0104,
+    "binary_kb": 71
+   },
+   "rust": {
+    "built": true,
+    "tokens": [
+     182,
+     182
+    ],
+    "lines": 23,
+    "correct": true,
+    "status": 0,
+    "perf_s": 0.5642,
+    "binary_kb": 4269
+   },
+   "go": {
+    "built": true,
+    "tokens": [
+     139,
+     139
+    ],
+    "lines": 25,
+    "correct": true,
+    "status": 0,
+    "perf_s": 0.9056,
+    "binary_kb": 2301
+   }
+  },
+  "perf_agree": true
+ },
+ {
+  "task": "08_matmul",
+  "langs": {
+   "keel": {
+    "built": true,
+    "tokens": [
+     226,
+     226
+    ],
+    "lines": 26,
+    "correct": true,
+    "status": 0,
+    "perf_s": 0.4064,
+    "binary_kb": 75
+   },
+   "rust": {
+    "built": true,
+    "tokens": [
+     279,
+     279
+    ],
+    "lines": 26,
+    "correct": true,
+    "status": 0,
+    "perf_s": 0.1194,
+    "binary_kb": 4271
+   },
+   "go": {
+    "built": true,
+    "tokens": [
+     253,
+     253
+    ],
+    "lines": 31,
+    "correct": true,
+    "status": 0,
+    "perf_s": 0.2378,
+    "binary_kb": 2305
+   }
+  },
+  "perf_agree": true
+ },
+ {
+  "task": "09_nbody",
+  "langs": {
+   "keel": {
+    "built": true,
+    "tokens": [
+     1107,
+     1108
+    ],
+    "lines": 79,
+    "correct": true,
+    "status": 0,
+    "perf_s": 0.4761,
+    "binary_kb": 75
+   },
+   "rust": {
+    "built": true,
+    "tokens": [
+     1172,
+     1176
+    ],
+    "lines": 80,
+    "correct": true,
+    "status": 0,
+    "perf_s": 0.1956,
+    "binary_kb": 4298
+   },
+   "go": {
+    "built": true,
+    "tokens": [
+     986,
+     1002
+    ],
+    "lines": 68,
+    "correct": true,
+    "status": 0,
+    "perf_s": 0.4322,
+    "binary_kb": 2319
+   }
+  },
+  "perf_agree": true
+ },
+ {
+  "task": "10_binary_trees",
+  "langs": {
+   "keel": {
+    "built": true,
+    "tokens": [
+     222,
+     220
+    ],
+    "lines": 28,
+    "correct": true,
+    "status": 0,
+    "perf_s": 4.2131,
+    "binary_kb": 75
+   },
+   "rust": {
+    "built": true,
+    "tokens": [
+     291,
+     288
+    ],
+    "lines": 30,
+    "correct": true,
+    "status": 0,
+    "perf_s": 2.6337,
+    "binary_kb": 4271
+   },
+   "go": {
+    "built": true,
+    "tokens": [
+     237,
+     237
+    ],
+    "lines": 30,
+    "correct": true,
+    "status": 0,
+    "perf_s": 2.0749,
+    "binary_kb": 2318
+   }
+  },
+  "perf_agree": true
+ },
+ {
+  "task": "11_brackets",
+  "langs": {
+   "keel": {
+    "built": true,
+    "tokens": [
+     219,
+     219
+    ],
+    "lines": 23,
+    "correct": true,
+    "status": 0,
+    "binary_kb": 75
+   },
+   "rust": {
+    "built": true,
+    "tokens": [
+     247,
+     251
+    ],
+    "lines": 27,
+    "correct": true,
+    "status": 0,
+    "binary_kb": 4271
+   },
+   "go": {
+    "built": true,
+    "tokens": [
+     228,
+     231
+    ],
+    "lines": 33,
+    "correct": true,
+    "status": 0,
+    "binary_kb": 2193
+   }
+  }
+ },
+ {
+  "task": "12_rpn",
+  "langs": {
+   "keel": {
+    "built": true,
+    "tokens": [
+     255,
+     255
+    ],
+    "lines": 29,
+    "correct": true,
+    "status": 0,
+    "binary_kb": 79
+   },
+   "rust": {
+    "built": true,
+    "tokens": [
+     260,
+     262
+    ],
+    "lines": 36,
+    "correct": true,
+    "status": 0,
+    "binary_kb": 4273
+   },
+   "go": {
+    "built": true,
+    "tokens": [
+     341,
+     344
+    ],
+    "lines": 57,
+    "correct": true,
+    "status": 0,
+    "binary_kb": 2231
+   }
+  }
+ },
+ {
+  "task": "13_infix",
+  "langs": {
+   "keel": {
+    "built": true,
+    "tokens": [
+     575,
+     575
+    ],
+    "lines": 68,
+    "correct": true,
+    "status": 0,
+    "binary_kb": 79
+   },
+   "rust": {
+    "built": true,
+    "tokens": [
+     616,
+     622
+    ],
+    "lines": 84,
+    "correct": true,
+    "status": 0,
+    "binary_kb": 4275
+   },
+   "go": {
+    "built": true,
+    "tokens": [
+     700,
+     702
+    ],
+    "lines": 112,
+    "correct": true,
+    "status": 0,
+    "binary_kb": 2229
+   }
+  }
+ },
+ {
+  "task": "14_ledger",
+  "langs": {
+   "keel": {
+    "built": true,
+    "tokens": [
+     547,
+     547
+    ],
+    "lines": 52,
+    "correct": true,
+    "status": 0,
+    "binary_kb": 83
+   },
+   "rust": {
+    "built": true,
+    "tokens": [
+     518,
+     521
+    ],
+    "lines": 64,
+    "correct": true,
+    "status": 0,
+    "binary_kb": 4284
+   },
+   "go": {
+    "built": true,
+    "tokens": [
+     677,
+     676
+    ],
+    "lines": 99,
+    "correct": true,
+    "status": 0,
+    "binary_kb": 2255
+   }
+  }
+ },
+ {
+  "task": "15_kv_txn",
+  "langs": {
+   "keel": {
+    "built": true,
+    "tokens": [
+     241,
+     243
+    ],
+    "lines": 29,
+    "correct": true,
+    "status": 0,
+    "binary_kb": 75
+   },
+   "rust": {
+    "built": true,
+    "tokens": [
+     259,
+     265
+    ],
+    "lines": 32,
+    "correct": true,
+    "status": 0,
+    "binary_kb": 4295
+   },
+   "go": {
+    "built": true,
+    "tokens": [
+     282,
+     287
+    ],
+    "lines": 50,
+    "correct": true,
+    "status": 0,
+    "binary_kb": 2209
+   }
+  }
+ },
+ {
+  "task": "16_maze_bfs",
+  "langs": {
+   "keel": {
+    "built": true,
+    "tokens": [
+     407,
+     409
+    ],
+    "lines": 45,
+    "correct": true,
+    "status": 0,
+    "binary_kb": 75
+   },
+   "rust": {
+    "built": true,
+    "tokens": [
+     552,
+     560
+    ],
+    "lines": 55,
+    "correct": true,
+    "status": 0,
+    "binary_kb": 4279
+   },
+   "go": {
+    "built": true,
+    "tokens": [
+     410,
+     414
+    ],
+    "lines": 61,
+    "correct": true,
+    "status": 0,
+    "binary_kb": 2179
+   }
+  }
+ },
+ {
+  "task": "17_dijkstra",
+  "langs": {
+   "keel": {
+    "built": true,
+    "tokens": [
+     599,
+     599
+    ],
+    "lines": 74,
+    "correct": true,
+    "status": 0,
+    "perf_s": 0.8458,
+    "binary_kb": 80
+   },
+   "rust": {
+    "built": true,
+    "tokens": [
+     416,
+     420
+    ],
+    "lines": 43,
+    "correct": true,
+    "status": 0,
+    "perf_s": 0.3985,
+    "binary_kb": 4278
+   },
+   "go": {
+    "built": true,
+    "tokens": [
+     499,
+     505
+    ],
+    "lines": 63,
+    "correct": true,
+    "status": 0,
+    "perf_s": 1.5843,
+    "binary_kb": 2323
+   }
+  },
+  "perf_agree": true
+ },
+ {
+  "task": "18_topo_sort",
+  "langs": {
+   "keel": {
+    "built": true,
+    "tokens": [
+     322,
+     322
+    ],
+    "lines": 40,
+    "correct": true,
+    "status": 0,
+    "binary_kb": 75
+   },
+   "rust": {
+    "built": true,
+    "tokens": [
+     306,
+     307
+    ],
+    "lines": 34,
+    "correct": true,
+    "status": 0,
+    "binary_kb": 4292
+   },
+   "go": {
+    "built": true,
+    "tokens": [
+     374,
+     381
+    ],
+    "lines": 72,
+    "correct": true,
+    "status": 0,
+    "binary_kb": 2222
+   }
+  }
+ },
+ {
+  "task": "19_rot13",
+  "langs": {
+   "keel": {
+    "built": true,
+    "tokens": [
+     119,
+     119
+    ],
+    "lines": 11,
+    "correct": true,
+    "status": 0,
+    "perf_s": 0.0173,
+    "binary_kb": 71
+   },
+   "rust": {
+    "built": true,
+    "tokens": [
+     154,
+     153
+    ],
+    "lines": 14,
+    "correct": true,
+    "status": 0,
+    "perf_s": 0.0123,
+    "binary_kb": 4266
+   },
+   "go": {
+    "built": true,
+    "tokens": [
+     117,
+     119
+    ],
+    "lines": 21,
+    "correct": true,
+    "status": 0,
+    "perf_s": 0.0276,
+    "binary_kb": 1848
+   }
+  },
+  "perf_agree": true
+ },
+ {
+  "task": "20_rle",
+  "langs": {
+   "keel": {
+    "built": true,
+    "tokens": [
+     301,
+     299
+    ],
+    "lines": 37,
+    "correct": true,
+    "status": 0,
+    "binary_kb": 75
+   },
+   "rust": {
+    "built": true,
+    "tokens": [
+     348,
+     351
+    ],
+    "lines": 41,
+    "correct": true,
+    "status": 0,
+    "binary_kb": 4272
+   },
+   "go": {
+    "built": true,
+    "tokens": [
+     363,
+     368
+    ],
+    "lines": 58,
+    "correct": true,
+    "status": 0,
+    "binary_kb": 2216
+   }
+  }
+ },
+ {
+  "task": "21_base64",
+  "langs": {
+   "keel": {
+    "built": true,
+    "tokens": [
+     259,
+     259
+    ],
+    "lines": 25,
+    "correct": true,
+    "status": 0,
+    "perf_s": 0.216,
+    "binary_kb": 75
+   },
+   "rust": {
+    "built": true,
+    "tokens": [
+     302,
+     303
+    ],
+    "lines": 22,
+    "correct": true,
+    "status": 0,
+    "perf_s": 0.1685,
+    "binary_kb": 4265
+   },
+   "go": {
+    "built": true,
+    "tokens": [
+     96,
+     103
+    ],
+    "lines": 17,
+    "correct": true,
+    "status": 0,
+    "perf_s": 0.4718,
+    "binary_kb": 1868
+   }
+  },
+  "perf_agree": true
+ },
+ {
+  "task": "22_hexdump",
+  "langs": {
+   "keel": {
+    "built": true,
+    "tokens": [
+     186,
+     186
+    ],
+    "lines": 24,
+    "correct": true,
+    "status": 0,
+    "perf_s": 0.4318,
+    "binary_kb": 75
+   },
+   "rust": {
+    "built": true,
+    "tokens": [
+     218,
+     219
+    ],
+    "lines": 23,
+    "correct": true,
+    "status": 0,
+    "perf_s": 0.1534,
+    "binary_kb": 4268
+   },
+   "go": {
+    "built": true,
+    "tokens": [
+     200,
+     209
+    ],
+    "lines": 31,
+    "correct": true,
+    "status": 0,
+    "perf_s": 0.4443,
+    "binary_kb": 2190
+   }
+  },
+  "perf_agree": true
+ },
+ {
+  "task": "23_roman",
+  "langs": {
+   "keel": {
+    "built": true,
+    "tokens": [
+     420,
+     420
+    ],
+    "lines": 43,
+    "correct": true,
+    "status": 0,
+    "binary_kb": 75
+   },
+   "rust": {
+    "built": true,
+    "tokens": [
+     372,
+     372
+    ],
+    "lines": 41,
+    "correct": true,
+    "status": 0,
+    "binary_kb": 4270
+   },
+   "go": {
+    "built": true,
+    "tokens": [
+     367,
+     371
+    ],
+    "lines": 50,
+    "correct": true,
+    "status": 0,
+    "binary_kb": 2192
+   }
+  }
+ },
+ {
+  "task": "24_parallel_sum",
+  "langs": {
+   "keel": {
+    "built": true,
+    "tokens": [
+     166,
+     166
+    ],
+    "lines": 15,
+    "correct": true,
+    "status": 0,
+    "perf_s": 0.3997,
+    "binary_kb": 75
+   },
+   "rust": {
+    "built": true,
+    "tokens": [
+     213,
+     214
+    ],
+    "lines": 14,
+    "correct": true,
+    "status": 0,
+    "perf_s": 0.3699,
+    "binary_kb": 4301
+   },
+   "go": {
+    "built": true,
+    "tokens": [
+     191,
+     191
+    ],
+    "lines": 31,
+    "correct": true,
+    "status": 0,
+    "perf_s": 0.3991,
+    "binary_kb": 2307
+   }
+  },
+  "perf_agree": true
+ },
+ {
+  "task": "25_worker_pool",
+  "langs": {
+   "keel": {
+    "built": true,
+    "tokens": [
+     340,
+     338
+    ],
+    "lines": 35,
+    "correct": true,
+    "status": 0,
+    "perf_s": 0.4382,
+    "binary_kb": 75
+   },
+   "rust": {
+    "built": true,
+    "tokens": [
+     455,
+     457
+    ],
+    "lines": 47,
+    "correct": true,
+    "status": 0,
+    "perf_s": 0.4391,
+    "binary_kb": 4398
+   },
+   "go": {
+    "built": true,
+    "tokens": [
+     365,
+     370
+    ],
+    "lines": 65,
+    "correct": true,
+    "status": 0,
+    "perf_s": 0.3526,
+    "binary_kb": 2203
+   }
+  },
+  "perf_agree": true
+ },
+ {
+  "task": "26_shared_counter",
+  "langs": {
+   "keel": {
+    "built": true,
+    "tokens": [
+     210,
+     210
+    ],
+    "lines": 21,
+    "correct": true,
+    "status": 0,
+    "perf_s": 0.6454,
+    "binary_kb": 76
+   },
+   "rust": {
+    "built": true,
+    "tokens": [
+     258,
+     259
+    ],
+    "lines": 28,
+    "correct": true,
+    "status": 0,
+    "perf_s": 0.3137,
+    "binary_kb": 4318
+   },
+   "go": {
+    "built": true,
+    "tokens": [
+     223,
+     227
+    ],
+    "lines": 41,
+    "correct": true,
+    "status": 0,
+    "perf_s": 0.2535,
+    "binary_kb": 2211
+   }
+  },
+  "perf_agree": true
+ },
+ {
+  "task": "27_file_report",
+  "langs": {
+   "keel": {
+    "built": true,
+    "tokens": [
+     230,
+     230
+    ],
+    "lines": 28,
+    "correct": true,
+    "status": 1,
+    "binary_kb": 79
+   },
+   "rust": {
+    "built": true,
+    "tokens": [
+     241,
+     242
+    ],
+    "lines": 28,
+    "correct": true,
+    "status": 1,
+    "binary_kb": 4279
+   },
+   "go": {
+    "built": true,
+    "tokens": [
+     266,
+     272
+    ],
+    "lines": 40,
+    "correct": true,
+    "status": 1,
+    "binary_kb": 2335
+   }
+  }
+ },
+ {
+  "task": "28_ini",
+  "langs": {
+   "keel": {
+    "built": true,
+    "tokens": [
+     240,
+     238
+    ],
+    "lines": 24,
+    "correct": true,
+    "status": 0,
+    "binary_kb": 75
+   },
+   "rust": {
+    "built": true,
+    "tokens": [
+     285,
+     286
+    ],
+    "lines": 31,
+    "correct": true,
+    "status": 0,
+    "binary_kb": 4282
+   },
+   "go": {
+    "built": true,
+    "tokens": [
+     285,
+     295
+    ],
+    "lines": 43,
+    "correct": true,
+    "status": 0,
+    "binary_kb": 2228
+   }
+  }
+ },
+ {
+  "task": "29_generic_stack",
+  "langs": {
+   "keel": {
+    "built": true,
+    "tokens": [
+     400,
+     400
+    ],
+    "lines": 38,
+    "correct": true,
+    "status": 0,
+    "binary_kb": 75
+   },
+   "rust": {
+    "built": true,
+    "tokens": [
+     378,
+     378
+    ],
+    "lines": 44,
+    "correct": true,
+    "status": 0,
+    "binary_kb": 4277
+   },
+   "go": {
+    "built": true,
+    "tokens": [
+     412,
+     414
+    ],
+    "lines": 64,
+    "correct": true,
+    "status": 0,
+    "binary_kb": 2209
+   }
+  }
+ },
+ {
+  "task": "30_levenshtein",
+  "langs": {
+   "keel": {
+    "built": true,
+    "tokens": [
+     221,
+     221
+    ],
+    "lines": 25,
+    "correct": true,
+    "status": 0,
+    "perf_s": 0.3321,
+    "binary_kb": 75
+   },
+   "rust": {
+    "built": true,
+    "tokens": [
+     232,
+     233
+    ],
+    "lines": 21,
+    "correct": true,
+    "status": 0,
+    "perf_s": 0.3297,
+    "binary_kb": 4268
+   },
+   "go": {
+    "built": true,
+    "tokens": [
+     238,
+     240
+    ],
+    "lines": 34,
+    "correct": true,
+    "status": 0,
+    "perf_s": 0.3271,
+    "binary_kb": 2185
+   }
+  },
+  "perf_agree": true
+ }
+]

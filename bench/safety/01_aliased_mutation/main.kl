@@ -1,0 +1,6 @@
+fn main() {
+  a := [1, 2, 3]
+  b := a
+  b[0] = 9
+  print(if a[0] == 9 { "BUG" } else { "ok" })
+}

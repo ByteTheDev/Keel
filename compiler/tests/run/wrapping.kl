@@ -1,0 +1,18 @@
+fn fnv(s Str) u64 {
+  h := u64(14695981039346656037)
+  for i in 0..s.len() {
+    h = (h ^ u64(s[i])).wrap_mul(1099511628211)
+  }
+  h
+}
+
+fn main() {
+  x := u8(250)
+  print(x.wrap_add(10))
+  y := i64(9223372036854775807)
+  print(y.wrap_add(1))
+  print(i32(5).wrap_sub(7))
+  print(u32(0).wrap_sub(1))
+  print(fnv("a"))
+  print(fnv(""))
+}

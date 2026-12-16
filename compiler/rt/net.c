@@ -82,6 +82,7 @@ KConn rt_tcp__connect(KStr host, int64_t port, int64_t *err, KLoc l) {
   for (struct addrinfo *a = res; a; a = a->ai_next) {
     fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
     if (fd < 0) continue;
+    k_before_block();
     if (connect(fd, a->ai_addr, a->ai_addrlen) == 0) break;
     *err = errno;
     close(fd);
@@ -106,6 +107,7 @@ KConn rt_Listener__accept(KListener *self, int64_t *err, KLoc l) {
     return (KConn){0};
   }
   for (;;) {
+    k_before_block();
     int fd = accept((int)(self->fd1 - 1), NULL, NULL);
     if (fd >= 0) {
       int one = 1;
@@ -127,6 +129,7 @@ KStr rt_Conn__read(KConn *self, int64_t max, int64_t *err, KLoc l) {
   }
   KStr s = k_str_with_cap(max);
   for (;;) {
+    k_before_block();
     ssize_t n = recv((int)(self->fd1 - 1), s.b->data, (size_t)max, 0);
     if (n >= 0) {
       s.b->len = s.n = n;

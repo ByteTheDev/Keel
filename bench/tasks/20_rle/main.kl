@@ -1,0 +1,39 @@
+fn encode(s Str) Str +alloc {
+  out := ""
+  i := 0
+  while i < s.len() {
+    j := i
+    while j < s.len() && s[j] == s[i] { j += 1 }
+    out.push("{j - i}{s[i..i + 1]}")
+    i = j
+  }
+  out
+}
+
+fn decode(s Str) Str !Error +alloc {
+  out := ""
+  i := 0
+  while i < s.len() {
+    j := i
+    while j < s.len() && s[j].is_digit() { j += 1 }
+    if j == i || j == s.len() { return Err(Invalid("bad code")) }
+    n := s[i..j].int().unwrap()
+    if n == 0 { return Err(Invalid("bad code")) }
+    out.push(s[j..j + 1].repeat(n))
+    i = j + 1
+  }
+  Ok(out)
+}
+
+fn main() {
+  for line in io.read_all().lines() {
+    arg := if line.len() >= 2 { line[2..] } else { "" }
+    if line.starts_with("e ") {
+      print(encode(arg))
+    } else if line.starts_with("d ") {
+      print(decode(arg).or("error"))
+    } else {
+      print("error")
+    }
+  }
+}

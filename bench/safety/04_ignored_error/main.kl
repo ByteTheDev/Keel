@@ -1,0 +1,4 @@
+fn main() {
+  fs.write("/nonexistent-dir/out.txt", "data")
+  print(if fs.exists("/nonexistent-dir/out.txt") { "ok" } else { "BUG" })
+}

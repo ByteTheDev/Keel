@@ -2724,6 +2724,15 @@ impl<'l, 'a> Fx<'l, 'a> {
                     ("min", _) => format!("({0} < {1} ? {0} : {1})", x, arg.unwrap_or_default()),
                     ("max", _) => format!("({0} > {1} ? {0} : {1})", x, arg.unwrap_or_default()),
                     ("pow", Ty::Int(k)) => format!("k_pow_{}({}, {}, {})", k.name(), x, arg.unwrap_or_default(), loc),
+                    ("wrap_add" | "wrap_sub" | "wrap_mul", _) => {
+                        let c = self.l.cty(&rt);
+                        let o = match op {
+                            "wrap_add" => "+",
+                            "wrap_sub" => "-",
+                            _ => "*",
+                        };
+                        format!("(({c})((uint64_t)({x}) {o} (uint64_t)({y})))", c = c, x = x, o = o, y = arg.unwrap_or_default())
+                    }
                     _ => format!("pow({}, (double){})", x, arg.unwrap_or_default()),
                 };
                 let n = self.tmp(&rt, r);
@@ -3704,6 +3713,14 @@ pub fn lower(p: &Program, info: &TypeInfo, opts: Options) -> Module {
     module
 }
 
+/// True if `s` is a plain C variable name, so `&s` is a valid address. Literals such as
+/// `false`, `true` or `5` are not: they need a temporary first.
+fn is_c_var(s: &str) -> bool {
+    s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !matches!(s, "true" | "false" | "NULL")
+}
+
 #[cfg(test)]
 mod tests {
     use crate::driver::testutil::c_of;
@@ -3780,12 +3797,4 @@ mod tests {
         let c = c_of("fn w(n i64) i64 { n }\nfn main() {\n  t := spawn w(2)\n  print(t.join())\n}\n", None);
         assert!(c.contains("ksp_0") && c.contains("KSp0"), "{}", c);
     }
-}
-
-/// True if `s` is a plain C variable name, so `&s` is a valid address. Literals such as
-/// `false`, `true` or `5` are not: they need a temporary first.
-fn is_c_var(s: &str) -> bool {
-    s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-        && !matches!(s, "true" | "false" | "NULL")
 }

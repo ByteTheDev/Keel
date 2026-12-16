@@ -17,3 +17,9 @@ fn lpad(s Str, width i64) Str +alloc {
 
 // Lowercase hexadecimal without prefix.
 extern "rt" fn hex(n i64) Str +alloc
+
+// Pads s on the left with zeros to width bytes: zpad(hex(10), 4) == "000a".
+fn zpad(s Str, width i64) Str +alloc {
+  if s.len() >= width { return s.copy() }
+  "0".repeat(width - s.len()) + s
+}

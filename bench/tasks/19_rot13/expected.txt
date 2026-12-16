@@ -1,0 +1,22 @@
+# Xrry
+Xvyy hf n cebtenzzvat ynathntr zrnag sbe gur NV ntrag ren. Vg’f fhccbfrq gb phg qbja gbxra hfrq ol n ybg juvyr orvat zrzbel fnsr yvxr ehfg ohvyqf ragveryl va ybj yriry P.
+
+## Ohvyq naq eha
+
+Erdhverzragf: Ehfg (fgnoyr), n P11 pbzcvyre (`pp`), cguernqf; FDYvgr 3 sbe cebtenzf gung hfr
+`qo`.
+
+```fu
+pq pbzcvyre && pnetb ohvyq --eryrnfr
+./gnetrg/eryrnfr/xrry eha ../rknzcyrf/uryyb.xy nqn     # pbzcvyr gb angvir pbqr naq eha
+./gnetrg/eryrnfr/xrry eha ../rknzcyrf/gbqb nqq zvyx    # n cebwrpg qverpgbel (fep/*.xy)
+./gnetrg/eryrnfr/xrry grfg ../rknzcyrf/gbqb            # grfgf + pbagenpgf sebz *.grfg.xy
+./gnetrg/eryrnfr/xrry purpx --wfba ../rknzcyrf/jp.xy   # qvntabfgvpf bayl, nf WFBA yvarf
+./gnetrg/eryrnfr/xrry szg ../rknzcyrf                  # gur bar pnabavpny ynlbhg
+./gnetrg/eryrnfr/xrry nhqvg ../rknzcyrf/ssv.xy         # rirel hafnsr oybpx naq jul
+./gnetrg/eryrnfr/xrry vsnpr ../rknzcyrf/gbqb           # jevgr .xyv vagresnpr svyrf
+pnetb grfg                                             # nyy pbzcvyre grfgf
+XRRY_FNAVGVMR=1 pnetb grfg --grfg eha                  # eha grfgf haqre NFna + HOFna
+```
+
+`FCRP.zq` vf gur ynathntr fcrpvsvpngvba; `qbpf/cunfr-ercbegf.zq` genpxf cebterff.

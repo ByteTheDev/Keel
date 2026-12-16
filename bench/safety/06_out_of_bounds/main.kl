@@ -1,0 +1,5 @@
+fn main() {
+  v := [10, 20, 30]
+  i := os.args().len() + 2
+  print(if v[i] == 0 { "BUG" } else { "BUG" })
+}
