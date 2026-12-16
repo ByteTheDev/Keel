@@ -1,0 +1,7 @@
+extern "c" fn getpid() i32
+
+fn pid() i32 {
+  unsafe { getpid() } reason "no preconditions"
+}
+
+fn main() { print(0) }

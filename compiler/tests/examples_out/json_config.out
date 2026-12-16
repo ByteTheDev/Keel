@@ -1,0 +1,6 @@
+api on :8080 debug=true
+  host a.local
+  host b.local
+rejected: Invalid("'port' must be a number")
+rejected: Invalid("port out of range: 99999")
+rejected: Invalid("json: unexpected end, expected ',' or '}'")

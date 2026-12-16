@@ -1,0 +1,391 @@
+// Keel prelude: always in scope. `extern "rt"` functions are implemented by the C runtime.
+
+// The standard error type used by the whole standard library.
+enum Error { NotFound(Str), Denied(Str), Invalid(Str), Closed, Timeout, Other(Str) }
+
+// The error's message: the text it carries, or "closed" / "timeout".
+fn Error.msg(self) Str {
+  match self {
+    NotFound(m) => m.copy()
+    Denied(m) => m.copy()
+    Invalid(m) => m.copy()
+    Other(m) => m.copy()
+    Closed => "closed"
+    Timeout => "timeout"
+  }
+}
+
+// A JSON value.
+enum Json { Null, Bool(bool), Num(f64), Text(Str), Arr(Vec<Json>), Obj(Map<Str, Json>) }
+
+// A database value.
+enum Val { Null, Int(i64), Real(f64), Text(Str) }
+
+// A database row: column names and values.
+struct Row { cols Vec<Str>, vals Vec<Val> }
+
+// An HTTP request.
+struct Req { method Str, path Str, query Map<Str, Str>, headers Map<Str, Str>, body Str }
+
+// An HTTP response.
+struct Resp { status i64, ctype Str, body Str }
+
+// ---------------------------------------------------------------- core functions
+
+// Aborts the program with a message.
+extern "rt" fn panic(msg Str) Never
+
+extern "rt" fn _out(fd i64, s Str) +io
+
+// Writes x and a newline to stdout.
+fn print<T: Show>(x T) +io { _out(1, "{x}\n") }
+
+// Writes x and a newline to stderr.
+fn log<T: Show>(x T) +io { _out(2, "{x}\n") }
+
+extern "rt" fn _strerror(code i64) Str +alloc
+
+fn _ioerr(code i64, what Str) Error +alloc {
+  match code {
+    2 => NotFound(what.copy())
+    1 | 13 => Denied(what.copy())
+    110 => Timeout
+    _ => Other("{what}: {_strerror(code)}")
+  }
+}
+
+// ---------------------------------------------------------------- Str
+
+extern "rt" fn Str.len(self) i64
+fn Str.is_empty(self) bool { self.len() == 0 }
+extern "rt" fn _str_find(s Str, sub Str) i64
+fn Str.contains(self, sub Str) bool { _str_find(self, sub) >= 0 }
+fn Str.find(self, sub Str) ?i64 {
+  i := _str_find(self, sub)
+  if i < 0 { None } else { i }
+}
+extern "rt" fn Str.starts_with(self, p Str) bool
+extern "rt" fn Str.ends_with(self, p Str) bool
+extern "rt" fn Str.trim(self) Str
+extern "rt" fn Str.split(self, sep Str) Vec<Str> +alloc
+extern "rt" fn Str.lines(self) Vec<Str> +alloc
+extern "rt" fn Str.upper(self) Str +alloc
+extern "rt" fn Str.lower(self) Str +alloc
+extern "rt" fn Str.replace(self, from Str, to Str) Str +alloc
+extern "rt" fn Str.repeat(self, n i64) Str +alloc
+extern "rt" fn _str_int(s Str, mut ok bool) i64
+fn Str.int(self) ?i64 {
+  ok := false
+  n := _str_int(self, mut ok)
+  if ok { n } else { None }
+}
+extern "rt" fn _str_float(s Str, mut ok bool) f64
+fn Str.float(self) ?f64 {
+  ok := false
+  x := _str_float(self, mut ok)
+  if ok { x } else { None }
+}
+extern "rt" fn Str.bytes(self) Vec<u8> +alloc
+extern "rt" fn Str.push(mut self, s Str) +alloc
+extern "rt" fn Str.push_byte(mut self, b u8) +alloc
+
+// ---------------------------------------------------------------- u8
+
+fn u8.is_digit(self) bool { self >= '0' && self <= '9' }
+fn u8.is_alpha(self) bool { (self >= 'a' && self <= 'z') || (self >= 'A' && self <= 'Z') }
+fn u8.is_space(self) bool { self == ' ' || self == '\t' || self == '\n' || self == '\r' || self == 11 || self == 12 }
+
+// ---------------------------------------------------------------- Vec<T>
+
+fn Vec<T>.new() Vec<T> { [] }
+extern "rt" fn Vec<T>.push(mut self, own x T) +alloc
+extern "rt" fn Vec<T>.pop(mut self) ?T +alloc
+extern "rt" fn Vec<T>.insert(mut self, i i64, own x T) +alloc
+extern "rt" fn Vec<T>.remove(mut self, i i64) T +alloc
+extern "rt" fn Vec<T>.clear(mut self) +alloc
+extern "rt" fn Vec<T>.truncate(mut self, n i64) +alloc
+extern "rt" fn Vec<T>.extend(mut self, own other Vec<T>) +alloc
+
+// ---------------------------------------------------------------- []T (also callable on Vec<T>)
+
+extern "rt" fn Slice<T>.len(self) i64
+fn Slice<T>.is_empty(self) bool { self.len() == 0 }
+fn Slice<T>.get(self, i i64) ?T {
+  if i < 0 || i >= self.len() { return None }
+  self[i].copy()
+}
+fn Slice<T>.first(self) ?T { self.get(0) }
+fn Slice<T>.last(self) ?T { self.get(self.len() - 1) }
+fn Slice<T: Eq>.contains(self, x T) bool {
+  for y in self {
+    if y == x { return true }
+  }
+  false
+}
+fn Slice<T: Eq>.find(self, x T) ?i64 {
+  for i, y in self {
+    if y == x { return i }
+  }
+  None
+}
+extern "rt" fn Slice<T>.swap(mut self, i i64, j i64)
+fn Slice<T>.reverse(mut self) {
+  i := 0
+  j := self.len() - 1
+  while i < j {
+    self.swap(i, j)
+    i += 1
+    j -= 1
+  }
+}
+fn Slice<T: Ord>.sort(mut self) {
+  n := self.len()
+  i := n / 2 - 1
+  while i >= 0 {
+    _sift(mut self, i, n)
+    i -= 1
+  }
+  end := n - 1
+  while end > 0 {
+    self.swap(0, end)
+    _sift(mut self, 0, end)
+    end -= 1
+  }
+}
+fn _sift<T: Ord>(mut s []T, start i64, n i64) {
+  root := start
+  while true {
+    child := 2 * root + 1
+    if child >= n { return }
+    if child + 1 < n && s[child] < s[child + 1] { child += 1 }
+    if s[root] < s[child] {
+      s.swap(root, child)
+      root = child
+    } else {
+      return
+    }
+  }
+}
+fn Slice<T>.sort_by(mut self, less fn(T, T) bool) {
+  n := self.len()
+  i := n / 2 - 1
+  while i >= 0 {
+    _sift_by(mut self, i, n, less)
+    i -= 1
+  }
+  end := n - 1
+  while end > 0 {
+    self.swap(0, end)
+    _sift_by(mut self, 0, end, less)
+    end -= 1
+  }
+}
+fn _sift_by<T>(mut s []T, start i64, n i64, less fn(T, T) bool) {
+  root := start
+  while true {
+    child := 2 * root + 1
+    if child >= n { return }
+    if child + 1 < n && less(s[child], s[child + 1]) { child += 1 }
+    if less(s[root], s[child]) {
+      s.swap(root, child)
+      root = child
+    } else {
+      return
+    }
+  }
+}
+fn Slice<Str>.join(self, sep Str) Str +alloc {
+  out := ""
+  for i, s in self {
+    if i > 0 { out.push(sep) }
+    out.push(s)
+  }
+  out
+}
+fn Slice<u8>.u16le(self, off i64) u16 { u16(self[off]) | (u16(self[off + 1]) << 8) }
+fn Slice<u8>.u16be(self, off i64) u16 { (u16(self[off]) << 8) | u16(self[off + 1]) }
+fn Slice<u8>.u32le(self, off i64) u32 { u32(self.u16le(off)) | (u32(self.u16le(off + 2)) << 16) }
+fn Slice<u8>.u32be(self, off i64) u32 { (u32(self.u16be(off)) << 16) | u32(self.u16be(off + 2)) }
+fn Slice<u8>.u64le(self, off i64) u64 { u64(self.u32le(off)) | (u64(self.u32le(off + 4)) << 32) }
+fn Slice<u8>.u64be(self, off i64) u64 { (u64(self.u32be(off)) << 32) | u64(self.u32be(off + 4)) }
+extern "rt" fn _utf8(b []u8, mut ok bool) Str +alloc
+fn Slice<u8>.text(self) ?Str +alloc {
+  ok := false
+  s := _utf8(self, mut ok)
+  if ok { s } else { None }
+}
+
+// ---------------------------------------------------------------- Map<K, V> and Set<T>
+
+extern "rt" fn Map<K: Hash, V>.new() Map<K, V>
+extern "rt" fn Map<K: Hash, V>.len(self) i64
+fn Map<K: Hash, V>.is_empty(self) bool { self.len() == 0 }
+extern "rt" fn Map<K: Hash, V>.contains(self, k K) bool
+fn Map<K: Hash, V>.get(self, k K) ?V {
+  if self.contains(k) { self[k].copy() } else { None }
+}
+extern "rt" fn Map<K: Hash, V>.remove(mut self, k K) ?V +alloc
+extern "rt" fn Map<K: Hash, V>.keys(self) Vec<K> +alloc
+extern "rt" fn Map<K: Hash, V>.values(self) Vec<V> +alloc
+extern "rt" fn Map<K: Hash, V>.clear(mut self) +alloc
+
+extern "rt" fn Set<T: Hash>.new() Set<T>
+extern "rt" fn Set<T: Hash>.len(self) i64
+fn Set<T: Hash>.is_empty(self) bool { self.len() == 0 }
+extern "rt" fn Set<T: Hash>.insert(mut self, own x T) bool +alloc
+extern "rt" fn Set<T: Hash>.contains(self, x T) bool
+extern "rt" fn Set<T: Hash>.remove(mut self, x T) bool +alloc
+extern "rt" fn Set<T: Hash>.items(self) Vec<T> +alloc
+
+// ---------------------------------------------------------------- Option and result helpers
+
+fn Option<T>.or(own self, own d T) T {
+  match own self {
+    Some(x) => x
+    None => d
+  }
+}
+fn Option<T>.unwrap(own self) T {
+  match own self {
+    Some(x) => x
+    None => panic("unwrap on None")
+  }
+}
+fn Option<T>.ok_or<E>(own self, own e E) T !E {
+  match own self {
+    Some(x) => x
+    None => Err(e)
+  }
+}
+fn Result<T, E>.or(own self, own d T) T {
+  match own self {
+    Ok(x) => x
+    Err(_) => d
+  }
+}
+fn Result<T, E: Show>.unwrap(own self) T {
+  match own self {
+    Ok(x) => x
+    Err(e) => panic("unwrap on Err: {e}")
+  }
+}
+fn Result<T, E>.ok(own self) ?T {
+  match own self {
+    Ok(x) => x
+    Err(_) => None
+  }
+}
+fn Result<T, E>.err(own self) ?E {
+  match own self {
+    Ok(_) => None
+    Err(e) => e
+  }
+}
+fn Option<T>.is_some(self) bool {
+  match self {
+    Some(_) => true
+    None => false
+  }
+}
+fn Option<T>.is_none(self) bool { !self.is_some() }
+fn Result<T, E>.is_ok(self) bool {
+  match self {
+    Ok(_) => true
+    Err(_) => false
+  }
+}
+fn Result<T, E>.is_err(self) bool { !self.is_ok() }
+
+// ---------------------------------------------------------------- concurrency
+
+extern "rt" fn Lock<T>.new(own v T) Lock<T> +alloc
+extern "rt" fn Tx<T>.new(cap i64) Tx<T> +alloc
+extern "rt" fn Tx<T>.receiver(self) Chan<T>
+extern "rt" fn Tx<T>.send(self, own v T) bool +io
+extern "rt" fn Chan<T>.recv(self) ?T +io
+extern "rt" fn Tx<T>.close(own self)
+extern "rt" fn Task<T>.join(own self) T +io
+
+// ---------------------------------------------------------------- Json
+
+fn Json.get(self, key Str) ?Json {
+  match self {
+    Obj(m) => m.get(key)
+    _ => None
+  }
+}
+fn Json.at(self, i i64) ?Json {
+  match self {
+    Arr(a) => a.get(i)
+    _ => None
+  }
+}
+fn Json.len(self) i64 {
+  match self {
+    Arr(a) => a.len()
+    Obj(m) => m.len()
+    _ => 0
+  }
+}
+fn Json.set(mut self, key Str, own v Json) +alloc {
+  match mut self {
+    Obj(m) => m[key] = v
+    _ => panic("Json.set: not an object")
+  }
+}
+fn Json.push(mut self, own v Json) +alloc {
+  match mut self {
+    Arr(a) => a.push(own v)
+    _ => panic("Json.push: not an array")
+  }
+}
+fn Json.int(self) ?i64 {
+  match self {
+    Num(n) => if n >= -9007199254740992.0 && n <= 9007199254740992.0 && math.floor(n) == n { i64(n) } else { None }
+    _ => None
+  }
+}
+fn Json.num(self) ?f64 {
+  match self {
+    Num(n) => n
+    _ => None
+  }
+}
+fn Json.text(self) ?Str {
+  match self {
+    Text(s) => s.copy()
+    _ => None
+  }
+}
+fn Json.bool(self) ?bool {
+  match self {
+    Bool(b) => b
+    _ => None
+  }
+}
+
+// ---------------------------------------------------------------- Row
+
+fn Row.get(self, col Str) ?Val {
+  i := self.cols.find(col)?
+  self.vals[i].copy()
+}
+fn Row.int(self, col Str) i64 {
+  match self.get(col) {
+    Some(Int(n)) => n
+    _ => panic("column '{col}' is not an integer")
+  }
+}
+fn Row.real(self, col Str) f64 {
+  match self.get(col) {
+    Some(Real(x)) => x
+    Some(Int(n)) => f64(n)
+    _ => panic("column '{col}' is not a number")
+  }
+}
+fn Row.text(self, col Str) Str {
+  match self.get(col) {
+    Some(Text(s)) => s
+    _ => panic("column '{col}' is not text")
+  }
+}

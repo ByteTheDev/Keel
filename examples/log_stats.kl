@@ -1,0 +1,54 @@
+// Log analyzer: parses access-log lines and reports per-path counts, errors and latency percentiles.
+struct Hit { path Str, status i64, ms i64 }
+struct Stat { count i64, errors i64, lat Vec<i64> }
+
+// Parses "2024-01-02T10:00:00Z GET /api/users 200 12ms".
+fn parse_hit(line Str) ?Hit +alloc {
+  parts := line.split(" ")
+  if parts.len() != 5 { return None }
+  ms := parts[4].copy()
+  if !ms.ends_with("ms") { return None }
+  Hit{
+    path: parts[2].copy(),
+    status: parts[3].int()?,
+    ms: ms[0..ms.len() - 2].int()?,
+  }
+}
+
+fn percentile(sorted Vec<i64>, p i64) i64 {
+  if sorted.len() == 0 { return 0 }
+  sorted[(sorted.len() - 1) * p / 100]
+}
+
+fn main() {
+  text := `2024-01-02T10:00:00Z GET /api/users 200 12ms
+2024-01-02T10:00:01Z GET /api/users 200 15ms
+2024-01-02T10:00:01Z POST /api/orders 201 40ms
+garbage line
+2024-01-02T10:00:02Z GET /api/users 500 230ms
+2024-01-02T10:00:03Z POST /api/orders 503 900ms
+2024-01-02T10:00:04Z GET /health 200 1ms`
+  stats := Map<Str, Stat>.new()
+  bad := 0
+  for line in text.lines() {
+    match parse_hit(line) {
+      None => bad += 1
+      Some(h) => {
+        if !stats.contains(h.path) {
+          stats[h.path] = Stat{count: 0, errors: 0, lat: Vec.new()}
+        }
+        view mut s in stats[h.path] {
+          s.count += 1
+          if h.status >= 500 { s.errors += 1 }
+          s.lat.push(h.ms)
+        }
+      }
+    }
+  }
+  for path, s in stats {
+    lat := s.lat.copy()
+    lat.sort()
+    print("{fmt.pad(path, 12)} n={s.count} err={s.errors} p50={percentile(lat, 50)}ms p99={percentile(lat, 99)}ms")
+  }
+  print("unparsed lines: {bad}")
+}

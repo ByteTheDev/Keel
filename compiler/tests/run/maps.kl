@@ -1,0 +1,36 @@
+// Map and Set: insertion order, update, removal, views into entries.
+fn main() {
+  m := Map<Str, i64>.new()
+  m["b"] = 2
+  m["a"] = 1
+  m["c"] = 3
+  m["b"] = 20
+  print("{m} {m.len()} {m["a"]} {m.get("zz")} {m.contains("c")}")
+  print("{m.remove("a")} {m.remove("a")} {m}")
+  m["a"] = 100
+  print("{m.keys()} {m.values()}")
+  for k, v in m { print("{k}={v}") }
+  m2 := m.copy()
+  m2["b"] += 1
+  print("{m["b"]} {m2["b"]}")
+  counts := Map<Str, i64>.new()
+  for w in "a b a c b a".split(" ") {
+    if !counts.contains(w) { counts[w] = 0 }
+    view mut n in counts[w] { n += 1 }
+  }
+  print(counts)
+  s := Set<i64>.new()
+  print("{s.insert(3)} {s.insert(1)} {s.insert(3)}")
+  print("{s} {s.contains(1)} {s.remove(1)} {s.remove(1)} {s.items()}")
+  for x in s { print(x) }
+  big := Map<i64, Str>.new()
+  for i in 0..1000 { big[i] = "v{i}" }
+  for i in 0..1000 {
+    if i % 2 == 0 { big.remove(i) }
+  }
+  print("{big.len()} {big[999]} {big.get(500)}")
+  nested := Map<Str, Vec<i64>>.new()
+  nested["x"] = [1]
+  nested["x"].push(2)
+  print(nested)
+}

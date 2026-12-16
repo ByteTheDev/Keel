@@ -1,0 +1,75 @@
+// LRU cache: a hash map plus a doubly linked list whose links are indices into a Vec.
+struct Entry { key Str, val i64, prev i64, next i64 }
+struct Lru { cap i64, map Map<Str, i64>, nodes Vec<Entry>, head i64, tail i64, free Vec<i64> }
+
+fn Lru.new(cap i64) Lru {
+  Lru{cap, map: Map.new(), nodes: Vec.new(), head: -1, tail: -1, free: Vec.new()}
+}
+
+fn Lru._unlink(mut self, i i64) +alloc {
+  p := self.nodes[i].prev
+  n := self.nodes[i].next
+  if p >= 0 { self.nodes[p].next = n } else { self.head = n }
+  if n >= 0 { self.nodes[n].prev = p } else { self.tail = p }
+}
+
+fn Lru._push_front(mut self, i i64) +alloc {
+  self.nodes[i].prev = -1
+  self.nodes[i].next = self.head
+  if self.head >= 0 { self.nodes[self.head].prev = i }
+  self.head = i
+  if self.tail < 0 { self.tail = i }
+}
+
+// Returns the cached value and marks it most recently used.
+fn Lru.get(mut self, key Str) ?i64 +alloc {
+  i := self.map.get(key)?
+  self._unlink(i)
+  self._push_front(i)
+  self.nodes[i].val
+}
+
+// Inserts or updates a value, evicting the least recently used entry when full.
+fn Lru.put(mut self, key Str, val i64) +alloc {
+  match self.map.get(key) {
+    Some(i) => {
+      self.nodes[i].val = val
+      self._unlink(i)
+      self._push_front(i)
+      return
+    }
+    None => {}
+  }
+  if self.map.len() >= self.cap {
+    old := self.tail
+    self._unlink(old)
+    self.map.remove(self.nodes[old].key)
+    self.free.push(old)
+  }
+  e := Entry{key: key.copy(), val, prev: -1, next: -1}
+  i := match self.free.pop() {
+    Some(j) => {
+      self.nodes[j] = e
+      j
+    }
+    None => {
+      self.nodes.push(own e)
+      self.nodes.len() - 1
+    }
+  }
+  self.map[key] = i
+  self._push_front(i)
+}
+
+fn main() {
+  c := Lru.new(2)
+  c.put("a", 1)
+  c.put("b", 2)
+  assert c.get("a") == Some(1)
+  c.put("c", 3)
+  assert c.get("b") == None
+  assert c.get("c") == Some(3)
+  c.put("a", 10)
+  assert c.get("a") == Some(10)
+  print("lru ok, size {c.map.len()}, nodes {c.nodes.len()}")
+}

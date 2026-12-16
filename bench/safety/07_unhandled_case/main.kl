@@ -1,0 +1,16 @@
+enum Status {
+  Paid
+  Shipped
+  Refunded
+}
+
+fn label(s Status) Str {
+  match s {
+    Paid => "paid"
+    Shipped => "shipped"
+  }
+}
+
+fn main() {
+  print(if label(Refunded) == "" { "BUG" } else { "ok" })
+}

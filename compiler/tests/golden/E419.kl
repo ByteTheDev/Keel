@@ -1,0 +1,4 @@
+fn main() {
+  n := 5
+  print(n[0])
+}

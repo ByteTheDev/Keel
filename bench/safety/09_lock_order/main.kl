@@ -1,0 +1,21 @@
+fn ab(a Lock<i64>, b Lock<i64>) +io {
+  view mut x in a {
+    view mut y in b { x += y }
+  }
+}
+
+fn ba(a Lock<i64>, b Lock<i64>) +io {
+  view mut y in b {
+    view mut x in a { y += x }
+  }
+}
+
+fn main() {
+  a := Lock<i64>.new(1)
+  b := Lock<i64>.new(2)
+  t1 := spawn ab(a.copy(), b.copy())
+  t1.join()
+  t2 := spawn ba(a.copy(), b.copy())
+  t2.join()
+  print("BUG")
+}

@@ -1,0 +1,77 @@
+// Common agent-written patterns: methods on elements, early exits with owned locals,
+// nested generic containers, match own, string building, sort_by on structs, recursion.
+struct Acct { name Str, bal i64, log Vec<Str> }
+
+fn Acct.deposit(mut self, n i64) +alloc {
+  self.bal += n
+  self.log.push("+{n}")
+}
+
+fn Acct.summary(self) Str +alloc { "{self.name}:{self.bal}:{self.log.len()}" }
+
+fn find_pair(v Vec<i64>, target i64) ?Str +alloc {
+  for i in 0..v.len() {
+    label := "i{i}"
+    for j in (i + 1)..v.len() {
+      tmp := "j{j}"
+      if v[i] + v[j] == target { return "{label},{tmp}" }
+    }
+  }
+  None
+}
+
+fn fib(n i64) i64 {
+  if n < 2 { return n }
+  fib(n - 1) + fib(n - 2)
+}
+
+fn by_bal(a Acct, b Acct) bool { a.bal < b.bal }
+
+fn first_word(own o ?Str) Str +alloc {
+  match own o {
+    Some(s) => {
+      parts := s.split(" ")
+      parts[0].copy()
+    }
+    None => "none"
+  }
+}
+
+fn main() {
+  accts := [Acct{name: "a", bal: 0, log: []}, Acct{name: "b", bal: 5, log: []}]
+  accts[0].deposit(10)
+  accts[1].deposit(1)
+  accts[0].deposit(2)
+  print("{accts[0].summary()} {accts[1].summary()}")
+  bank := Map<Str, Acct>.new()
+  bank["x"] = Acct{name: "x", bal: 1, log: []}
+  bank["x"].deposit(4)
+  bank["x"].bal *= 2
+  print(bank["x"].summary())
+  print("{find_pair([1, 5, 3, 7], 10)} {find_pair([1, 2], 10)}")
+  print(fib(20))
+  idx := Map<Str, Vec<Map<Str, i64>>>.new()
+  idx["k"] = []
+  idx["k"].push(Map.new())
+  idx["k"][0]["n"] = 3
+  idx["k"][0]["n"] += 1
+  print(idx)
+  s := ""
+  for i in 0..4 { s = s + "{i}" + "," }
+  print(s)
+  accts.sort_by(by_bal)
+  print("{accts[0].name} {accts[1].name}")
+  print("{first_word(Some("hello big world"))} {first_word(None)}")
+  done := false
+  n := 0
+  while !done {
+    match n {
+      3 => done = true
+      _ => n += 1
+    }
+  }
+  print(n)
+  words := Set<Str>.new()
+  for w in ["b", "a", "b", "c"] { words.insert(w.copy()) }
+  print(words)
+}

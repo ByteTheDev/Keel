@@ -1,0 +1,17 @@
+// Integer and float arithmetic, conversions, formatting.
+fn main() {
+  a := 7
+  b := -3
+  print("{a + b} {a - b} {a * b} {a / b} {a % b}")
+  print("{a << 2} {a >> 1} {a & 3} {a | 8} {a ^ 1}")
+  x := u8(250)
+  print("{x + 5} {i64(x) + 10} {u8(255 - 1)}")
+  f := 1.5
+  print("{f * 2.0} {f / 4.0} {0.1 + 0.2} {1e21} {-0.0} {f64(3)}")
+  print("{i64(2.9)} {i64(-2.9)} {u32(70000)}")
+  print("{math.sqrt(16.0)} {(-4).abs()} {3.min(9)} {3.max(9)} {(-2.5).abs()}")
+  big := 9223372036854775807
+  print("{big} {-big - 1}")
+  print("{2.pow(10)} {(-2).pow(3)}")
+  print("{fmt.fixed(3.14159, 2)} {fmt.hex(255)}")
+}

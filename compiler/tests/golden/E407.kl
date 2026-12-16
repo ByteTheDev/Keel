@@ -1,0 +1,7 @@
+struct P { x i64 }
+
+fn biggest<T: Ord>(a T, b T) T { if a > b { a.copy() } else { b.copy() } }
+
+fn main() {
+  p := biggest(P{x: 1}, P{x: 2})
+}

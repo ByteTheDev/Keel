@@ -1,0 +1,11 @@
+test "one" {
+  assert f(1) == 1
+}
+
+f ensures result == f(x)
+f requires print_ok(x)
+
+fn print_ok(x i64) bool +io {
+  print(x)
+  true
+}

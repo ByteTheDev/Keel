@@ -1,0 +1,24 @@
+fn check(line Str) Str +alloc {
+  stack := Vec<i64>.new()
+  for i in 0..line.len() {
+    c := line[i]
+    if c == '(' || c == '[' || c == '{' {
+      stack.push(i)
+    } else if c == ')' || c == ']' || c == '}' {
+      open := match stack.pop() {
+        Some(j) => line[j]
+        None => 0
+      }
+      ok := (open == '(' && c == ')') || (open == '[' && c == ']') || (open == '{' && c == '}')
+      if !ok { return "col {i + 1}: unexpected {line[i..i + 1]}" }
+    }
+  }
+  match stack.pop() {
+    Some(j) => "col {j + 1}: unclosed {line[j..j + 1]}"
+    None => "ok"
+  }
+}
+
+fn main() {
+  for line in io.read_all().lines() { print(check(line)) }
+}

@@ -1,0 +1,378 @@
+line 1: bad amount
+line 2: no account cat
+line 3: no account cat
+line 4: no account ann
+line 5: bad amount
+line 6: no account fay
+line 7: no account bob
+line 8: no account cat
+line 9: no account ann
+line 11: bad amount
+line 12: no account ann
+line 13: no account fay
+line 14: bad amount
+line 15: no account bob
+line 16: no account bob
+line 17: no account eve
+line 18: bad amount
+line 19: bad amount
+line 20: no account eve
+line 21: no account fay
+line 22: no account dan
+line 23: no account dan
+line 24: no account ann
+line 25: no account dan
+line 26: bad command
+line 27: no account dan
+line 28: no account ann
+line 29: bad command
+line 31: no account dan
+line 32: bad amount
+line 33: no account ann
+line 34: account cat exists
+line 36: no account eve
+line 37: bad command
+line 39: insufficient funds in ann
+line 40: insufficient funds in cat
+line 41: bad amount
+line 42: bad amount
+line 43: insufficient funds in bob
+line 44: insufficient funds in bob
+line 45: insufficient funds in cat
+line 47: account fay exists
+line 48: bad command
+line 49: insufficient funds in ann
+line 50: bad amount
+line 51: bad amount
+line 52: no account dan
+line 53: insufficient funds in cat
+line 54: no account dan
+line 55: insufficient funds in ann
+line 56: insufficient funds in bob
+line 57: insufficient funds in bob
+line 58: bad command
+line 59: no account eve
+line 60: no account dan
+line 61: bad amount
+line 62: account fay exists
+line 63: no account eve
+line 65: insufficient funds in ann
+line 66: insufficient funds in bob
+line 67: insufficient funds in cat
+line 68: bad command
+line 69: bad amount
+line 70: insufficient funds in ann
+line 71: bad command
+line 72: no account eve
+line 73: insufficient funds in bob
+line 74: bad command
+line 76: no account dan
+line 77: bad amount
+line 78: bad amount
+line 79: bad command
+line 80: no account dan
+line 81: bad command
+line 82: no account eve
+line 83: no account dan
+line 84: insufficient funds in fay
+line 85: no account eve
+line 86: insufficient funds in bob
+line 87: insufficient funds in ann
+line 88: insufficient funds in fay
+line 89: account bob exists
+line 90: no account eve
+line 91: no account dan
+line 92: insufficient funds in ann
+line 93: insufficient funds in bob
+line 94: insufficient funds in bob
+line 95: bad amount
+line 96: insufficient funds in cat
+line 97: insufficient funds in cat
+line 98: bad amount
+line 100: insufficient funds in cat
+line 101: account ann exists
+line 102: insufficient funds in fay
+line 103: insufficient funds in fay
+line 104: insufficient funds in fay
+line 106: bad command
+line 107: bad amount
+line 108: no account eve
+line 109: no account eve
+line 110: no account eve
+line 111: bad amount
+line 112: bad amount
+line 113: bad amount
+line 114: bad amount
+line 115: no account dan
+line 116: no account eve
+line 117: no account eve
+line 118: bad command
+line 119: no account eve
+line 122: no account eve
+line 124: bad amount
+line 125: insufficient funds in ann
+line 126: insufficient funds in cat
+line 127: bad amount
+line 129: bad amount
+line 130: bad amount
+line 131: bad amount
+line 132: insufficient funds in bob
+line 133: insufficient funds in bob
+line 134: bad command
+line 135: no account dan
+line 136: no account dan
+line 137: no account eve
+line 138: bad amount
+line 140: no account eve
+line 141: bad amount
+line 142: bad amount
+line 144: no account eve
+line 146: insufficient funds in bob
+line 147: no account dan
+line 148: bad amount
+line 149: no account dan
+line 150: bad amount
+line 151: bad command
+line 154: no account dan
+line 155: bad amount
+line 156: no account eve
+line 158: bad amount
+line 160: no account dan
+line 161: bad amount
+line 162: bad amount
+line 163: no account eve
+line 164: bad command
+line 165: no account dan
+line 166: no account eve
+line 167: no account dan
+line 169: insufficient funds in cat
+line 170: no account dan
+line 171: bad amount
+line 172: insufficient funds in bob
+line 173: bad amount
+line 174: account cat exists
+line 175: bad amount
+line 176: account bob exists
+line 179: no account eve
+line 180: insufficient funds in cat
+line 181: no account dan
+line 184: bad command
+line 185: no account eve
+line 186: account fay exists
+line 188: account fay exists
+line 189: bad amount
+line 190: bad amount
+line 191: no account dan
+line 193: no account eve
+line 194: no account dan
+line 195: bad amount
+line 196: bad amount
+line 197: bad amount
+line 198: account cat exists
+line 201: insufficient funds in ann
+line 202: account bob exists
+line 203: no account dan
+line 204: insufficient funds in eve
+line 205: insufficient funds in ann
+line 206: no account dan
+line 208: insufficient funds in eve
+line 210: no account dan
+line 212: no account dan
+line 213: insufficient funds in cat
+line 214: bad command
+line 215: bad amount
+line 216: insufficient funds in bob
+line 217: no account dan
+line 218: account eve exists
+line 219: bad amount
+line 220: bad amount
+line 221: insufficient funds in ann
+line 223: bad amount
+line 225: bad amount
+line 226: bad command
+line 227: insufficient funds in bob
+line 228: no account dan
+line 229: bad amount
+line 230: bad amount
+line 231: no account dan
+line 233: insufficient funds in cat
+line 235: bad amount
+line 236: bad amount
+line 238: bad command
+line 240: insufficient funds in cat
+line 241: insufficient funds in ann
+line 242: account fay exists
+line 243: bad amount
+line 244: insufficient funds in eve
+line 245: insufficient funds in eve
+line 246: account cat exists
+line 247: bad amount
+line 249: bad amount
+line 250: bad amount
+line 251: no account dan
+line 253: insufficient funds in cat
+line 256: insufficient funds in eve
+line 257: account ann exists
+line 258: insufficient funds in ann
+line 260: insufficient funds in fay
+line 261: account dan exists
+line 263: bad amount
+line 265: insufficient funds in ann
+line 268: bad amount
+line 270: insufficient funds in ann
+line 271: insufficient funds in dan
+line 272: account eve exists
+line 274: insufficient funds in eve
+line 276: insufficient funds in eve
+line 279: insufficient funds in dan
+line 280: bad command
+line 282: insufficient funds in bob
+line 283: bad command
+line 284: account bob exists
+line 285: bad amount
+line 286: bad amount
+line 288: bad command
+line 289: bad amount
+line 290: bad amount
+line 291: bad amount
+line 292: insufficient funds in ann
+line 294: insufficient funds in eve
+line 295: account cat exists
+line 296: bad amount
+line 297: bad command
+line 298: bad command
+line 299: bad amount
+line 303: account cat exists
+line 305: account fay exists
+line 306: account dan exists
+line 307: insufficient funds in bob
+line 308: insufficient funds in eve
+line 310: insufficient funds in dan
+line 311: insufficient funds in cat
+line 314: bad amount
+line 315: insufficient funds in eve
+line 316: insufficient funds in dan
+line 317: bad amount
+line 318: insufficient funds in cat
+line 319: account eve exists
+line 321: bad amount
+line 323: account fay exists
+line 324: insufficient funds in bob
+line 325: insufficient funds in dan
+line 326: account dan exists
+line 327: insufficient funds in bob
+line 329: bad amount
+line 331: bad amount
+line 333: insufficient funds in dan
+line 334: insufficient funds in eve
+line 335: insufficient funds in bob
+line 337: insufficient funds in ann
+line 338: insufficient funds in eve
+line 339: bad amount
+line 340: account fay exists
+line 341: insufficient funds in bob
+line 345: bad amount
+line 346: insufficient funds in dan
+line 348: bad amount
+line 349: bad amount
+line 350: insufficient funds in eve
+line 351: insufficient funds in ann
+line 353: insufficient funds in ann
+line 354: insufficient funds in eve
+line 355: bad amount
+line 358: insufficient funds in dan
+line 359: bad amount
+line 360: insufficient funds in bob
+line 361: bad amount
+line 362: insufficient funds in eve
+line 363: bad amount
+line 364: bad amount
+line 365: account cat exists
+line 369: insufficient funds in eve
+line 370: insufficient funds in dan
+line 373: insufficient funds in cat
+line 374: insufficient funds in eve
+line 376: insufficient funds in cat
+line 378: insufficient funds in ann
+line 379: bad amount
+line 381: insufficient funds in eve
+line 382: insufficient funds in dan
+line 383: insufficient funds in dan
+line 388: insufficient funds in cat
+line 390: insufficient funds in dan
+line 392: insufficient funds in cat
+line 393: account eve exists
+line 394: bad command
+line 395: insufficient funds in dan
+line 396: insufficient funds in cat
+line 397: bad amount
+line 399: bad amount
+line 401: bad command
+line 402: bad command
+line 403: bad amount
+line 404: bad amount
+line 406: insufficient funds in ann
+line 407: bad amount
+line 409: insufficient funds in ann
+line 410: account fay exists
+line 414: insufficient funds in fay
+line 415: insufficient funds in fay
+line 416: account fay exists
+line 417: insufficient funds in fay
+line 420: bad amount
+line 422: bad amount
+line 424: insufficient funds in fay
+line 425: account dan exists
+line 426: insufficient funds in dan
+line 427: bad command
+line 429: insufficient funds in dan
+line 431: bad command
+line 432: insufficient funds in ann
+line 434: insufficient funds in fay
+line 435: bad amount
+line 436: bad amount
+line 438: bad command
+line 439: account ann exists
+line 441: bad amount
+line 442: insufficient funds in ann
+line 443: insufficient funds in fay
+line 444: insufficient funds in fay
+line 446: insufficient funds in fay
+line 447: insufficient funds in fay
+line 449: bad amount
+line 450: account ann exists
+line 452: insufficient funds in fay
+line 453: bad amount
+line 454: insufficient funds in dan
+line 457: account fay exists
+line 458: bad amount
+line 459: bad command
+line 460: bad command
+line 463: bad amount
+line 465: account fay exists
+line 466: account eve exists
+line 467: bad amount
+line 469: insufficient funds in dan
+line 471: bad amount
+line 473: bad amount
+line 478: bad amount
+line 479: insufficient funds in ann
+line 481: insufficient funds in fay
+line 482: insufficient funds in dan
+line 484: bad amount
+line 485: bad amount
+line 488: bad amount
+line 491: bad amount
+line 494: insufficient funds in dan
+line 495: bad amount
+line 496: insufficient funds in bob
+line 497: insufficient funds in dan
+line 498: insufficient funds in dan
+line 499: bad command
+line 500: bad command
+ann 141
+bob 324
+cat 691
+dan 10
+eve 49
+fay 202

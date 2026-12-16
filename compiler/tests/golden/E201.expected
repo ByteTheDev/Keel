@@ -1,0 +1,1 @@
+E201 E201.kl:4:12 cannot move borrowed 's' | fix: s.copy()

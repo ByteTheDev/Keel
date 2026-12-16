@@ -1,0 +1,56 @@
+// Parses and validates a JSON config into a typed struct.
+struct Config { name Str, port i64, debug bool, hosts Vec<Str> }
+
+fn get_str(j Json, key Str) Str !Error +alloc {
+  match j.get(key) {
+    Some(Text(s)) => s
+    _ => Err(Invalid("'{key}' must be a string"))
+  }
+}
+
+fn get_int(j Json, key Str) i64 !Error +alloc {
+  match j.get(key) {
+    Some(Num(n)) => i64(n)
+    _ => Err(Invalid("'{key}' must be a number"))
+  }
+}
+
+fn get_list(j Json, key Str) Vec<Str> !Error +alloc {
+  items := match j.get(key) {
+    Some(Arr(a)) => a
+    _ => return Err(Invalid("'{key}' must be an array"))
+  }
+  out := Vec<Str>.new()
+  for it in items {
+    match it {
+      Text(s) => out.push(s.copy())
+      _ => return Err(Invalid("'{key}' must contain only strings"))
+    }
+  }
+  out
+}
+
+fn parse_config(src Str) Config !Error +alloc {
+  j := json.parse(src)?
+  port := get_int(j, "port")?
+  if port < 1 || port > 65535 { return Err(Invalid("port out of range: {port}")) }
+  Config{
+    name: get_str(j, "name")?,
+    port,
+    debug: j.get("debug") == Some(Bool(true)),
+    hosts: get_list(j, "hosts")?,
+  }
+}
+
+fn main() !Error {
+  src := `{"name": "api", "port": 8080, "debug": true, "hosts": ["a.local", "b.local"]}`
+  cfg := parse_config(src)?
+  print("{cfg.name} on :{cfg.port} debug={cfg.debug}")
+  for h in cfg.hosts { print("  host {h}") }
+  for bad in [`{"name": "x", "port": "80"}`, `{"name": "x", "port": 99999}`, `{"name": 1`] {
+    match parse_config(bad) {
+      Ok(_) => print("unexpected success")
+      Err(e) => print("rejected: {e}")
+    }
+  }
+}

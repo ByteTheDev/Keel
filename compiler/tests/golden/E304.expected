@@ -1,0 +1,1 @@
+E304 E304.test.kl:6:12 contract must be pure, but it uses +io

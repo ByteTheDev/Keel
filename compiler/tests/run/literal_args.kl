@@ -1,0 +1,12 @@
+fn main() {
+  a := Vec<bool>.new()
+  a.push(false)
+  a.push(true)
+  b := Vec<i64>.new()
+  b.push(5)
+  c := Vec<f64>.new()
+  c.push(2.5)
+  s := Set<i64>.new()
+  s.insert(3)
+  print("{a.len()} {a[1]} {b[0]} {c[0]} {s.contains(3)}")
+}

@@ -1,0 +1,10 @@
+enum C { R, G, B }
+
+fn name(c C) Str {
+  match c {
+    R => "r"
+    G => "g"
+  }
+}
+
+fn main() { print(name(R)) }

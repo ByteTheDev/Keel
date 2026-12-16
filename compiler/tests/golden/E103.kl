@@ -1,0 +1,5 @@
+struct User { name Str }
+
+fn f(u Usr) Str { u.name.copy() }
+
+fn main() { }

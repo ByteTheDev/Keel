@@ -1,0 +1,600 @@
+i push 27
+s push fig
+s push kiwi
+i max
+i max
+i size
+s size
+s max
+i push -29
+i push 2
+i pop
+s push cherry
+i max
+s pop
+s max
+s push cherry
+i max
+s max
+s push fig
+i pop
+i push 33
+s pop
+i push 39
+i pop
+i size
+i push 3
+i push -13
+i size
+i max
+s push date
+i size
+i push 41
+s push kiwi
+i max
+s pop
+i push 44
+i max
+s max
+i push 18
+i size
+i max
+i pop
+s push date
+s max
+i max
+s push apple
+s push kiwi
+s push banana
+s max
+i pop
+s push apple
+s pop
+s pop
+i push 10
+i push -22
+i max
+s push date
+s push kiwi
+s push cherry
+s pop
+i push -12
+i push -36
+i max
+i max
+i max
+s size
+i push -26
+i push 31
+s push fig
+s push fig
+i pop
+i max
+i pop
+i size
+i max
+i push -45
+s size
+s max
+s max
+s pop
+s max
+s push date
+s push grape
+i pop
+s push cherry
+i pop
+s push apple
+s max
+i size
+s push cherry
+i push -19
+s max
+s pop
+i push 44
+i max
+i push 30
+i pop
+s size
+i pop
+s max
+i push 44
+s push cherry
+s push kiwi
+i push 29
+s push banana
+s max
+s push fig
+i push 15
+s push kiwi
+i size
+s max
+i max
+s push date
+s max
+i pop
+i push -15
+i max
+i pop
+i pop
+i size
+s pop
+i push -9
+i push -20
+i push -28
+s push kiwi
+s pop
+i push 7
+s pop
+i size
+i pop
+s max
+i push 23
+s push banana
+i max
+i push -10
+i size
+i push -19
+i push 45
+i max
+s size
+i push 47
+i push -11
+i push -39
+s pop
+s size
+s push apple
+s max
+i push -2
+i size
+s push fig
+s pop
+s push fig
+s push date
+i push 41
+i pop
+s max
+i push 32
+s size
+i push -4
+i max
+i pop
+i size
+i push 2
+s push fig
+s pop
+s push fig
+s push banana
+i pop
+i push 20
+s pop
+s push kiwi
+s size
+s push kiwi
+s push fig
+s pop
+s size
+i push 49
+i max
+s push kiwi
+i size
+i pop
+i pop
+i pop
+i max
+i size
+i max
+i size
+i pop
+s max
+i pop
+s pop
+i pop
+s push kiwi
+i max
+i max
+s pop
+i pop
+s push cherry
+s max
+i size
+s max
+i max
+s push cherry
+i max
+i push -43
+i pop
+i size
+s max
+s push cherry
+s size
+i size
+s pop
+s push grape
+s max
+s size
+s pop
+i size
+s pop
+s max
+s push grape
+i push 15
+s max
+s push fig
+s pop
+s push banana
+s max
+s push apple
+s push cherry
+s push fig
+s pop
+i max
+s pop
+i push -15
+s size
+i push -25
+s pop
+i max
+s push apple
+s pop
+i push 13
+i push -20
+s pop
+i max
+s push kiwi
+i push 37
+i push -49
+i max
+i size
+i pop
+i push -28
+i max
+s pop
+s size
+s push apple
+s pop
+s push banana
+i pop
+i max
+i pop
+i pop
+s pop
+s push banana
+s pop
+s pop
+i size
+s push banana
+i push 34
+s push apple
+s pop
+s max
+i push -49
+s push apple
+i push -21
+i push -25
+s max
+s push fig
+i push -9
+s pop
+i max
+i push 38
+s push kiwi
+s size
+s pop
+s pop
+s max
+s push kiwi
+s max
+i push 6
+i size
+i push 36
+s pop
+s max
+s push banana
+s pop
+s push grape
+i push -28
+s push date
+i max
+i push 27
+s push kiwi
+i push -22
+i size
+s size
+i push -33
+s push kiwi
+i push -42
+i size
+i max
+i max
+s pop
+s push kiwi
+s push cherry
+i push 10
+s push fig
+s push date
+s max
+i max
+s push date
+s push banana
+s push date
+s max
+i push 31
+s size
+i push -30
+s max
+i max
+i pop
+s max
+i push -47
+s size
+s size
+s size
+i max
+i pop
+s max
+i push 9
+i push 5
+s push banana
+i push 34
+i max
+s max
+i size
+s max
+i push -18
+i pop
+s size
+s push grape
+i max
+s pop
+i push 18
+s pop
+i pop
+i push 22
+s max
+s pop
+s pop
+i pop
+i pop
+i push -41
+s max
+s max
+s push kiwi
+s pop
+i pop
+i max
+i pop
+i push -27
+i push 47
+i pop
+i push -49
+i size
+s max
+s push banana
+i push 17
+i push -35
+i max
+i pop
+i push -31
+s push apple
+i push 14
+i push 16
+i pop
+i pop
+i push 45
+i push 19
+i push -32
+s pop
+i pop
+i push 33
+s push banana
+s max
+s push cherry
+i push -4
+s pop
+i size
+s size
+i push -14
+i max
+s push fig
+i push 35
+i push 9
+i max
+i pop
+i pop
+s push date
+s push cherry
+s push apple
+s pop
+i push 37
+s push kiwi
+s push banana
+i max
+i size
+s max
+s pop
+s push cherry
+s push kiwi
+s max
+i pop
+i size
+i push -45
+i pop
+i push -8
+i pop
+i push 44
+i pop
+s pop
+s push cherry
+i max
+s push kiwi
+i pop
+i pop
+i pop
+i pop
+s max
+i size
+s push cherry
+i pop
+s pop
+s push cherry
+i max
+s push apple
+s push cherry
+i size
+s size
+s size
+i push -44
+s pop
+s pop
+i push -17
+s push banana
+i push 42
+i push -41
+s push banana
+i max
+i size
+i max
+s max
+i size
+s pop
+i push 23
+i push 21
+s pop
+s max
+s push banana
+i pop
+s push apple
+i push 28
+i size
+i pop
+s push apple
+i push -28
+i size
+s max
+i pop
+i pop
+s pop
+s push cherry
+i push 46
+i pop
+i push 48
+i push -10
+s size
+i push 33
+s pop
+i push 15
+s pop
+i max
+i max
+i push -24
+i pop
+i push -44
+i push -38
+i push 31
+s max
+i max
+i size
+s pop
+i size
+i push 41
+s push date
+i push -29
+i size
+i push -29
+i pop
+s size
+i size
+i pop
+i push 27
+s size
+s max
+s size
+i pop
+i size
+s push cherry
+s max
+i max
+s max
+i push -8
+i push -49
+i push -45
+i max
+s push fig
+s size
+i pop
+s push grape
+s push kiwi
+i size
+i push 21
+s push apple
+i max
+i push -21
+s max
+i push -40
+i size
+i size
+i max
+s push kiwi
+s push fig
+i push -23
+s pop
+i push -41
+i max
+i push 18
+s max
+s max
+i pop
+s push kiwi
+s push fig
+s pop
+s push cherry
+s pop
+s push grape
+i push 23
+i pop
+s pop
+i push -8
+i pop
+s push cherry
+i push -30
+s max
+s pop
+s max
+s push apple
+s max
+i push -2
+i size
+s push date
+s push apple
+s size
+s push banana
+i pop
+s pop
+s max
+s push fig
+s size
+s max
+s max
+s size
+i push 30
+s pop
+s push kiwi
+i push -8
+s push fig
+s max
+s pop
+i max
+s pop
+i pop
+s size
+s push date
+s pop
+i max
+i max
+i push -24
+s push fig
+i push -31
+s max
+s max
+i push 40

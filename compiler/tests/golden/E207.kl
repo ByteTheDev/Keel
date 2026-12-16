@@ -1,0 +1,6 @@
+fn app(mut a Vec<i64>, b Vec<i64>) +alloc { a.extend(b.copy()) }
+
+fn main() {
+  v := [1]
+  app(mut v, v)
+}

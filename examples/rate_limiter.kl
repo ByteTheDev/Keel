@@ -1,0 +1,36 @@
+// Token-bucket rate limiter keyed by client. Time is a parameter, so the logic stays pure.
+struct Bucket { tokens f64, last i64 }
+struct Limiter { rate f64, burst f64, buckets Map<Str, Bucket> }
+
+fn Limiter.new(rate f64, burst f64) Limiter {
+  Limiter{rate, burst, buckets: Map.new()}
+}
+
+// Returns true if a request from `key` at `now_ms` is allowed.
+fn Limiter.allow(mut self, key Str, now_ms i64) bool +alloc {
+  b := self.buckets.get(key).or(Bucket{tokens: self.burst, last: now_ms})
+  elapsed := f64(now_ms - b.last) / 1000.0
+  b.tokens = (b.tokens + elapsed * self.rate).min(self.burst)
+  b.last = now_ms
+  ok := b.tokens >= 1.0
+  if ok { b.tokens -= 1.0 }
+  self.buckets[key] = b
+  ok
+}
+
+fn main() {
+  lim := Limiter.new(2.0, 3.0)
+  allowed := 0
+  for i in 0..10 {
+    if lim.allow("alice", i * 100) { allowed += 1 }
+  }
+  print("alice: {allowed}/10 allowed in 1s")
+  print("bob first request allowed: {lim.allow("bob", 0)}")
+  start := time.now()
+  real := 0
+  while time.now() - start < 300 {
+    if lim.allow("carol", time.now()) { real += 1 }
+    time.sleep(20)
+  }
+  print("carol limited with a real clock: {real >= 3 && real <= 4}")
+}

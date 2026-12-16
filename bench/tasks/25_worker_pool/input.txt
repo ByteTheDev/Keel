@@ -1,0 +1,501 @@
+10
+alpha delta eps theta
+eps
+eps
+eta beta beta delta zeta
+zeta theta
+beta beta zeta eta zeta
+gamma theta
+beta
+beta gamma alpha gamma
+delta
+theta eta theta theta
+alpha theta eps gamma
+eta
+theta alpha theta delta
+zeta beta gamma beta
+delta
+gamma gamma delta gamma zeta delta
+theta zeta
+zeta theta theta
+theta eta theta eta
+beta eps eta
+alpha delta alpha
+eps beta
+eps alpha alpha gamma alpha eps
+zeta beta
+eta
+gamma zeta gamma eps beta beta
+delta gamma beta beta alpha zeta
+gamma delta eps beta beta beta
+alpha theta eps
+eps eps eps
+gamma
+eta alpha eps
+eps
+gamma
+theta alpha delta
+theta zeta alpha eps
+zeta eps gamma zeta
+beta delta alpha beta
+eta alpha
+gamma beta
+zeta eps alpha beta zeta beta
+alpha
+theta
+beta
+delta
+theta
+eta eps
+gamma eta zeta beta alpha beta
+delta gamma beta
+eta beta theta beta delta
+gamma gamma delta eps
+eta delta beta theta
+gamma eps delta zeta
+gamma eta
+zeta
+delta delta zeta eps
+theta zeta alpha delta
+theta alpha alpha
+beta beta eta eps gamma alpha
+eta eta eps
+alpha beta eta
+theta delta alpha eps
+alpha eta alpha beta
+delta beta alpha
+beta
+theta
+beta
+eps
+eta
+eta gamma gamma alpha
+alpha eta eta
+zeta
+gamma beta theta zeta eps alpha
+eps
+theta eps zeta eta alpha
+beta beta gamma delta zeta
+alpha gamma eps gamma zeta eps
+eta theta beta
+theta delta zeta alpha gamma eta
+alpha delta zeta eps beta
+zeta zeta alpha beta
+beta alpha eta theta delta gamma
+gamma
+alpha theta zeta eps delta
+alpha delta alpha
+eta eta theta beta
+theta eta eps
+zeta eps eps delta
+alpha zeta gamma eps
+eta
+zeta alpha
+beta beta beta beta theta zeta
+theta
+theta
+zeta eps
+zeta delta
+gamma gamma
+delta eta zeta delta delta
+beta eps beta zeta eta eta
+theta theta alpha eps eps theta
+delta delta alpha beta delta alpha
+beta gamma beta eta
+alpha zeta eta gamma
+delta beta delta delta zeta
+gamma beta delta
+eps beta theta gamma beta delta
+zeta beta eta
+theta theta
+gamma gamma delta zeta
+beta eta beta
+gamma theta
+delta delta gamma
+eps zeta theta alpha delta
+alpha
+zeta gamma alpha beta gamma beta
+alpha
+delta eps eps gamma alpha
+alpha delta eps
+gamma zeta zeta gamma
+eps eta beta eps delta gamma
+zeta theta delta
+gamma eta eta eta eps
+alpha beta alpha delta
+beta zeta zeta delta gamma
+beta beta alpha delta eta
+theta eps zeta zeta
+beta alpha beta eps zeta gamma
+eps
+eps
+eps delta eps
+eps
+zeta
+theta zeta
+alpha
+eta theta beta
+alpha gamma alpha eta
+zeta beta zeta delta
+zeta eta
+zeta zeta
+beta delta delta zeta eta gamma
+gamma
+theta delta zeta eta zeta alpha
+gamma eta eta
+alpha beta alpha
+delta beta theta zeta eps eps
+zeta theta gamma zeta eta
+gamma eta
+gamma theta eta zeta theta gamma
+gamma eta alpha
+alpha eps eta gamma
+eps theta
+theta gamma alpha
+gamma
+alpha eta delta gamma
+gamma gamma zeta zeta beta eps
+delta delta eps theta gamma
+eps eta eps
+alpha gamma beta
+eps eps eta zeta
+zeta eta eps eta
+eps gamma delta theta
+delta delta delta
+delta alpha gamma
+eps alpha gamma theta eta
+alpha theta eta
+eps
+zeta gamma
+delta delta beta
+theta delta delta zeta theta
+gamma delta theta
+zeta zeta eta theta zeta gamma
+beta zeta eps alpha eps delta
+eps delta gamma theta eta beta
+delta
+delta alpha
+beta delta
+eta beta zeta gamma beta
+delta eta alpha beta
+zeta eta theta
+eps delta beta beta gamma
+beta
+beta beta zeta gamma
+zeta alpha delta gamma alpha
+zeta
+zeta delta
+delta zeta gamma eps
+eps eta gamma beta theta
+beta
+gamma delta zeta theta beta
+theta gamma eps beta alpha
+alpha zeta
+alpha
+zeta theta gamma theta zeta
+eps beta theta
+alpha theta theta zeta
+beta eps
+delta alpha gamma eta
+gamma theta eta alpha gamma delta
+theta eta gamma eta
+alpha theta eta eps gamma
+gamma alpha delta
+alpha gamma
+zeta
+delta delta delta theta gamma
+theta eps beta theta
+delta eta beta delta
+eps beta delta
+eta zeta eps gamma
+delta beta
+alpha theta gamma
+zeta gamma
+alpha
+gamma alpha beta eps theta eta
+alpha
+gamma zeta gamma theta alpha theta
+eta zeta eps alpha
+zeta
+gamma eta eta beta eta delta
+delta alpha eta beta zeta beta
+eps zeta beta beta
+beta gamma delta gamma theta theta
+eta beta beta alpha
+gamma
+delta theta eta alpha
+delta eta gamma theta
+beta theta
+theta beta zeta zeta theta eta
+eta eta alpha alpha beta
+gamma
+alpha zeta
+zeta zeta alpha zeta delta
+eta eta eta
+delta beta alpha zeta alpha
+beta gamma theta gamma
+beta
+eta beta eps alpha beta
+theta zeta alpha alpha theta beta
+eta
+eps delta theta eta
+eps alpha zeta zeta gamma theta
+beta
+zeta delta gamma
+theta eps alpha
+gamma
+eps beta delta eps zeta eps
+delta theta theta
+eps eps zeta
+delta theta eps
+eps
+zeta beta zeta
+eta eta
+alpha delta beta eps delta eps
+eps eta eps alpha delta theta
+gamma
+eps beta eps alpha theta theta
+alpha alpha zeta gamma gamma
+zeta beta beta
+alpha delta alpha eta alpha gamma
+alpha delta zeta theta
+eps theta eta alpha eps eps
+delta zeta
+alpha alpha delta eta eta
+delta
+gamma
+eta gamma eps eps delta
+gamma eta
+theta eta gamma eps
+theta theta gamma
+eps beta eps delta
+delta eta eps
+alpha zeta beta beta
+delta delta alpha theta
+delta beta
+eps theta gamma
+eps
+delta eps eps alpha
+eta beta beta gamma
+eta zeta eps eps zeta beta
+eps delta zeta
+eps delta
+zeta beta alpha beta eps alpha
+beta delta
+eta
+gamma zeta gamma
+eta eps beta
+eta theta eta
+theta theta
+eta zeta delta theta gamma theta
+gamma zeta theta
+delta
+zeta alpha beta
+delta
+eta
+alpha
+eps theta beta
+eta
+beta eta beta delta eta
+eta delta eta zeta eps
+eta eta eps alpha delta
+delta eps eta
+gamma eta alpha delta eps theta
+delta delta theta eps alpha beta
+gamma zeta eta
+beta
+eta gamma eta
+theta zeta delta delta
+eps beta
+zeta eps eta
+eta delta alpha
+eps delta theta alpha alpha
+alpha delta
+zeta eta eps beta theta
+eta eps
+alpha delta delta alpha alpha
+zeta alpha zeta eta eps zeta
+eps eta eps gamma delta eps
+eta zeta beta
+gamma eta gamma gamma alpha alpha
+eta theta beta
+delta delta delta theta
+alpha delta alpha beta zeta beta
+gamma theta gamma beta eta
+zeta eps zeta beta alpha eta
+eta gamma alpha
+theta theta eta
+delta zeta delta eps gamma
+delta eta
+zeta zeta zeta delta eps theta
+eps eta zeta zeta theta alpha
+alpha theta
+zeta eta alpha eps
+theta beta gamma theta gamma alpha
+zeta
+alpha gamma eps alpha
+theta
+gamma alpha eps
+beta eta zeta
+eps eps delta
+gamma beta
+delta
+beta zeta
+gamma
+zeta delta beta delta beta gamma
+gamma zeta theta alpha
+delta eps beta
+theta delta
+alpha alpha eta zeta alpha beta
+eps beta delta zeta
+beta alpha alpha theta
+eta gamma theta zeta theta delta
+beta gamma eta delta zeta
+eta
+eps eta gamma delta
+zeta
+beta gamma
+eta eps
+alpha theta delta alpha eps
+alpha
+gamma
+alpha theta beta eps eta eta
+beta eta eta
+delta gamma
+gamma theta gamma
+alpha eta zeta eta gamma
+theta alpha theta eta
+zeta theta zeta
+eta eta theta zeta
+beta beta delta gamma alpha
+beta theta eta beta
+eta
+alpha zeta alpha alpha eps alpha
+alpha gamma alpha theta eta delta
+eta beta
+theta theta alpha alpha
+gamma theta eta gamma eps delta
+theta delta alpha theta delta
+eta theta
+eta gamma theta theta
+delta
+theta eps
+eta
+gamma beta
+zeta gamma
+alpha zeta eps beta gamma
+alpha theta
+eps
+eps eps zeta theta eta
+theta beta theta delta
+eps delta zeta eta delta
+gamma eps delta
+zeta delta theta eps delta
+theta zeta zeta
+zeta theta
+delta theta beta alpha
+beta theta delta delta alpha
+eta beta
+eps delta alpha
+alpha gamma beta
+eta delta eta theta alpha gamma
+zeta beta
+eta alpha beta
+zeta theta
+eta alpha eta delta theta delta
+gamma gamma beta alpha
+theta eps eta eta alpha
+alpha eps beta alpha eta
+theta eps zeta theta theta
+gamma alpha delta theta gamma
+gamma eta theta
+alpha
+alpha delta
+gamma delta delta theta beta eps
+theta gamma alpha beta
+beta theta delta
+eps delta gamma eta zeta
+beta eta delta eta delta beta
+eta
+alpha delta
+zeta
+eps theta eta beta beta
+theta beta gamma eta
+eps alpha zeta theta delta gamma
+delta delta beta zeta beta beta
+alpha
+alpha eps eps alpha zeta
+theta beta alpha beta eta
+alpha theta delta zeta
+delta gamma eta
+alpha beta alpha theta delta gamma
+delta delta beta eta
+beta alpha zeta alpha alpha
+eta
+delta delta zeta zeta alpha eta
+delta delta alpha beta eps
+eta eps zeta beta theta theta
+zeta eta zeta zeta
+zeta zeta
+eps gamma theta gamma eta
+alpha delta eta alpha alpha theta
+theta alpha
+zeta
+eps delta theta
+eta eps theta
+eps beta alpha theta zeta zeta
+gamma gamma beta eps eta
+eta zeta alpha beta
+zeta eps gamma gamma delta
+alpha
+theta theta
+zeta theta eta gamma gamma eta
+theta
+alpha
+beta alpha
+theta beta delta theta
+delta zeta eps
+theta
+beta eps theta zeta
+eta beta gamma
+eta gamma eps alpha gamma theta
+alpha beta beta
+delta zeta alpha eps theta
+eps zeta gamma
+gamma eta delta eta eps
+eps delta eps delta delta
+delta alpha theta zeta delta
+eps zeta eps eta eps alpha
+delta zeta beta zeta eta
+delta theta eta beta eta
+gamma delta
+theta
+zeta gamma eta eps gamma beta
+gamma alpha delta
+theta
+beta eta beta
+zeta gamma
+zeta eps eps alpha
+alpha delta theta eps
+gamma zeta theta gamma
+beta
+theta eta zeta alpha
+zeta delta alpha gamma delta
+beta gamma theta alpha
+beta zeta delta
+delta eps
+theta
+zeta
+alpha
+eps
+eps beta beta delta
+alpha zeta
+beta theta beta eta delta zeta
+theta beta alpha alpha eta zeta
+gamma
+eps eta alpha delta eta
+gamma theta
+beta beta alpha eps
+gamma alpha eps gamma eps eta
+zeta eps beta theta beta
+theta theta

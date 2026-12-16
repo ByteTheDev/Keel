@@ -1,0 +1,26 @@
+fn main() {
+  n := io.read_all().trim().int().unwrap()
+  a := Vec<i64>.new()
+  b := Vec<i64>.new()
+  c := Vec<i64>.new()
+  for i in 0..n {
+    for j in 0..n {
+      a.push((31 * i + 17 * j) % 10)
+      b.push((7 * i + 13 * j) % 10)
+      c.push(0)
+    }
+  }
+  for i in 0..n {
+    for k in 0..n {
+      x := a[i * n + k]
+      for j in 0..n { c[i * n + j] += x * b[k * n + j] }
+    }
+  }
+  sum := 0
+  trace := 0
+  for i in 0..n {
+    trace += c[i * n + i]
+    for j in 0..n { sum += c[i * n + j] }
+  }
+  print("{sum} {trace}")
+}

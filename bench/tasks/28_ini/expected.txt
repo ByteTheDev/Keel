@@ -1,0 +1,12 @@
+line 12: syntax error
+line 13: syntax error
+line 14: syntax error
+line 18: syntax error
+db.password=a=b=c
+db.user=admin
+debug=true
+name=demo
+server.empty=
+server.host=example.com
+server.port=9090
+server.timeout=30

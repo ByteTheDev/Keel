@@ -1,0 +1,5 @@
+data/a.txt: 4 lines, 6 words, 38 bytes
+data/missing.txt: not found
+data/b.txt: 0 lines, 3 words, 19 bytes
+data/empty.txt: 0 lines, 0 words, 0 bytes
+nope/x.txt: not found

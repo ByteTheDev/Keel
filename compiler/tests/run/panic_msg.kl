@@ -1,0 +1,11 @@
+// exit: 101
+// stderr: panic: bad value 42 in [1, 2] at panic_msg.kl:5:5
+fn check(x i64, ctx Vec<i64>) {
+  if x > 10 {
+    panic("bad value {x} in {ctx}")
+  }
+}
+fn main() {
+  check(1, [])
+  check(42, [1, 2])
+}

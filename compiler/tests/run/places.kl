@@ -1,0 +1,81 @@
+// Nested places, mut params, own params, moves, loops with break/continue, views.
+struct Inner { tags Vec<Str>, n i64 }
+struct Outer { name Str, inner Inner, items Vec<Inner> }
+
+fn rename(mut o Outer, own name Str) { o.name = name }
+fn bump_all(mut items Vec<Inner>) +alloc {
+  for i in 0..items.len() { items[i].n += 10 }
+}
+fn consume(own o Outer) i64 { o.inner.n + o.items.len() }
+fn sum(v []u8) i64 {
+  t := 0
+  for b in v { t += i64(b) }
+  t
+}
+
+fn find_first_neg(v Vec<i64>) i64 {
+  i := 0
+  found := -1
+  while i < v.len() {
+    if v[i] >= 0 {
+      i += 1
+      continue
+    }
+    found = i
+    break
+  }
+  found
+}
+
+fn main() {
+  o := Outer{name: "a", inner: Inner{tags: ["t1"], n: 1}, items: []}
+  o.inner.tags.push("t2")
+  o.inner.n *= 5
+  o.items.push(Inner{tags: [], n: 0})
+  o.items.push(o.inner.copy())
+  o.items[0].tags.push("first")
+  rename(mut o, "b")
+  bump_all(mut o.items)
+  print("{o.name} {o.inner.n} {o.inner.tags} {o.items[0].tags} {o.items[1].n} {o.items[0].n}")
+  snapshot := o.copy()
+  o.items[1].tags[0] = "changed"
+  print("{snapshot.items[1].tags} {o.items[1].tags}")
+  total := consume(own o)
+  print(total)
+  o = snapshot.copy()
+  print(o.name)
+  buf := "abcdef".bytes()
+  view h in buf[0..3] {
+    print("{h.len()} {h[0]} {sum(h)}")
+  }
+  view mut t in buf[3..] {
+    t[0] = 'D'
+    t.reverse()
+  }
+  print(buf[..].text().or("?"))
+  n := view x in o.inner { x.n + 1 }
+  print(n)
+  view mut e in o.items[0] {
+    e.n = 77
+    e.tags.clear()
+  }
+  print("{o.items[0].n} {o.items[0].tags}")
+  print("{find_first_neg([1, 2, -3, -4])} {find_first_neg([1])}")
+  outer_hits := 0
+  for i in 0..5 {
+    for j in 0..5 {
+      if j > i { break }
+      if (i + j) % 2 == 1 { continue }
+      outer_hits += 1
+    }
+  }
+  print(outer_hits)
+  k := 0
+  while true {
+    k += 1
+    if k == 3 { break }
+  }
+  print(k)
+  names := ["x", "y"]
+  for s in own names { print(s) }
+}

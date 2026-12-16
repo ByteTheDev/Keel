@@ -1,0 +1,16 @@
+// Process environment.
+
+// Command-line arguments; args()[0] is the program name.
+extern "rt" fn args() Vec<Str> +io
+
+extern "rt" fn _env(k Str, mut ok bool) Str +io
+
+// Reads an environment variable.
+fn env(k Str) ?Str +io {
+  ok := false
+  v := _env(k, mut ok)
+  if ok { v } else { None }
+}
+
+// Exits the process immediately with a status code.
+extern "rt" fn exit(code i64) Never +io

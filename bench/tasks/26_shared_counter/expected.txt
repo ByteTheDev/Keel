@@ -1,0 +1,10 @@
+black 154
+blue 157
+cyan 166
+green 135
+grey 170
+magenta 164
+pink 186
+red 158
+white 154
+yellow 159

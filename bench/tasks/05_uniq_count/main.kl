@@ -1,0 +1,18 @@
+struct Entry {
+  line Str
+  n i64
+}
+
+fn before(a Entry, b Entry) bool {
+  if a.n != b.n { return a.n > b.n }
+  a.line < b.line
+}
+
+fn main() {
+  counts := Map<Str, i64>.new()
+  for l in io.read_all().lines() { counts[l] = counts.get(l).or(0) + 1 }
+  es := Vec<Entry>.new()
+  for l, n in counts { es.push(Entry{line: l.copy(), n}) }
+  es.sort_by(before)
+  for e in es { print("{e.n} {e.line}") }
+}

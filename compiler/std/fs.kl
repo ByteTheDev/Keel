@@ -1,0 +1,63 @@
+// Files. Paths are Str; errors are Error values (NotFound, Denied, Other).
+
+extern "rt" fn _read(path Str, mut err i64) Str +fs
+extern "rt" fn _write(path Str, data Str, append bool, mut err i64) +fs
+extern "rt" fn _read_bytes(path Str, mut err i64) Vec<u8> +fs
+extern "rt" fn _write_bytes(path Str, data []u8, mut err i64) +fs
+extern "rt" fn _remove(path Str, mut err i64) +fs
+extern "rt" fn _list(dir Str, mut err i64) Vec<Str> +fs
+
+// Reads a whole file.
+fn read(path Str) Str !Error +fs {
+  err := 0
+  s := _read(path, mut err)
+  if err != 0 { return Err(_ioerr(err, path)) }
+  s
+}
+
+// Writes data to a file, replacing it.
+fn write(path Str, data Str) !Error +fs {
+  err := 0
+  _write(path, data, false, mut err)
+  if err != 0 { return Err(_ioerr(err, path)) }
+}
+
+// Appends data to a file, creating it if needed.
+fn append(path Str, data Str) !Error +fs {
+  err := 0
+  _write(path, data, true, mut err)
+  if err != 0 { return Err(_ioerr(err, path)) }
+}
+
+// Reads a whole file as bytes.
+fn read_bytes(path Str) Vec<u8> !Error +fs {
+  err := 0
+  b := _read_bytes(path, mut err)
+  if err != 0 { return Err(_ioerr(err, path)) }
+  b
+}
+
+// Writes bytes to a file, replacing it.
+fn write_bytes(path Str, data []u8) !Error +fs {
+  err := 0
+  _write_bytes(path, data, mut err)
+  if err != 0 { return Err(_ioerr(err, path)) }
+}
+
+// Reports whether a path exists.
+extern "rt" fn exists(path Str) bool +fs
+
+// Deletes a file.
+fn remove(path Str) !Error +fs {
+  err := 0
+  _remove(path, mut err)
+  if err != 0 { return Err(_ioerr(err, path)) }
+}
+
+// Lists the entries of a directory (sorted, without . and ..).
+fn list(dir Str) Vec<Str> !Error +fs {
+  err := 0
+  v := _list(dir, mut err)
+  if err != 0 { return Err(_ioerr(err, dir)) }
+  v
+}

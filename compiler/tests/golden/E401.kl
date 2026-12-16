@@ -1,0 +1,3 @@
+fn f(s Str) i64 { s }
+
+fn main() { print(f("x")) }

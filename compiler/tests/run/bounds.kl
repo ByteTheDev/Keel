@@ -1,0 +1,7 @@
+// exit: 101
+// stderr: panic: index 3 out of range for length 3
+fn main() {
+  v := [1, 2, 3]
+  i := v.len()
+  print(v[i])
+}

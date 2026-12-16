@@ -1,0 +1,6 @@
+enum A { Same, Other }
+enum B { Same, Else }
+
+fn main() {
+  x := Same
+}

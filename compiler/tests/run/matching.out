@@ -1,0 +1,13 @@
+(2 + 3 * -(-4)) = 14
+word hi
+long word hello
+bit
+int 7
+additive
+sym 42
+end
+perfect A below invalid
+deep 3
+24
+moved
+true Add(Num(2), Mul(Num(3), Neg(Num(-4))))
