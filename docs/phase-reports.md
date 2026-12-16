@@ -417,3 +417,31 @@ the language where the 30 solutions spent tokens on ceremony, then rewrote the K
 * A function signature no longer shows whether it allocates.
 * `wc` got slower (0.013 s → 0.023 s) because `words()` builds a list where the old solution
   counted in place; other timed tasks are unchanged or within noise.
+
+## Phase H: second token pass, Windows, installers
+
+### Language
+
+Result: 7,596 → 6,598 tokens over the 30 solutions (-13%); Keel is now 0.68× Rust and 0.69× Go.
+[BENCHMARK.md](../BENCHMARK.md#token-reduction) lists the changes. Where they live:
+
+* **Parser only:** top-level statements (an implicit `main`), `i++`, `if x := e`, `while x := e`,
+  `??`, range comparisons, `in`, `for i in n`, `{}`, `print(a, b)`. They desugar to `match`, calls
+  and assignments, so later passes know nothing about them.
+* **Optional `()`:** the type checker records the places where a name resolved to a method or a
+  parameterless function, and `desugar::finish` inserts the calls before the effect pass.
+* **Implicit copies:** the ownership checker tries each unmarked use of plain data as a move and
+  turns it into a copy when the move would be an error, repeating per function until nothing
+  changes. Values with a handle or a type parameter inside keep the old rules, since copying them
+  is observable (a second sender keeps a channel open) or impossible.
+
+### Windows and installers
+
+* The runtime builds with mingw-w64: binary stdio, UTF-8 arguments, paths and console, Winsock,
+  and a test runner that re-executes itself where Linux forks.
+* `keel` finds a C compiler in `KEEL_CC`, then `../toolchain/bin/gcc` next to itself, then `CC`,
+  then PATH. SQLite is compiled in only for programs that use `db`.
+* `installer/windows/build.ps1` builds a setup.exe (Inno Setup, per user, no administrator rights)
+  with a trimmed, hash-pinned w64devkit gcc and a static SQLite. `installer/install.sh` and
+  `installer/install.ps1` download a release and check its SHA-256.
+  `.github/workflows/release.yml` builds, tests and publishes all of them for a `v*` tag.

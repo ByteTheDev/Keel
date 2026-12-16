@@ -65,7 +65,7 @@ pub fn load(inputs: &[Input], diags: &mut Diags) -> Program {
         files.push(r.file);
         comments.push(r.comments);
     }
-    crate::desugar::run(&mut files);
+    crate::desugar::run(&mut files, &ids);
     resolve::build(sm, files, comments, ids, diags)
 }
 
@@ -85,7 +85,7 @@ pub struct Checked {
 
 /// Runs every front-end pass: parsing, name resolution, types, effects and ownership.
 pub fn check(inputs: &[Input], diags: &mut Diags) -> Checked {
-    let program = load(inputs, diags);
+    let mut program = load(inputs, diags);
     // Syntax errors stop checking (as in Go): later passes would only see the parser's
     // recovery and report noise. E003s caused by a bad token just before are dropped too.
     if diags.list.iter().any(|d| d.code.starts_with("E0")) {
@@ -98,10 +98,11 @@ pub fn check(inputs: &[Input], diags: &mut Diags) -> Checked {
         });
         return Checked { program, info: crate::typeck::TypeInfo::default() };
     }
-    let info = crate::typeck::check(&program, diags);
+    let mut info = crate::typeck::check(&program, diags);
     if !diags.has_errors() {
+        crate::desugar::finish(&mut program, &mut info);
         crate::effects::check(&program, &info, diags);
-        crate::ownck::check(&program, &info, diags);
+        info.autocopies = crate::ownck::check(&program, &info, diags);
     }
     Checked { program, info }
 }
@@ -167,8 +168,39 @@ fn fnv(s: &[u8]) -> u64 {
     h
 }
 
-fn c_compiler() -> String {
-    std::env::var("KEEL_CC").or_else(|_| std::env::var("CC")).unwrap_or_else(|_| "cc".into())
+/// The C compiler: `KEEL_CC`, the one installed next to keel (`toolchain/bin/gcc`, which the
+/// Windows installer provides), `CC`, or the first of cc, gcc and clang on PATH.
+pub fn c_compiler() -> String {
+    if let Ok(c) = std::env::var("KEEL_CC") {
+        return c;
+    }
+    let gcc = format!("gcc{}", std::env::consts::EXE_SUFFIX);
+    if let Some(root) = std::env::current_exe().ok().and_then(|e| e.canonicalize().ok()).and_then(|e| Some(e.parent()?.parent()?.to_path_buf())) {
+        let c = root.join("toolchain").join("bin").join(gcc);
+        if c.is_file() {
+            // without the \\?\ prefix, which gcc cannot use to find its own files
+            return c.display().to_string().trim_start_matches(r"\\?\").to_string();
+        }
+    }
+    if let Ok(c) = std::env::var("CC") {
+        return c;
+    }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    ["cc", "gcc", "clang"]
+        .iter()
+        .find(|c| std::env::split_paths(&path).any(|d| d.join(format!("{}{}", c, std::env::consts::EXE_SUFFIX)).is_file()))
+        .unwrap_or(&"cc")
+        .to_string()
+}
+
+/// The file an executable named `out` is written to (`.exe` on Windows).
+pub fn exe_path(out: &str) -> std::path::PathBuf {
+    let suffix = std::env::consts::EXE_SUFFIX;
+    if suffix.is_empty() || out.to_lowercase().ends_with(suffix) {
+        out.into()
+    } else {
+        format!("{}{}", out, suffix).into()
+    }
 }
 
 const CFLAGS: &[&str] = &["-std=c11", "-O2", "-fno-strict-aliasing", "-fwrapv"];
@@ -193,7 +225,17 @@ fn cflags() -> Vec<String> {
 
 fn run_cc(args: &[String]) -> Result<(), String> {
     let cc = c_compiler();
-    let out = std::process::Command::new(&cc).args(args).output().map_err(|e| format!("cannot run C compiler '{}': {}", cc, e))?;
+    let mut cmd = std::process::Command::new(&cc);
+    // gcc on Windows loads DLLs and tools from its own directory
+    if let Some(dir) = std::path::Path::new(&cc).parent().filter(|d| cfg!(windows) && d.is_dir()) {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        if let Ok(p) = std::env::join_paths(std::iter::once(dir.to_path_buf()).chain(std::env::split_paths(&path))) {
+            cmd.env("PATH", p);
+        }
+    }
+    let out = cmd.args(args).output().map_err(|e| {
+        format!("cannot run C compiler '{}': {}\nkeel needs a C compiler (gcc or clang) on PATH, or its path in KEEL_CC", cc, e)
+    })?;
     if !out.status.success() {
         return Err(format!("C compiler failed ({}):\n{}", cc, String::from_utf8_lossy(&out.stderr)));
     }
@@ -224,10 +266,8 @@ fn runtime_dir() -> Result<std::path::PathBuf, String> {
     for (n, s) in RT_FILES {
         std::fs::write(tmp.join(n), s).map_err(|e| e.to_string())?;
     }
-    for n in ["core", "net", "db"] {
-        let mut args = cflags();
-        args.extend(["-c".into(), tmp.join(format!("{}.c", n)).display().to_string(), "-o".into(), tmp.join(format!("{}.o", n)).display().to_string()]);
-        run_cc(&args)?;
+    for n in ["core", "net"] {
+        compile_rt(&tmp, n)?;
     }
     std::fs::write(tmp.join("done"), "").map_err(|e| e.to_string())?;
     if std::fs::rename(&tmp, &dir).is_err() {
@@ -235,6 +275,22 @@ fn runtime_dir() -> Result<std::path::PathBuf, String> {
         let _ = std::fs::remove_dir_all(&tmp);
     }
     Ok(dir)
+}
+
+fn compile_rt(dir: &std::path::Path, name: &str) -> Result<(), String> {
+    // write under a unique name, then rename: another process may be doing the same
+    let tmp = dir.join(format!("{}-{}-{:?}.o", name, std::process::id(), std::thread::current().id()).replace(['(', ')'], ""));
+    let mut args = cflags();
+    args.extend(["-c".into(), dir.join(format!("{}.c", name)).display().to_string(), "-o".into(), tmp.display().to_string()]);
+    run_cc(&args)?;
+    let o = dir.join(format!("{}.o", name));
+    if std::fs::rename(&tmp, &o).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        if !o.exists() {
+            return Err(format!("cannot write {}", o.display()));
+        }
+    }
+    Ok(())
 }
 
 /// Compiles generated C into an executable at `out`.
@@ -252,6 +308,10 @@ pub fn compile_c(src: &str, link: &Link, out: &std::path::Path) -> Result<(), St
     args.push(rt.join("core.o").display().to_string());
     args.push(rt.join("net.o").display().to_string());
     if link.db {
+        // only programs that use `db` need SQLite's headers
+        if !rt.join("db.o").exists() {
+            compile_rt(&rt, "db")?;
+        }
         args.push(rt.join("db.o").display().to_string());
     }
     args.extend(["-o".into(), out.display().to_string()]);
@@ -259,6 +319,13 @@ pub fn compile_c(src: &str, link: &Link, out: &std::path::Path) -> Result<(), St
     args.extend(["-lpthread".into(), "-lm".into()]);
     if link.db {
         args.push("-lsqlite3".into());
+    }
+    if cfg!(windows) {
+        // self-contained executables with the same 8 MB main stack as Linux
+        args.extend(["-lws2_32", "-static", "-Wl,--stack,8388608"].iter().map(|s| s.to_string()));
+        if std::env::var("KEEL_SANITIZE").is_err() && !c_compiler().contains("clang") {
+            args.push("-s".into());
+        }
     }
     let r = run_cc(&args);
     if r.is_ok() && std::env::var("KEEL_KEEP_C").is_err() {

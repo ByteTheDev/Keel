@@ -1,17 +1,15 @@
-fn main() {
-  n := input().trim().int()!
-  composite := [false; n + 1]
-  count := 0
-  sum := 0
-  for p in 2..n + 1 {
-    if composite[p] { continue }
-    count += 1
-    sum += p
-    m := p * p
-    while m <= n {
-      composite[m] = true
-      m += p
-    }
+n := input.int!
+composite := [false; n + 1]
+count := 0
+sum := 0
+for p in 2..n + 1 {
+  if composite[p] { continue }
+  count++
+  sum += p
+  m := p * p
+  while m <= n {
+    composite[m] = true
+    m += p
   }
-  print("{count} {sum}")
 }
+print(count, sum)

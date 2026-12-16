@@ -96,6 +96,11 @@ pub enum T {
     CaretEq,
     ShlEq,
     ShrEq,
+    /// `x++` / `x--`, only at the end of a statement
+    PlusPlus,
+    MinusMinus,
+    /// `a ?? b`, with spaces around it (`??T` is a nested option)
+    QQ,
     Newline,
     Eof,
 }
@@ -198,6 +203,9 @@ impl T {
             T::CaretEq => "^=",
             T::ShlEq => "<<=",
             T::ShrEq => ">>=",
+            T::PlusPlus => "++",
+            T::MinusMinus => "--",
+            T::QQ => "??",
             _ => "?",
         }
     }
@@ -215,6 +223,8 @@ impl T {
                 | T::RBracket
                 | T::RBrace
                 | T::Question
+                | T::PlusPlus
+                | T::MinusMinus
                 | T::Underscore
                 | T::Break
                 | T::Continue
@@ -230,7 +240,7 @@ impl T {
         )
     }
     fn continues(&self) -> bool {
-        matches!(self, T::Dot | T::AndAnd | T::OrOr | T::Else)
+        matches!(self, T::Dot | T::AndAnd | T::OrOr | T::QQ | T::Else)
     }
 }
 
@@ -283,6 +293,12 @@ impl<'a, 'd> Lexer<'a, 'd> {
     }
     fn peek(&self, k: usize) -> u8 {
         *self.s.get(self.i + k).unwrap_or(&0)
+    }
+    /// Nothing but spaces or a comment is left of the statement after `k` more bytes.
+    fn ends_stmt(&self, k: usize) -> bool {
+        let rest = &self.s[(self.i + k).min(self.s.len())..];
+        let n = rest.iter().take_while(|c| matches!(c, b' ' | b'\t' | b'\r')).count();
+        matches!(rest.get(n), None | Some(b'\n' | b'}' | b',')) || rest[n..].starts_with(b"//")
     }
     /// The last token is a postfix `!` (unwrap): it directly follows an operand.
     fn postfix_bang_last(&self) -> bool {
@@ -412,6 +428,9 @@ impl<'a, 'd> Lexer<'a, 'd> {
             (b'&', b'=', _) => (T::AmpEq, 2),
             (b'|', b'=', _) => (T::PipeEq, 2),
             (b'^', b'=', _) => (T::CaretEq, 2),
+            (b'+', b'+', _) if self.ends_stmt(2) => (T::PlusPlus, 2),
+            (b'-', b'-', _) if self.ends_stmt(2) => (T::MinusMinus, 2),
+            (b'?', b'?', b' ' | b'\n' | b'\r') if self.i > 0 && self.s[self.i - 1].is_ascii_whitespace() => (T::QQ, 2),
             (b'(', _, _) => (T::LParen, 1),
             (b')', _, _) => (T::RParen, 1),
             (b'{', _, _) => (T::LBrace, 1),

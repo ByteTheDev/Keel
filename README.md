@@ -5,10 +5,40 @@
 # Keel
 Kill us a programming language meant for the AI agent era. It’s supposed to cut down token used by a lot while being memory safe like rust builds entirely in low level C.
 
-## Build and run
+```keel
+seen := {}
+for w in input.words { seen[w.lower] += 1 }
+for w, n in seen { if n > 1 { print(w, n) } }
+```
 
-Requirements: Rust (stable), a C11 compiler (`cc`), pthreads; SQLite 3 for programs that use
-`db`.
+## Install
+
+**Windows:** run `keel-windows-x64-setup.exe` from the
+[latest release](https://github.com/ByteTheDev/Keel/releases/latest), or in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/ByteTheDev/Keel/main/installer/install.ps1 | iex
+```
+
+It needs no administrator rights and brings its own C compiler and SQLite. Uninstall it from
+Settings > Apps.
+
+**Linux and macOS** (a C compiler must be installed; SQLite 3 for programs that use `db`):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ByteTheDev/Keel/main/installer/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/ByteTheDev/Keel/main/installer/install.sh | sh -s -- --uninstall
+```
+
+Then `keel run hello.kl`.
+
+**Releasing:** push a tag `vX.Y.Z` that matches `compiler/Cargo.toml`. To build the Windows setup
+program locally: `pwsh installer/windows/build.ps1` (writes `dist/`).
+
+## Build from source
+
+Requirements: Rust (stable), a C11 compiler (`cc`; on Windows mingw-w64 gcc), pthreads; SQLite 3
+for programs that use `db`.
 
 ```sh
 cd compiler && cargo build --release

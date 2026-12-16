@@ -1,24 +1,15 @@
-fn main() {
-  data := input()
-  out := ""
-  off := 0
-  while off < data.len() {
-    out.push(fmt.zpad(fmt.hex(off), 8))
-    for i in off..off + 16 {
-      if i < data.len() {
-        out.push(" " + fmt.zpad(fmt.hex(int(data[i])), 2))
-      } else {
-        out.push("   ")
-      }
-    }
-    out.push("  |")
-    for i in off..(off + 16).min(data.len()) {
-      c := data[i]
-      out.push_byte(if c >= 32 && c <= 126 { c } else { '.' })
-    }
-    out.push("|\n")
-    off += 16
+data := input()
+out := ""
+off := 0
+while off < data.len {
+  out += fmt.zpad(fmt.hex(off), 8)
+  for i in off..off + 16 { out += if i < data.len { " " + fmt.zpad(fmt.hex(int(data[i])), 2) } else { "   " } }
+  out += "  |"
+  for i in off..(off + 16).min(data.len) {
+    c := data[i]
+    out.push_byte(if 32 <= c <= 126 { c } else { '.' })
   }
-  out.push(fmt.zpad(fmt.hex(data.len()), 8) + "\n")
-  io.write(out)
+  out += "|\n"
+  off += 16
 }
+print(out + fmt.zpad(fmt.hex(data.len), 8))

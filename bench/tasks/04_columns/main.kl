@@ -1,24 +1,16 @@
-fn main() {
-  rows := []
-  widths := []
-  for line in input().lines() {
-    f := line.words()
-    if f.is_empty() { continue }
-    for i in 0..f.len() {
-      if i == widths.len() { widths.push(0) }
-      widths[i] = widths[i].max(f[i].len())
-    }
-    rows.push(own f)
+rows := []
+widths := []
+for line in input.lines {
+  f := line.words
+  if f.is_empty { continue }
+  for i, w in f {
+    if i == widths.len { widths.push(0) }
+    widths[i] = widths[i].max(w.len)
   }
-  for r in rows {
-    out := ""
-    for i in 0..r.len() {
-      if i + 1 == r.len() {
-        out.push(r[i])
-      } else {
-        out.push(fmt.pad(r[i], widths[i]) + "  ")
-      }
-    }
-    print(out)
-  }
+  rows.push(f)
+}
+for r in rows {
+  out := ""
+  for i, w in r { out += if i + 1 == r.len { w } else { fmt.pad(w, widths[i]) + "  " } }
+  print(out)
 }

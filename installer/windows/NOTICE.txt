@@ -1,0 +1,13 @@
+The "toolchain" folder is a subset of w64devkit (https://github.com/skeeto/w64devkit), used
+unmodified by keel to compile and link programs:
+
+  GCC, GNU Binutils      GNU General Public License v3; GCC's runtime libraries also have the
+                         GCC Runtime Library Exception, so programs you build are not affected.
+  Mingw-w64 runtime      permissive licenses, see COPYING.MinGW-w64-runtime.txt
+
+The complete corresponding source code is the file source.tar of the w64devkit release named in
+VERSION.txt: https://github.com/skeeto/w64devkit/releases
+License texts: https://www.gnu.org/licenses/gpl-3.0.txt
+               https://www.gnu.org/licenses/gcc-exception-3.1.html
+
+SQLite (lib\libsqlite3.a, include\sqlite3.h) is in the public domain.

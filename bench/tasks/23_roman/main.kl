@@ -10,7 +10,7 @@ fn to_roman(n int) Str {
   left := n
   for t in table() {
     while left >= t.v {
-      out.push(t.s)
+      out += t.s
       left -= t.v
     }
   }
@@ -23,21 +23,19 @@ fn from_roman(s Str) ?int {
   for t in table() {
     while s[i..].starts_with(t.s) {
       n += t.v
-      i += t.s.len()
+      i += t.s.len
     }
   }
-  if i != s.len() || n == 0 || n > 3999 || to_roman(n) != s { return None }
+  if i != s.len || n == 0 || n > 3999 || to_roman(n) != s { return None }
   n
 }
 
-fn main() {
-  for line in input().lines() {
-    match line.int() {
-      Some(n) => print(if n >= 1 && n <= 3999 { to_roman(n) } else { "error" })
-      None => match from_roman(line) {
-        Some(n) => print(n)
-        None => print("error")
-      }
-    }
+for line in input.lines {
+  if n := line.int {
+    print(if 1 <= n <= 3999 { to_roman(n) } else { "error" })
+  } else if n := from_roman(line) {
+    print(n)
+  } else {
+    print("error")
   }
 }

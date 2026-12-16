@@ -331,6 +331,7 @@ void rt__out(int64_t fd, KStr s, KLoc l);
 KStr rt__strerror(int64_t code, KLoc l);
 int64_t rt_Str_len(KStr self, KLoc l);
 int64_t rt__str_find(KStr s, KStr sub, KLoc l);
+int64_t rt_Str_count(KStr self, KStr sub, KLoc l);
 bool rt_Str_starts_with(KStr self, KStr p, KLoc l);
 bool rt_Str_ends_with(KStr self, KStr p, KLoc l);
 KStr rt_Str_trim(KStr self, KLoc l);

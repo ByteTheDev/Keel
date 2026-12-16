@@ -1,21 +1,19 @@
 struct Entry { n int, w Str }
 
-fn main() {
-  text := input()
-  counts := Map.new()
-  i := 0
-  while i < text.len() {
-    j := i
-    while j < text.len() && text[j].is_alpha() { j += 1 }
-    if j > i {
-      counts[text[i..j].lower()] += 1
-      i = j
-    } else {
-      i += 1
-    }
+text := input()
+counts := {}
+i := 0
+while i < text.len {
+  j := i
+  while j < text.len && text[j].is_alpha { j++ }
+  if j > i {
+    counts[text[i..j].lower]++
+    i = j
+  } else {
+    i++
   }
-  es := []
-  for w, n in counts { es.push(Entry(-n, w.copy())) }
-  es.sort()
-  for k in 0..es.len().min(10) { print("{-es[k].n} {es[k].w}") }
 }
+es := []
+for w, n in counts { es.push(Entry(-n, w)) }
+es.sort
+for k in es.len.min(10) { print(-es[k].n, es[k].w) }

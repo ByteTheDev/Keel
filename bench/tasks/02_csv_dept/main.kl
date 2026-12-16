@@ -1,26 +1,19 @@
 struct Dept { count, total int }
 
-fn main() {
-  depts := Map.new()
-  lines := input().lines()
-  for i in 1..lines.len() {
-    if lines[i].is_empty() { continue }
-    f := lines[i].split(",")
-    salary := if f.len() == 3 { f[2].int() } else { None }
-    match salary {
-      None => print("line {i + 1}: bad row")
-      Some(s) => {
-        d := depts.get(f[1]).or(Dept(0, 0))
-        d.count += 1
-        d.total += s
-        depts[f[1]] = d
-      }
-    }
+depts := {}
+for i, line in input.lines {
+  if i == 0 || line.is_empty { continue }
+  f := line.split(",")
+  if s := if f.len == 3 { f[2].int } else { None } {
+    d := depts.get(f[1]) ?? Dept(0, 0)
+    d.count++
+    d.total += s
+    depts[f[1]] = d
+  } else {
+    print("line {i + 1}: bad row")
   }
-  names := depts.keys()
-  names.sort()
-  for n in names {
-    d := depts[n]
-    print("{n} {d.count} {d.total} {d.total / d.count}")
-  }
+}
+for n in depts.keys.sorted {
+  d := depts[n]
+  print(n, d.count, d.total, d.total / d.count)
 }
