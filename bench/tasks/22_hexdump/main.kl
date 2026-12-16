@@ -1,12 +1,12 @@
 fn main() {
-  data := io.read_all()
+  data := input()
   out := ""
   off := 0
   while off < data.len() {
     out.push(fmt.zpad(fmt.hex(off), 8))
     for i in off..off + 16 {
       if i < data.len() {
-        out.push(" " + fmt.zpad(fmt.hex(i64(data[i])), 2))
+        out.push(" " + fmt.zpad(fmt.hex(int(data[i])), 2))
       } else {
         out.push("   ")
       }

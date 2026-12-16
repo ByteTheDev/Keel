@@ -17,3 +17,13 @@ Fixes were applied from the diagnostic's `fix` field where it had one.
 | 23_roman | all three | 1 | **wrong output, same in every language**: `MMMM` accepted as 4000 (the spec says error). The cross-language check cannot catch a misreading shared by all three; manual review did | added `n > 3999` to the canonical check |
 | 27_file_report | keel | 1 | **wrong output**: assumed `os.args()` excludes the program path (it includes it, like C/Rust/Go; the spec did not say) | iterate from index 1; SPEC §17 now documents `args()[0]` |
 | 30_levenshtein | keel | 1 | E105 `[]i64 has no method 'swap_with'` (an invented API) | swap the two rows with three moves through a temporary |
+
+## Token-reduction rewrite
+
+The Keel solutions were rewritten to use the new forms (implicit allocation, `int`, grouped
+parameters, positional struct construction, `x!`, `[x; n]`, `m[k] += 1`, implicit `Err`, struct
+ordering, `Heap`, `words()`, `input()`, `fmt.base64`). Rust and Go were not touched.
+
+| Task | Lang | Attempt | Problem | Fix |
+|------|------|---|---------|-----|
+| 27_file_report | keel | 1 | **wrong output**: counted lines with `s.lines().len()`, which differs from counting `\n` bytes when the file does not end in a newline | count `\n` bytes as before |

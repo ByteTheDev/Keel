@@ -177,9 +177,22 @@ pub fn is_show(p: &Program, info: &TypeInfo, t: &Ty) -> bool {
     pred(p, &info.boxed, t, Pred::Show, &mut vec![])
 }
 pub fn is_ord(p: &Program, t: &Ty) -> bool {
+    is_ord_d(p, t, 0)
+}
+fn is_ord_d(p: &Program, t: &Ty, depth: u32) -> bool {
     match t {
         Ty::Int(_) | Ty::Float(_) | Ty::Str | Ty::Err | Ty::Never => true,
         Ty::Param(id) => param_has(p, *id, Builtin::Ord),
+        // structs compare field by field, in declaration order
+        Ty::Adt(id, args) => {
+            let a = p.adt(*id);
+            match &a.kind {
+                AdtKind::Struct(fs) => {
+                    depth < 8 && !fs.is_empty() && fs.iter().all(|(_, ft)| is_ord_d(p, &subst_list(ft, &a.params, args), depth + 1))
+                }
+                AdtKind::Enum(_) => false,
+            }
+        }
         _ => false,
     }
 }
@@ -865,6 +878,12 @@ impl<'a> Checker<'a> {
                 let wrappable = !matches!(t, Ty::Var(_)) || self.cx.inf.kind(&t) != Some(VK::Any);
                 if wrappable && self.cx.inf.try_unify(&t, inner) {
                     return true;
+                }
+                // `return Invalid("..")` in a `T !E` function is `Err(..)` when it cannot be an Ok
+                if let Ty::Res(_, err) = &w {
+                    if !matches!(t, Ty::Var(_)) && self.cx.inf.try_unify(&t, err) {
+                        return true;
+                    }
                 }
             }
             Ty::Slice(inner) => {
@@ -3203,8 +3222,11 @@ mod tests {
 
     #[test]
     fn bounds_are_checked_at_instantiation() {
-        let src = "struct P { x i64 }\nfn m<T: Ord>(a T) T { a.copy() }\nfn main() { m(P{x: 1}) }\n";
+        let src = "struct P { x Vec<i64> }\nfn m<T: Ord>(a T) T { a.copy() }\nfn main() { m(P{x: []}) }\n";
         assert!(check_src(src).1.contains(&"E407"));
+        // structs of ordered fields are ordered (field by field)
+        let src = "struct P { x i64 }\nfn m<T: Ord>(a T) T { a.copy() }\nfn main() { m(P{x: 1}) }\n";
+        assert!(check_src(src).1.is_empty());
     }
 
     #[test]

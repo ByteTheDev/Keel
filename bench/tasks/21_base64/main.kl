@@ -1,25 +1,4 @@
 fn main() {
-  data := io.read_all()
-  abc := "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-  out := ""
-  col := 0
-  i := 0
-  while i < data.len() {
-    n := (data.len() - i).min(3)
-    b1 := if n > 1 { i64(data[i + 1]) } else { 0 }
-    b2 := if n > 2 { i64(data[i + 2]) } else { 0 }
-    v := i64(data[i]) << 16 | b1 << 8 | b2
-    out.push_byte(abc[v >> 18 & 63])
-    out.push_byte(abc[v >> 12 & 63])
-    out.push_byte(if n > 1 { abc[v >> 6 & 63] } else { '=' })
-    out.push_byte(if n > 2 { abc[v & 63] } else { '=' })
-    i += 3
-    col += 4
-    if col == 76 {
-      out.push_byte('\n')
-      col = 0
-    }
-  }
-  if col > 0 { out.push_byte('\n') }
-  io.write(out)
+  enc := fmt.base64(input())
+  for i in 0..(enc.len() + 75) / 76 { print(enc[i * 76..(i * 76 + 76).min(enc.len())]) }
 }

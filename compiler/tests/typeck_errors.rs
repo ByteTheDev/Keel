@@ -134,8 +134,9 @@ fn private_names() {
 fn effects() {
     let ds = diags("fn f() { print(1) }\nfn main() { f() }\n");
     assert!(ds.iter().any(|d| d.starts_with("E301") && d.ends_with("fix:  +io")), "{:?}", ds);
-    expect("fn f(n i64) Str { \"n={n}\" }\nfn main() {}\n", "E301");
-    expect("fn f(mut v Vec<i64>) { v[0] = 1 }\nfn main() {}\n", "E301");
+    // allocation is implicit
+    clean("fn f(n i64) Str { \"n={n}\" }\nfn main() {}\n");
+    clean("fn f(mut v Vec<i64>) { v[0] = 1 }\nfn main() {}\n");
     clean("fn f(mut v Vec<i64>) +alloc { v[0] = 1 }\nfn main() {}\n");
     expect("extern \"c\" fn labs(x i64) i64\nfn f() i64 { unsafe { labs(1) } reason \"ok\" }\nfn main() {}\n", "E302");
     expect("extern \"c\" fn labs(x i64) i64\nfn main() {\n  x := labs(1)\n}\n", "E303");

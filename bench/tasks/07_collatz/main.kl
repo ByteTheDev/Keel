@@ -1,4 +1,4 @@
-fn steps(start i64) i64 {
+fn steps(start int) int {
   n := start
   k := 0
   while n != 1 {
@@ -9,7 +9,7 @@ fn steps(start i64) i64 {
 }
 
 fn main() {
-  limit := io.read_all().trim().int().unwrap()
+  limit := input().trim().int()!
   best := 1
   best_steps := 0
   for s in 1..limit {

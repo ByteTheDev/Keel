@@ -1,14 +1,14 @@
-fn part(lo i64, hi i64) i64 {
+fn part(lo, hi int) int {
   s := 0
   for i in lo..hi { s = (s + i * i % 1000003) % 1000000007 }
   s
 }
 
 fn main() {
-  f := io.read_all().trim().split(" ")
-  n := f[0].int().unwrap()
-  k := f[1].int().unwrap()
-  tasks := Vec<Task<i64>>.new()
+  f := input().words()
+  n := f[0].int()!
+  k := f[1].int()!
+  tasks := []
   for w in 0..k { tasks.push(spawn part(n * w / k, n * (w + 1) / k)) }
   total := 0
   for t in own tasks { total = (total + t.join()) % 1000000007 }

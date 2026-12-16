@@ -1,5 +1,5 @@
-fn check(line Str) Str +alloc {
-  stack := Vec<i64>.new()
+fn check(line Str) Str {
+  stack := []
   for i in 0..line.len() {
     c := line[i]
     if c == '(' || c == '[' || c == '{' {
@@ -20,5 +20,5 @@ fn check(line Str) Str +alloc {
 }
 
 fn main() {
-  for line in io.read_all().lines() { print(check(line)) }
+  for line in input().lines() { print(check(line)) }
 }

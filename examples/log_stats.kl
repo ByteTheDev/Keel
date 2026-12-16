@@ -3,7 +3,7 @@ struct Hit { path Str, status i64, ms i64 }
 struct Stat { count i64, errors i64, lat Vec<i64> }
 
 // Parses "2024-01-02T10:00:00Z GET /api/users 200 12ms".
-fn parse_hit(line Str) ?Hit +alloc {
+fn parse_hit(line Str) ?Hit {
   parts := line.split(" ")
   if parts.len() != 5 { return None }
   ms := parts[4].copy()

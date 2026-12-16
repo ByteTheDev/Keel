@@ -8,7 +8,7 @@ fn checksum(b []u8) u32 {
   s
 }
 
-fn parse(buf Vec<u8>) Vec<Rec> !Error +alloc {
+fn parse(buf Vec<u8>) Vec<Rec> !Error {
   if buf.len() < 8 { return Err(Invalid("short header")) }
   count := 0
   view h in buf[0..8] {
@@ -33,12 +33,12 @@ fn parse(buf Vec<u8>) Vec<Rec> !Error +alloc {
   out
 }
 
-fn put_u16(mut b Vec<u8>, x i64) +alloc {
+fn put_u16(mut b Vec<u8>, x i64) {
   b.push(u8(x & 0xff))
   b.push(u8(x >> 8))
 }
 
-fn encode(recs Vec<Str>) Vec<u8> +alloc {
+fn encode(recs Vec<Str>) Vec<u8> {
   b := "KPK1".bytes()
   put_u16(mut b, 1)
   put_u16(mut b, recs.len())

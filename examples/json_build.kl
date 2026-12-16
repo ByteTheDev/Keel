@@ -1,7 +1,7 @@
 // Builds a JSON document from structs, serializes it and parses it back.
 struct Item { id i64, name Str, price f64, tags Vec<Str> }
 
-fn item_json(it Item) Json +alloc {
+fn item_json(it Item) Json {
   tags := json.arr()
   for t in it.tags { tags.push(Text(t.copy())) }
   o := json.obj()

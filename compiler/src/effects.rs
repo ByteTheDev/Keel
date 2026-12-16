@@ -62,6 +62,11 @@ pub fn check(p: &Program, info: &TypeInfo, diags: &mut Diags) {
 impl<'a> Ec<'a> {
     fn need(&mut self, eff: u8, span: Span, what: &str) {
         self.used |= eff;
+        // allocation is implicit: it is tracked (contracts, `keel audit`) but never declared
+        let eff = eff & !E_ALLOC;
+        if eff == 0 {
+            return;
+        }
         if self.contract {
             return;
         }
@@ -391,9 +396,10 @@ mod tests {
     }
 
     #[test]
-    fn any_effect_implies_alloc() {
+    fn allocation_is_implicit() {
         assert!(check_src("fn f(x i64) Str +io { \"{x}\" }\nfn main() { print(f(1)) }\n").1.is_empty());
-        assert_eq!(check_src("fn f(x i64) Str { \"{x}\" }\nfn main() { print(f(1)) }\n").1, vec!["E301"]);
+        assert!(check_src("fn f(x i64) Str { \"{x}\" }\nfn main() { print(f(1)) }\n").1.is_empty());
+        assert!(check_src("fn f(x i64) Str +alloc { \"{x}\" }\nfn main() { print(f(1)) }\n").1.is_empty());
     }
 
     #[test]
@@ -418,8 +424,8 @@ mod tests {
     }
 
     #[test]
-    fn writes_to_shared_values_allocate() {
-        assert_eq!(check_src("fn f(mut v Vec<i64>) { v[0] = 1 }\nfn main() { }\n").1, vec!["E301"]);
+    fn writes_to_shared_values_need_no_marker() {
+        assert!(check_src("fn f(mut v Vec<i64>) { v[0] = 1 }\nfn main() { }\n").1.is_empty());
         assert!(check_src("fn f(mut v Vec<i64>) +alloc { v[0] = 1 }\nfn main() { }\n").1.is_empty());
         // plain locals of Copy type are free
         assert!(check_src("fn f(mut n i64) { n += 1 }\nfn main() { }\n").1.is_empty());

@@ -1,4 +1,4 @@
-fn encode(s Str) Str +alloc {
+fn encode(s Str) Str {
   out := ""
   i := 0
   while i < s.len() {
@@ -10,23 +10,21 @@ fn encode(s Str) Str +alloc {
   out
 }
 
-fn decode(s Str) Str !Error +alloc {
+fn decode(s Str) Str !Error {
   out := ""
   i := 0
   while i < s.len() {
     j := i
     while j < s.len() && s[j].is_digit() { j += 1 }
-    if j == i || j == s.len() { return Err(Invalid("bad code")) }
-    n := s[i..j].int().unwrap()
-    if n == 0 { return Err(Invalid("bad code")) }
-    out.push(s[j..j + 1].repeat(n))
+    if j == i || j == s.len() || s[i..j].int()! == 0 { return Invalid("bad code") }
+    out.push(s[j..j + 1].repeat(s[i..j].int()!))
     i = j + 1
   }
-  Ok(out)
+  out
 }
 
 fn main() {
-  for line in io.read_all().lines() {
+  for line in input().lines() {
     arg := if line.len() >= 2 { line[2..] } else { "" }
     if line.starts_with("e ") {
       print(encode(arg))

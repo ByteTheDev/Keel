@@ -13,9 +13,9 @@ see where each language stops them. Everything here is reproducible with two com
 | Correct solutions (final) | 30/30 | 30/30 | 30/30 |
 | Passed on the first attempt (build and output) | 20/30 | 28/30 | 29/30 |
 | Failures caught before running | 7 of 10 (one more was a compiler bug) | 0 of 2 | 0 of 1 |
-| Tokens, all 30 solutions (o200k) | **8,997** | 9,726 (Keel = 0.93×) | 9,516 (Keel = 0.95×) |
-| Fewer tokens than the other language in | | 24 of 30 tasks | 22 of 30 tasks |
-| Run time, geometric mean over 14 timed tasks | 1.61× Rust | 1.00 | Keel = 0.98× Go |
+| Tokens, all 30 solutions (o200k) | **7,596** | 9,726 (Keel = 0.78×) | 9,516 (Keel = 0.80×) |
+| Fewer tokens than the other language in | | 30 of 30 tasks | 29 of 30 tasks |
+| Run time, geometric mean over 14 timed tasks | 1.70× Rust | 1.00 | Keel = 1.00× Go |
 | Binary size (typical) | 75 KB | 4.3 MB | 2.2 MB |
 | Bug classes stopped at compile time (of 10) | **6** | 4 | 0 |
 | Bug classes not stopped at all (of 10) | **0** | 4 | 7 |
@@ -31,10 +31,10 @@ The short version:
   its 10 failures were compile-time diagnostics that named the fix, and each was fixed in
   one more attempt. The wrong outputs that compiled cleanly were spread across languages:
   one in Rust, one in Keel, one shared by all three.
-* **Tokens:** Keel solutions are 5-7% smaller. The gain is smaller than the keyword-level
-  analysis in [docs/tokenization.md](docs/tokenization.md) suggests. Program text is dominated
-  by names, literals and logic, which no syntax can shorten.
-* **Performance:** Keel is on par with Go and 1.6× slower than Rust on average, with no GC and
+* **Tokens:** Keel solutions are 22% smaller than Rust and 20% smaller than Go (they were 5-7%
+  smaller before the token-reduction pass described in [Token reduction](#token-reduction)).
+  Keel is now smaller than Rust on every task and smaller than Go on all but one.
+* **Performance:** Keel is on par with Go and 1.6-1.7× slower than Rust on average, with no GC and
   binaries 30-55× smaller. The gap to Rust comes from checks Rust does not make in release
   builds (see [Performance](#performance)).
 
@@ -70,73 +70,93 @@ The short version:
 
 | # | Task | Keel tok | Rust tok | Go tok | Keel/Rust | Keel/Go | Correct (K/R/G) |
 |---|------|---:|---:|---:|---:|---:|:---:|
-| 1 | word_freq | 225 | 189 | 275 | 1.19 | 0.82 | ✓/✓/✓ |
-| 2 | csv_dept | 221 | 248 | 283 | 0.89 | 0.78 | ✓/✓/✓ |
-| 3 | wc | 110 | 135 | 132 | 0.81 | 0.83 | ✓/✓/✓ |
-| 4 | columns | 225 | 236 | 205 | 0.95 | 1.10 | ✓/✓/✓ |
-| 5 | uniq_count | 141 | 159 | 159 | 0.89 | 0.89 | ✓/✓/✓ |
-| 6 | primes | 123 | 159 | 112 | 0.77 | 1.10 | ✓/✓/✓ |
-| 7 | collatz | 143 | 182 | 139 | 0.79 | 1.03 | ✓/✓/✓ |
-| 8 | matmul | 226 | 279 | 253 | 0.81 | 0.89 | ✓/✓/✓ |
-| 9 | nbody | 1108 | 1176 | 1002 | 0.94 | 1.11 | ✓/✓/✓ |
-| 10 | binary_trees | 220 | 288 | 237 | 0.76 | 0.93 | ✓/✓/✓ |
-| 11 | brackets | 219 | 251 | 231 | 0.87 | 0.95 | ✓/✓/✓ |
-| 12 | rpn | 255 | 262 | 344 | 0.97 | 0.74 | ✓/✓/✓ |
-| 13 | infix | 575 | 622 | 702 | 0.92 | 0.82 | ✓/✓/✓ |
-| 14 | ledger | 547 | 521 | 676 | 1.05 | 0.81 | ✓/✓/✓ |
-| 15 | kv_txn | 243 | 265 | 287 | 0.92 | 0.85 | ✓/✓/✓ |
-| 16 | maze_bfs | 409 | 560 | 414 | 0.73 | 0.99 | ✓/✓/✓ |
-| 17 | dijkstra | 599 | 420 | 505 | 1.43 | 1.19 | ✓/✓/✓ |
-| 18 | topo_sort | 322 | 307 | 381 | 1.05 | 0.85 | ✓/✓/✓ |
-| 19 | rot13 | 119 | 153 | 119 | 0.78 | 1.00 | ✓/✓/✓ |
-| 20 | rle | 299 | 351 | 368 | 0.85 | 0.81 | ✓/✓/✓ |
-| 21 | base64 | 259 | 303 | 103 | 0.85 | 2.51 | ✓/✓/✓ |
-| 22 | hexdump | 186 | 219 | 209 | 0.85 | 0.89 | ✓/✓/✓ |
-| 23 | roman | 420 | 372 | 371 | 1.13 | 1.13 | ✓/✓/✓ |
-| 24 | parallel_sum | 166 | 214 | 191 | 0.78 | 0.87 | ✓/✓/✓ |
-| 25 | worker_pool | 338 | 457 | 370 | 0.74 | 0.91 | ✓/✓/✓ |
-| 26 | shared_counter | 210 | 259 | 227 | 0.81 | 0.93 | ✓/✓/✓ |
-| 27 | file_report | 230 | 242 | 272 | 0.95 | 0.85 | ✓/✓/✓ |
-| 28 | ini | 238 | 286 | 295 | 0.83 | 0.81 | ✓/✓/✓ |
-| 29 | generic_stack | 400 | 378 | 414 | 1.06 | 0.97 | ✓/✓/✓ |
-| 30 | levenshtein | 221 | 233 | 240 | 0.95 | 0.92 | ✓/✓/✓ |
-| | **Total (o200k)** | **8997** | **9726** | **9516** | **0.93** | **0.95** | |
-| | Total (cl100k) | 8999 | 9667 | 9402 | 0.93 | 0.96 | |
+| 1 | word_freq | 159 | 189 | 275 | 0.84 | 0.58 | ✓/✓/✓ |
+| 2 | csv_dept | 199 | 248 | 283 | 0.80 | 0.70 | ✓/✓/✓ |
+| 3 | wc | 58 | 135 | 132 | 0.43 | 0.44 | ✓/✓/✓ |
+| 4 | columns | 154 | 236 | 205 | 0.65 | 0.75 | ✓/✓/✓ |
+| 5 | uniq_count | 80 | 159 | 159 | 0.50 | 0.50 | ✓/✓/✓ |
+| 6 | primes | 106 | 159 | 112 | 0.67 | 0.95 | ✓/✓/✓ |
+| 7 | collatz | 138 | 182 | 139 | 0.76 | 0.99 | ✓/✓/✓ |
+| 8 | matmul | 208 | 279 | 253 | 0.75 | 0.82 | ✓/✓/✓ |
+| 9 | nbody | 1058 | 1176 | 1002 | 0.90 | 1.06 | ✓/✓/✓ |
+| 10 | binary_trees | 211 | 288 | 237 | 0.73 | 0.89 | ✓/✓/✓ |
+| 11 | brackets | 210 | 251 | 231 | 0.84 | 0.91 | ✓/✓/✓ |
+| 12 | rpn | 230 | 262 | 344 | 0.88 | 0.67 | ✓/✓/✓ |
+| 13 | infix | 537 | 622 | 702 | 0.86 | 0.76 | ✓/✓/✓ |
+| 14 | ledger | 465 | 521 | 676 | 0.89 | 0.69 | ✓/✓/✓ |
+| 15 | kv_txn | 232 | 265 | 287 | 0.88 | 0.81 | ✓/✓/✓ |
+| 16 | maze_bfs | 383 | 560 | 414 | 0.68 | 0.93 | ✓/✓/✓ |
+| 17 | dijkstra | 288 | 420 | 505 | 0.69 | 0.57 | ✓/✓/✓ |
+| 18 | topo_sort | 291 | 307 | 381 | 0.95 | 0.76 | ✓/✓/✓ |
+| 19 | rot13 | 117 | 153 | 119 | 0.76 | 0.98 | ✓/✓/✓ |
+| 20 | rle | 281 | 351 | 368 | 0.80 | 0.76 | ✓/✓/✓ |
+| 21 | base64 | 54 | 303 | 103 | 0.18 | 0.52 | ✓/✓/✓ |
+| 22 | hexdump | 183 | 219 | 209 | 0.84 | 0.88 | ✓/✓/✓ |
+| 23 | roman | 338 | 372 | 371 | 0.91 | 0.91 | ✓/✓/✓ |
+| 24 | parallel_sum | 148 | 214 | 191 | 0.69 | 0.77 | ✓/✓/✓ |
+| 25 | worker_pool | 303 | 457 | 370 | 0.66 | 0.82 | ✓/✓/✓ |
+| 26 | shared_counter | 171 | 259 | 227 | 0.66 | 0.75 | ✓/✓/✓ |
+| 27 | file_report | 193 | 242 | 272 | 0.80 | 0.71 | ✓/✓/✓ |
+| 28 | ini | 231 | 286 | 295 | 0.81 | 0.78 | ✓/✓/✓ |
+| 29 | generic_stack | 365 | 378 | 414 | 0.97 | 0.88 | ✓/✓/✓ |
+| 30 | levenshtein | 205 | 233 | 240 | 0.88 | 0.85 | ✓/✓/✓ |
+| | **Total (o200k)** | **7596** | **9726** | **9516** | **0.78** | **0.80** | |
+| | Total (cl100k) | 7599 | 9667 | 9402 | 0.79 | 0.81 | |
 
-Where Keel is larger, the reason is the library, not the syntax:
+Where Keel is still close to the others, the code is mostly names, literals and arithmetic
+(`nbody`, `topo_sort`, `generic_stack`), which no syntax can shorten. `nbody` is the one task
+where Go is smaller (1,058 vs 1,002): it is dominated by 35 float literals.
 
-* **base64:** Go's standard library has a base64 encoder.
-* **dijkstra:** Rust and Go have a binary heap.
-* **roman:** Rust's constant array of pairs is shorter than a Keel struct literal per entry.
+## Token reduction
 
-Where Keel is smaller, the savings come from four places:
+The first version of this benchmark found Keel only 5-7% smaller. A second pass changed the
+language and library where the 30 Keel solutions spent tokens on ceremony, then rewrote the
+Keel solutions to use the new forms (same algorithms; the Rust and Go solutions are unchanged).
+Total Keel tokens went from 8,997 to 7,596 (-16%).
 
-* No `let`/`mut` ceremony or `&` borrows (`maze_bfs`, `binary_trees`).
-* No `if err != nil` blocks (`rpn`, `ledger` against Go).
-* `?` with `ok_or` instead of `map_err`/`ok_or_else` closures.
-* Channels and `spawn` without `Arc`/`Mutex`/`move` (`worker_pool`, `parallel_sum`).
+| Change | Before | After |
+|---|---|---|
+| Allocation is implicit (no `+alloc` marker) | `fn f(s Str) Str +alloc` | `fn f(s Str) Str` |
+| `int`/`float` name `i64`/`f64` (one token each after a space) | `n i64` | `n int` |
+| Grouped parameters and fields | `fn f(a i64, b i64)`, one field per line | `fn f(a, b int)`, `struct P { x, y int }` |
+| Positional struct construction | `Sym{v: 1000, s: "M"}` | `Sym(1000, "M")` |
+| Postfix unwrap | `s.int().unwrap()` | `s.int()!` |
+| Repeat literal | `for _ in 0..n { v.push(false) }` | `[false; n]` |
+| Missing map keys start at zero in `+=` | `m[k] = m.get(k).or(0) + 1` | `m[k] += 1` |
+| Implicit `Err` (and `Some`/`Ok`, as before) | `return Err(Invalid("x"))` | `return Invalid("x")` |
+| Structs compare field by field | a named comparison fn for `sort_by` | `sort()`, `<`, `Heap` |
+| Library: `input()`, `Str.words()`, `Heap<T>`, `fmt.base64`, `Vec.fill` | `io.read_all()`, split-and-skip loops, a hand-written heap | one call |
+| Inferred containers (already supported; the guide now teaches them) | `Vec<Edge>.new()`, `Map<Str, i64>.new()` | `[]`, `Map.new()` |
+
+Biggest per-task changes: `dijkstra` 599 → 288 (`Heap`, `[x; n]`, struct ordering), `base64`
+259 → 54 (`fmt.base64`), `ledger` 547 → 465, `roman` 420 → 338, `columns` 225 → 154,
+`word_freq` 225 → 159, `uniq_count` 141 → 80, `wc` 110 → 58 (`words()`).
+
+The safety results below are unchanged: implicit allocation removes no bug-class check
+(`hidden_effect` is about I/O, which still needs `+io`). The cost is that a pure function may
+now allocate, so "no allocation" is no longer visible in a signature.
 
 ## Performance
 
 | Task | Keel s | Rust s | Go s | Keel KB | Rust KB | Go KB |
 |---|---:|---:|---:|---:|---:|---:|
-| wc | 0.013 | 0.011 | 0.045 | 71 | 4267 | 2172 |
-| primes | 0.357 | 0.303 | 0.269 | 75 | 4269 | 2301 |
-| collatz | 1.010 | 0.564 | 0.906 | 71 | 4269 | 2301 |
-| matmul | 0.406 | 0.119 | 0.238 | 75 | 4271 | 2305 |
-| nbody | 0.476 | 0.196 | 0.432 | 75 | 4298 | 2319 |
-| binary_trees | 4.213 | 2.634 | 2.075 | 75 | 4271 | 2318 |
-| dijkstra | 0.846 | 0.399 | 1.584 | 80 | 4278 | 2323 |
-| rot13 | 0.017 | 0.012 | 0.028 | 71 | 4266 | 1848 |
-| base64 | 0.216 | 0.169 | 0.472 | 75 | 4265 | 1868 |
-| hexdump | 0.432 | 0.153 | 0.444 | 75 | 4268 | 2190 |
-| parallel_sum | 0.400 | 0.370 | 0.399 | 75 | 4301 | 2307 |
-| worker_pool | 0.438 | 0.439 | 0.353 | 75 | 4398 | 2203 |
-| shared_counter | 0.645 | 0.314 | 0.254 | 76 | 4318 | 2211 |
-| levenshtein | 0.332 | 0.330 | 0.327 | 75 | 4268 | 2185 |
+| wc | 0.023 | 0.009 | 0.048 | 75 | 4267 | 2172 |
+| primes | 0.315 | 0.291 | 0.345 | 75 | 4269 | 2301 |
+| collatz | 0.792 | 0.468 | 0.691 | 71 | 4269 | 2301 |
+| matmul | 0.331 | 0.103 | 0.224 | 75 | 4271 | 2305 |
+| nbody | 0.392 | 0.156 | 0.343 | 75 | 4298 | 2319 |
+| binary_trees | 3.781 | 2.243 | 1.654 | 75 | 4271 | 2318 |
+| dijkstra | 0.809 | 0.426 | 1.281 | 80 | 4278 | 2323 |
+| rot13 | 0.013 | 0.006 | 0.026 | 71 | 4266 | 1848 |
+| base64 | 0.190 | 0.136 | 0.360 | 75 | 4265 | 1868 |
+| hexdump | 0.352 | 0.113 | 0.350 | 75 | 4268 | 2190 |
+| parallel_sum | 0.323 | 0.295 | 0.320 | 75 | 4301 | 2307 |
+| worker_pool | 0.383 | 0.389 | 0.289 | 76 | 4398 | 2203 |
+| shared_counter | 0.412 | 0.326 | 0.191 | 76 | 4318 | 2211 |
+| levenshtein | 0.280 | 0.268 | 0.275 | 75 | 4268 | 2185 |
 (Best of three wall-clock runs on the `perf.txt` input; KB is the binary size.)
 
-Keel is within 1% of Rust on `levenshtein` and `worker_pool`, and is on par with Go overall (geometric mean 0.98×). The remaining gap to Rust (1.61× geometric mean)
+Keel is within 5% of Rust on `levenshtein` and `worker_pool`, and is on par with Go overall (geometric mean 1.00×). The remaining gap to Rust (1.70× geometric mean in this run; 1.61× in the previous one, within run-to-run noise)
 comes from three places:
 
 * **Checked arithmetic.** Every `+ - *` on integers panics on overflow in Keel. Release Rust
@@ -222,8 +242,13 @@ response:
   large codebases (module boundaries, `.kli` interfaces, refactors) are not measured here.
 * **Timing:** the timings are single-machine wall clock, best of three. Differences under about
   10% are noise.
-* **Library differences:** "standard library only" favors Go (base64, heap) and Rust (heap) on
-  some tasks. Keel's standard library is a v0.
+* **Library differences:** "standard library only" means each language's own library. Keel's
+  library gained a heap and base64 in the token-reduction pass, which Go and Rust (heap) already
+  had.
+* **Second pass:** the Keel solutions were rewritten after the language changed, by the same
+  agent that designed the changes. The new forms were chosen by looking at these 30 programs, so
+  the gain on unseen programs may be smaller. One rewrite failed on the first run (logged in
+  [bench/attempts.md](bench/attempts.md)).
 
 ## Reproduce
 

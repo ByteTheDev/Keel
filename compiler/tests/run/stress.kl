@@ -2,7 +2,7 @@
 // KEEL_SANITIZE=1.
 struct Rec { id i64, name Str, tags Vec<Str>, attrs Map<Str, Str> }
 
-fn make(i i64) Rec +alloc {
+fn make(i i64) Rec {
   r := Rec{id: i, name: "rec{i}", tags: [], attrs: Map.new()}
   for j in 0..(i % 4) { r.tags.push("t{j}") }
   r.attrs["k"] = "v{i}"
