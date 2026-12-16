@@ -1,0 +1,19 @@
+// Number and text formatting.
+
+// Fixed-point decimal: fixed(3.14159, 2) == "3.14".
+extern "rt" fn fixed(x f64, digits i64) Str +alloc
+
+// Pads s on the right with spaces to width bytes.
+fn pad(s Str, width i64) Str +alloc {
+  if s.len() >= width { return s.copy() }
+  s + " ".repeat(width - s.len())
+}
+
+// Pads s on the left with spaces to width bytes.
+fn lpad(s Str, width i64) Str +alloc {
+  if s.len() >= width { return s.copy() }
+  " ".repeat(width - s.len()) + s
+}
+
+// Lowercase hexadecimal without prefix.
+extern "rt" fn hex(n i64) Str +alloc

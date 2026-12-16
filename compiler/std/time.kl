@@ -1,0 +1,10 @@
+// Clocks and sleeping.
+
+// Unix time in milliseconds.
+extern "rt" fn now() i64 +time
+
+// Monotonic clock in nanoseconds.
+extern "rt" fn mono() i64 +time
+
+// Sleeps for ms milliseconds.
+extern "rt" fn sleep(ms i64) +time

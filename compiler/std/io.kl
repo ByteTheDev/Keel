@@ -1,0 +1,16 @@
+// Console input and output.
+
+extern "rt" fn _read_line(mut ok bool) Str +io
+
+// Reads one line from stdin without the trailing newline; None at end of input.
+fn read_line() ?Str +io {
+  ok := false
+  s := _read_line(mut ok)
+  if ok { s } else { None }
+}
+
+// Reads all of stdin.
+extern "rt" fn read_all() Str +io
+
+// Writes s to stdout without a newline.
+extern "rt" fn write(s Str) +io
