@@ -761,7 +761,7 @@ Element-returning accessors (`get`, `first`, `pop`, ...) return owned values (a 
 ### Prelude functions
 
 ```keel
-fn print<T: Show>(x T) +io          // writes x and a newline to stdout
+fn print<T: Show>(x T) +io          // writes x and a newline to stdout (line-buffered)
 fn log<T: Show>(x T) +io            // writes x and a newline to stderr
 fn panic(msg Str) never             // aborts; `never` is the type of expressions that do not
                                     // return (not writable in user code)
