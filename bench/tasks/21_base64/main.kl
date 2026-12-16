@@ -1,4 +1,2 @@
-fn main() {
-  enc := fmt.base64(input())
-  for i in 0..(enc.len() + 75) / 76 { print(enc[i * 76..(i * 76 + 76).min(enc.len())]) }
-}
+enc := fmt.base64(input())
+for i in (enc.len + 75) / 76 { print(enc[i * 76..(i * 76 + 76).min(enc.len)]) }

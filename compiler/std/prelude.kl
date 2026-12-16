@@ -63,6 +63,15 @@ extern "rt" fn Str.len(self) i64
 fn Str.is_empty(self) bool { self.len() == 0 }
 extern "rt" fn _str_find(s Str, sub Str) i64
 fn Str.contains(self, sub Str) bool { _str_find(self, sub) >= 0 }
+// `b in s` and `s.contains(b)` for a byte b.
+fn Str._has(self, b u8) bool {
+  for i in self.len() {
+    if self[i] == b { return true }
+  }
+  false
+}
+// How many times sub occurs, not counting overlaps.
+extern "rt" fn Str.count(self, sub Str) i64
 fn Str.find(self, sub Str) ?i64 {
   i := _str_find(self, sub)
   if i < 0 { None } else { i }
@@ -173,6 +182,12 @@ fn Slice<T: Ord>.sort(mut self) {
     _sift(mut self, 0, end)
     end -= 1
   }
+}
+// A sorted copy.
+fn Slice<T: Ord>.sorted(self) Vec<T> {
+  v := self.copy()
+  v.sort()
+  v
 }
 fn _sift<T: Ord>(mut s []T, start i64, n i64) {
   root := start

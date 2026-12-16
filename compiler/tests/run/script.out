@@ -1,0 +1,27 @@
+3 3
+i 9
+ann/2 ann!/3 ann
+x? ["x", "y", "x"]
+st ["s", "s"]
+half 4
+then 3
+ok 12
+no
+pop 3
+pop 1
+-1 2 0 2
+a 1
+b 2
+0
+true false true true true
+true false true
+true
+2 42 1.5
+["m", "n"]
+2 1
+2 1
+open 7
+6
+6
+6
+10

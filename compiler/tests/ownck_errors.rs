@@ -32,8 +32,8 @@ fn with_user(body: &str) -> String {
 fn use_after_move() {
     let ds = expect(&with_user("  u := User{name: \"a\", age: 1}\n  take(own u)\n  look(u)\n"), "E204");
     assert!(ds[0].contains("moved 'u' used again") && ds[0].contains("fix: u.copy()"), "{:?}", ds);
-    // assignment moves
-    expect(&with_user("  u := User{name: \"a\", age: 1}\n  w := u\n  look(u)\n"), "E204");
+    // plain assignment copies when the value is used again
+    clean(&with_user("  u := User{name: \"a\", age: 1}\n  w := u\n  look(u)\n  look(w)\n"));
     // reassignment revives
     clean(&with_user("  u := User{name: \"a\", age: 1}\n  take(own u)\n  u = User{name: \"b\", age: 2}\n  look(u)\n"));
     // Copy types never move
@@ -56,7 +56,7 @@ fn move_in_branch_and_loop() {
 
 #[test]
 fn move_borrowed() {
-    expect(&format!("{}fn f(u User) User {{ u }}\nfn main() {{}}\n", USER), "E201");
+    clean(&format!("{}fn f(u User) User {{ u }}\nfn main() {{}}\n", USER));
     expect(&format!("{}fn f(u User) {{ take(own u) }}\nfn main() {{}}\n", USER), "E201");
     clean(&format!("{}fn f(own u User) User {{ u }}\nfn main() {{}}\n", USER));
     clean(&format!("{}fn f(u User) User {{ u.copy() }}\nfn main() {{}}\n", USER));
@@ -82,17 +82,22 @@ fn missing_mut_marker() {
 
 #[test]
 fn implicit_copy() {
-    // binding a field of a borrowed value without copying
-    expect(&format!("{}fn f(u User) Str {{\n  n := u.name\n  n\n}}\nfn main() {{}}\n", USER), "E210");
-    expect("fn main() {\n  v := [\"a\"]\n  for s in v {\n    w := s\n  }\n}\n", "E205");
+    // plain data copies wherever a move is impossible
+    clean(&format!("{}fn f(u User) Str {{\n  n := u.name\n  n\n}}\nfn main() {{}}\n", USER));
+    clean("fn main() {\n  v := [\"a\"]\n  for s in v {\n    w := s\n  }\n}\n");
+    // handles and type parameters do not
+    expect("fn main() {\n  v := [Tx<i64>.new(1)]\n  for s in v {\n    w := s\n  }\n}\n", "E205");
+    expect("struct H { l Lock<i64> }\nfn f(h H) H { h }\nfn main() {}\n", "E201");
+    expect("fn f<T>(x T) T { x }\nfn main() {}\n", "E201");
     clean("fn main() {\n  v := [\"a\"]\n  for s in v {\n    w := s.copy()\n  }\n}\n");
 }
 
 #[test]
 fn missing_own_marker() {
-    let ds = expect(&with_user("  u := User{name: \"a\", age: 1}\n  take(u)\n"), "E206");
-    assert!(ds[0].contains("fix: own u"), "{:?}", ds);
-    expect("fn main() {\n  v := Vec<Str>.new()\n  s := \"x\"\n  v.push(s)\n}\n", "E206");
+    let ds = expect("fn shut(own t Tx<i64>) {}\nfn main() {\n  t := Tx<i64>.new(1)\n  shut(t)\n}\n", "E206");
+    assert!(ds[0].contains("fix: own t"), "{:?}", ds);
+    clean(&with_user("  u := User{name: \"a\", age: 1}\n  take(u)\n  look(u)\n"));
+    clean("fn main() {\n  v := Vec<Str>.new()\n  s := \"x\"\n  v.push(s)\n  v.push(s)\n}\n");
     // temporaries need no marker
     clean("fn main() {\n  v := Vec<Str>.new()\n  v.push(\"x\")\n}\n");
 }
@@ -100,7 +105,8 @@ fn missing_own_marker() {
 #[test]
 fn exclusivity() {
     expect("fn add(mut a Vec<Str>, b Vec<Str>) {}\nfn main() {\n  v := [\"a\"]\n  add(mut v, v)\n}\n", "E207");
-    expect("fn main() {\n  v := [\"a\"]\n  v.push(v[0])\n}\n", "E207");
+    expect("fn main() {\n  v := [\"a\"]\n  v.push(own v[0])\n}\n", "E207");
+    clean("fn main() {\n  v := [\"a\"]\n  v.push(v[0])\n}\n");
     // Copy arguments never conflict
     clean("fn main() {\n  v := [1]\n  v.push(v[0])\n}\n");
     // disjoint fields are fine
@@ -123,15 +129,17 @@ fn view_cannot_escape() {
 
 #[test]
 fn field_move() {
-    let ds = expect(&with_user("  u := User{name: \"a\", age: 1}\n  n := u.name\n"), "E210");
-    assert!(ds[0].contains("fix: u.name.copy()"), "{:?}", ds);
-    expect("fn main() {\n  v := [\"a\"]\n  s := v[0]\n}\n", "E210");
+    let ds = expect("struct P { t Tx<i64> }\nfn main() {\n  p := P{t: Tx<i64>.new(1)}\n  n := p.t\n}\n", "E210");
+    assert!(ds[0].contains("fix: p.t.copy()"), "{:?}", ds);
+    expect("fn main() {\n  v := [Lock.new(1)]\n  s := v[0]\n}\n", "E210");
+    clean("fn main() {\n  v := [\"a\"]\n  s := v[0]\n  v.push(s)\n}\n");
     clean("fn main() {\n  v := [\"a\"]\n  s := v[0].copy()\n  n := v[0].len()\n}\n");
 }
 
 #[test]
 fn spawn_args() {
-    expect("fn work(own v Vec<i64>) {}\nfn main() {\n  v := [1]\n  t := spawn work(v)\n  t.join()\n}\n", "E211");
+    expect("fn work(own v Tx<i64>) {}\nfn main() {\n  v := Tx<i64>.new(1)\n  t := spawn work(v)\n  t.join()\n}\n", "E211");
+    clean("fn work(own v Vec<i64>) {}\nfn main() {\n  v := [1]\n  t := spawn work(v)\n  t.join()\n  print(v)\n}\n");
     expect("fn work(mut v Vec<i64>) {}\nfn main() {\n  v := [1]\n  t := spawn work(mut v)\n  t.join()\n}\n", "E211");
     clean("fn work(own v Vec<i64>) {}\nfn main() {\n  v := [1]\n  t := spawn work(own v)\n  t.join()\n}\n");
     clean("fn work(n i64) {}\nfn main() {\n  t := spawn work(3)\n  t.join()\n}\n");

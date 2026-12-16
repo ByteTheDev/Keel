@@ -1,24 +1,19 @@
-fn main() {
-  values := Map.new()
-  section := ""
-  lines := input().lines()
-  for i in 0..lines.len() {
-    line := lines[i].trim()
-    if line.is_empty() || line.starts_with(";") || line.starts_with("#") { continue }
-    if line.starts_with("[") && line.ends_with("]") && !line[1..line.len() - 1].trim().is_empty() {
-      section = line[1..line.len() - 1].trim()
-      continue
-    }
-    match line.find("=") {
-      Some(eq) if !line[..eq].trim().is_empty() => {
-        key := line[..eq].trim()
-        full := if section.is_empty() { key } else { "{section}.{key}" }
-        values[full] = line[eq + 1..].trim()
-      }
-      _ => print("line {i + 1}: syntax error")
-    }
+values := {}
+section := ""
+for i, raw in input.lines {
+  line := raw.trim
+  if line.is_empty || line[0] in ";#" { continue }
+  if line.starts_with("[") && line.ends_with("]") && !line[1..line.len - 1].trim.is_empty {
+    section = line[1..line.len - 1].trim
+    continue
   }
-  names := values.keys()
-  names.sort()
-  for n in names { print("{n}={values[n]}") }
+  match line.find("=") {
+    Some(eq) if !line[..eq].trim.is_empty => {
+      key := line[..eq].trim
+      full := if section.is_empty { key } else { "{section}.{key}" }
+      values[full] = line[eq + 1..].trim
+    }
+    _ => print("line {i + 1}: syntax error")
+  }
 }
+for n in values.keys.sorted { print("{n}={values[n]}") }

@@ -12,13 +12,14 @@ Writes bench/results.json and bench/results.md.
 
 Usage: python3 bench/run.py [--bless] [--no-perf] [task-filter]
 """
-import json, os, subprocess, sys, time, shutil
+import json, os, subprocess, sys, tempfile, time
 
+EXE = ".exe" if os.name == "nt" else ""
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BENCH = os.path.join(ROOT, "bench")
 TASKS = os.path.join(BENCH, "tasks")
-KEEL = os.path.join(ROOT, "compiler", "target", "release", "keel")
-OUT = os.environ.get("KEEL_BENCH_OUT", "/tmp/keel-bench")
+KEEL = os.path.join(ROOT, "compiler", "target", "release", "keel" + EXE)
+OUT = os.environ.get("KEEL_BENCH_OUT", os.path.join(tempfile.gettempdir(), "keel-bench"))
 LANGS = [("keel", "main.kl"), ("rust", "main.rs"), ("go", "main.go")]
 
 
@@ -68,6 +69,7 @@ def main():
         sys.path.insert(0, BENCH)
         import gen_perf
         gen_perf.ensure()
+    old = {r["task"]: r for r in json.loads(read(os.path.join(BENCH, "results.json"), b"[]"))}
     results = []
     for name in sorted(os.listdir(TASKS)):
         d = os.path.join(TASKS, name)
@@ -82,10 +84,10 @@ def main():
         outs = {}
         for lang, f in LANGS:
             src = os.path.join(d, f)
-            exe = os.path.join(OUT, f"{name}-{lang}")
+            exe = os.path.join(OUT, f"{name}-{lang}{EXE}")
             ok, log = build(lang, src, exe)
             ent = {"built": ok, "tokens": toks.get(src, (0, 0)),
-                   "lines": sum(1 for l in open(src) if l.strip())}
+                   "lines": sum(1 for l in open(src, encoding="utf-8") if l.strip())}
             if not ok:
                 ent["log"] = log[-2000:]
             else:
@@ -118,7 +120,7 @@ def main():
             pargs = pargs.decode().split() if pargs else args
             pouts = {}
             for lang, _ in LANGS:
-                exe = os.path.join(OUT, f"{name}-{lang}")
+                exe = os.path.join(OUT, f"{name}-{lang}{EXE}")
                 if not row["langs"][lang]["built"]:
                     continue
                 best = None
@@ -129,9 +131,17 @@ def main():
                 row["langs"][lang]["perf_s"] = round(best, 4)
             vals = list(pouts.values())
             row["perf_agree"] = all(v == vals[0] for v in vals)
+        if not perf and name in old:
+            # keep the timings and sizes of the last timed run
+            if "perf_agree" in old[name]:
+                row["perf_agree"] = old[name]["perf_agree"]
+            for lang, _ in LANGS:
+                for k in ("perf_s", "binary_kb"):
+                    if k in old[name]["langs"][lang]:
+                        row["langs"][lang][k] = old[name]["langs"][lang][k]
         for lang, _ in LANGS:
-            exe = os.path.join(OUT, f"{name}-{lang}")
-            if os.path.exists(exe):
+            exe = os.path.join(OUT, f"{name}-{lang}{EXE}")
+            if perf and os.path.exists(exe):
                 row["langs"][lang]["binary_kb"] = os.path.getsize(exe) // 1024
         status = " ".join(f"{l}:{'ok' if e.get('correct') else 'FAIL'}" for l, e in row["langs"].items())
         if "perf_agree" in row:
@@ -144,7 +154,7 @@ def main():
         results.append(row)
     if filt:
         return
-    with open(os.path.join(BENCH, "results.json"), "w") as fh:
+    with open(os.path.join(BENCH, "results.json"), "w", encoding="utf-8", newline="\n") as fh:
         json.dump(results, fh, indent=1)
     write_md(results)
 
@@ -173,7 +183,7 @@ def write_md(results):
         b = [r["langs"][l].get("binary_kb", 0) for l, _ in LANGS]
         flag = "" if r["perf_agree"] else " (outputs differ!)"
         L.append(f"| {r['task'][3:]}{flag} | {p[0]:.3f} | {p[1]:.3f} | {p[2]:.3f} | {b[0]} | {b[1]} | {b[2]} |")
-    with open(os.path.join(BENCH, "results.md"), "w") as fh:
+    with open(os.path.join(BENCH, "results.md"), "w", encoding="utf-8", newline="\n") as fh:
         fh.write("\n".join(L) + "\n")
 
 

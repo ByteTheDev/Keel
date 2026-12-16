@@ -12,6 +12,7 @@ const USAGE: &str = "usage: keel <command> [path] [flags]
   audit [path] [--json]      list every unsafe block, extern fn and +unsafe function
   iface [path] [--check]     write x.kli interface files (--check: exit 1 if any is stale)
   emit-c [path] [--test]     print the generated C
+  version                    print the compiler version
 path is a .kl file or a project directory (sources in dir/src, or dir); default '.'";
 
 /// Parsed command line: positional arguments and flags.
@@ -29,6 +30,10 @@ fn parse_args() -> Args {
     if raw.is_empty() || matches!(raw[0].as_str(), "-h" | "--help" | "help") {
         println!("{}", USAGE);
         exit(if raw.is_empty() { 2 } else { 0 })
+    }
+    if matches!(raw[0].as_str(), "-V" | "--version" | "version") {
+        println!("keel {}", env!("CARGO_PKG_VERSION"));
+        exit(0)
     }
     let mut a = Args { cmd: raw[0].clone(), pos: vec![], json: false, check: false, test: false, out: None };
     let mut i = 1;
@@ -151,7 +156,7 @@ fn program_name(path: &str) -> String {
 fn temp_exe(path: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("keel-run-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);
-    dir.join(program_name(path))
+    driver::exe_path(&dir.join(program_name(path)).display().to_string())
 }
 
 fn run_exe(exe: &std::path::Path, args: &[String]) -> ! {
@@ -252,7 +257,7 @@ fn main() {
                     path.trim_end_matches(".kl").to_string()
                 }
             });
-            build(path, false, std::path::Path::new(&out));
+            build(path, false, &driver::exe_path(&out));
         }
         "run" => {
             let exe = temp_exe(path);

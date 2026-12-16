@@ -13,17 +13,17 @@ see where each language stops them. Everything here is reproducible with two com
 | Correct solutions (final) | 30/30 | 30/30 | 30/30 |
 | Passed on the first attempt (build and output) | 20/30 | 28/30 | 29/30 |
 | Failures caught before running | 7 of 10 (one more was a compiler bug) | 0 of 2 | 0 of 1 |
-| Tokens, all 30 solutions (o200k) | **7,596** | 9,726 (Keel = 0.78×) | 9,516 (Keel = 0.80×) |
+| Tokens, all 30 solutions (o200k) | **6,598** | 9,726 (Keel = 0.68×) | 9,516 (Keel = 0.69×) |
 | Fewer tokens than the other language in | | 30 of 30 tasks | 29 of 30 tasks |
 | Run time, geometric mean over 14 timed tasks | 1.70× Rust | 1.00 | Keel = 1.00× Go |
 | Binary size (typical) | 75 KB | 4.3 MB | 2.2 MB |
-| Bug classes stopped at compile time (of 10) | **6** | 4 | 0 |
+| Bug classes stopped at compile time or impossible (of 10) | **7** | 5 | 0 |
 | Bug classes not stopped at all (of 10) | **0** | 4 | 7 |
 
 The short version:
 
-* **Safety:** Keel stopped every one of the ten bug classes: six at compile time, three at run
-  time, and one (an unclosed channel) cannot be written. Rust missed four (ignored error,
+* **Safety:** Keel stopped every one of the ten bug classes: five at compile time, three at run
+  time, and two (aliased mutation, an unclosed channel) cannot happen. Rust missed four (ignored error,
   integer overflow in release builds, an undeclared side effect, a lock-order inversion). Go
   missed seven.
 * **Correctness for an agent:** Keel had more first-attempt failures than Rust or Go. This is
@@ -31,8 +31,8 @@ The short version:
   its 10 failures were compile-time diagnostics that named the fix, and each was fixed in
   one more attempt. The wrong outputs that compiled cleanly were spread across languages:
   one in Rust, one in Keel, one shared by all three.
-* **Tokens:** Keel solutions are 22% smaller than Rust and 20% smaller than Go (they were 5-7%
-  smaller before the token-reduction pass described in [Token reduction](#token-reduction)).
+* **Tokens:** Keel solutions are 32% smaller than Rust and 31% smaller than Go (they were 5-7%
+  smaller before the two token-reduction passes described in [Token reduction](#token-reduction)).
   Keel is now smaller than Rust on every task and smaller than Go on all but one.
 * **Performance:** Keel is on par with Go and 1.6-1.7× slower than Rust on average, with no GC and
   binaries 30-55× smaller. The gap to Rust comes from checks Rust does not make in release
@@ -70,44 +70,46 @@ The short version:
 
 | # | Task | Keel tok | Rust tok | Go tok | Keel/Rust | Keel/Go | Correct (K/R/G) |
 |---|------|---:|---:|---:|---:|---:|:---:|
-| 1 | word_freq | 159 | 189 | 275 | 0.84 | 0.58 | ✓/✓/✓ |
-| 2 | csv_dept | 199 | 248 | 283 | 0.80 | 0.70 | ✓/✓/✓ |
-| 3 | wc | 58 | 135 | 132 | 0.43 | 0.44 | ✓/✓/✓ |
-| 4 | columns | 154 | 236 | 205 | 0.65 | 0.75 | ✓/✓/✓ |
-| 5 | uniq_count | 80 | 159 | 159 | 0.50 | 0.50 | ✓/✓/✓ |
-| 6 | primes | 106 | 159 | 112 | 0.67 | 0.95 | ✓/✓/✓ |
-| 7 | collatz | 138 | 182 | 139 | 0.76 | 0.99 | ✓/✓/✓ |
-| 8 | matmul | 208 | 279 | 253 | 0.75 | 0.82 | ✓/✓/✓ |
-| 9 | nbody | 1058 | 1176 | 1002 | 0.90 | 1.06 | ✓/✓/✓ |
-| 10 | binary_trees | 211 | 288 | 237 | 0.73 | 0.89 | ✓/✓/✓ |
-| 11 | brackets | 210 | 251 | 231 | 0.84 | 0.91 | ✓/✓/✓ |
-| 12 | rpn | 230 | 262 | 344 | 0.88 | 0.67 | ✓/✓/✓ |
-| 13 | infix | 537 | 622 | 702 | 0.86 | 0.76 | ✓/✓/✓ |
-| 14 | ledger | 465 | 521 | 676 | 0.89 | 0.69 | ✓/✓/✓ |
-| 15 | kv_txn | 232 | 265 | 287 | 0.88 | 0.81 | ✓/✓/✓ |
-| 16 | maze_bfs | 383 | 560 | 414 | 0.68 | 0.93 | ✓/✓/✓ |
-| 17 | dijkstra | 288 | 420 | 505 | 0.69 | 0.57 | ✓/✓/✓ |
-| 18 | topo_sort | 291 | 307 | 381 | 0.95 | 0.76 | ✓/✓/✓ |
-| 19 | rot13 | 117 | 153 | 119 | 0.76 | 0.98 | ✓/✓/✓ |
-| 20 | rle | 281 | 351 | 368 | 0.80 | 0.76 | ✓/✓/✓ |
-| 21 | base64 | 54 | 303 | 103 | 0.18 | 0.52 | ✓/✓/✓ |
-| 22 | hexdump | 183 | 219 | 209 | 0.84 | 0.88 | ✓/✓/✓ |
-| 23 | roman | 338 | 372 | 371 | 0.91 | 0.91 | ✓/✓/✓ |
-| 24 | parallel_sum | 148 | 214 | 191 | 0.69 | 0.77 | ✓/✓/✓ |
-| 25 | worker_pool | 303 | 457 | 370 | 0.66 | 0.82 | ✓/✓/✓ |
-| 26 | shared_counter | 171 | 259 | 227 | 0.66 | 0.75 | ✓/✓/✓ |
-| 27 | file_report | 193 | 242 | 272 | 0.80 | 0.71 | ✓/✓/✓ |
-| 28 | ini | 231 | 286 | 295 | 0.81 | 0.78 | ✓/✓/✓ |
-| 29 | generic_stack | 365 | 378 | 414 | 0.97 | 0.88 | ✓/✓/✓ |
-| 30 | levenshtein | 205 | 233 | 240 | 0.88 | 0.85 | ✓/✓/✓ |
-| | **Total (o200k)** | **7596** | **9726** | **9516** | **0.78** | **0.80** | |
-| | Total (cl100k) | 7599 | 9667 | 9402 | 0.79 | 0.81 | |
+| 1 | word_freq | 125 | 189 | 275 | 0.66 | 0.45 | ✓/✓/✓ |
+| 2 | csv_dept | 152 | 248 | 283 | 0.61 | 0.54 | ✓/✓/✓ |
+| 3 | wc | 17 | 135 | 132 | 0.13 | 0.13 | ✓/✓/✓ |
+| 4 | columns | 118 | 236 | 205 | 0.50 | 0.58 | ✓/✓/✓ |
+| 5 | uniq_count | 60 | 159 | 159 | 0.38 | 0.38 | ✓/✓/✓ |
+| 6 | primes | 86 | 159 | 112 | 0.54 | 0.77 | ✓/✓/✓ |
+| 7 | collatz | 118 | 182 | 139 | 0.65 | 0.85 | ✓/✓/✓ |
+| 8 | matmul | 163 | 279 | 253 | 0.58 | 0.64 | ✓/✓/✓ |
+| 9 | nbody | 1019 | 1176 | 1002 | 0.87 | 1.02 | ✓/✓/✓ |
+| 10 | binary_trees | 193 | 288 | 237 | 0.67 | 0.81 | ✓/✓/✓ |
+| 11 | brackets | 172 | 251 | 231 | 0.69 | 0.74 | ✓/✓/✓ |
+| 12 | rpn | 198 | 262 | 344 | 0.76 | 0.58 | ✓/✓/✓ |
+| 13 | infix | 484 | 622 | 702 | 0.78 | 0.69 | ✓/✓/✓ |
+| 14 | ledger | 411 | 521 | 676 | 0.79 | 0.61 | ✓/✓/✓ |
+| 15 | kv_txn | 179 | 265 | 287 | 0.68 | 0.62 | ✓/✓/✓ |
+| 16 | maze_bfs | 330 | 560 | 414 | 0.59 | 0.80 | ✓/✓/✓ |
+| 17 | dijkstra | 254 | 420 | 505 | 0.60 | 0.50 | ✓/✓/✓ |
+| 18 | topo_sort | 257 | 307 | 381 | 0.84 | 0.67 | ✓/✓/✓ |
+| 19 | rot13 | 95 | 153 | 119 | 0.62 | 0.80 | ✓/✓/✓ |
+| 20 | rle | 257 | 351 | 368 | 0.73 | 0.70 | ✓/✓/✓ |
+| 21 | base64 | 42 | 303 | 103 | 0.14 | 0.41 | ✓/✓/✓ |
+| 22 | hexdump | 152 | 219 | 209 | 0.69 | 0.73 | ✓/✓/✓ |
+| 23 | roman | 321 | 372 | 371 | 0.86 | 0.87 | ✓/✓/✓ |
+| 24 | parallel_sum | 129 | 214 | 191 | 0.60 | 0.68 | ✓/✓/✓ |
+| 25 | worker_pool | 269 | 457 | 370 | 0.59 | 0.73 | ✓/✓/✓ |
+| 26 | shared_counter | 135 | 259 | 227 | 0.52 | 0.59 | ✓/✓/✓ |
+| 27 | file_report | 143 | 242 | 272 | 0.59 | 0.53 | ✓/✓/✓ |
+| 28 | ini | 188 | 286 | 295 | 0.66 | 0.64 | ✓/✓/✓ |
+| 29 | generic_stack | 342 | 378 | 414 | 0.90 | 0.83 | ✓/✓/✓ |
+| 30 | levenshtein | 189 | 233 | 240 | 0.81 | 0.79 | ✓/✓/✓ |
+| | **Total (o200k)** | **6598** | **9726** | **9516** | **0.68** | **0.69** | |
+| | Total (cl100k) | 6597 | 9667 | 9402 | 0.68 | 0.70 | |
 
 Where Keel is still close to the others, the code is mostly names, literals and arithmetic
 (`nbody`, `topo_sort`, `generic_stack`), which no syntax can shorten. `nbody` is the one task
 where Go is smaller (1,058 vs 1,002): it is dominated by 35 float literals.
 
 ## Token reduction
+
+### First pass (8,997 → 7,596)
 
 The first version of this benchmark found Keel only 5-7% smaller. A second pass changed the
 language and library where the 30 Keel solutions spent tokens on ceremony, then rewrote the
@@ -132,11 +134,36 @@ Biggest per-task changes: `dijkstra` 599 → 288 (`Heap`, `[x; n]`, struct order
 259 → 54 (`fmt.base64`), `ledger` 547 → 465, `roman` 420 → 338, `columns` 225 → 154,
 `word_freq` 225 → 159, `uniq_count` 141 → 80, `wc` 110 → 58 (`words()`).
 
-The safety results below are unchanged: implicit allocation removes no bug-class check
+The safety results did not change: implicit allocation removes no bug-class check
 (`hidden_effect` is about I/O, which still needs `+io`). The cost is that a pure function may
 now allocate, so "no allocation" is no longer visible in a signature.
 
+### Second pass (7,596 → 6,598)
+
+The same procedure again: change the language, then rewrite the 30 Keel solutions (-13%).
+
+| Change | Before | After |
+|---|---|---|
+| Top-level statements are the program | `fn main() { .. }`, one indent everywhere | the statements |
+| Empty `()` is optional | `s.trim().len()` | `s.trim.len` |
+| Plain data copies itself when it is used again | `v.push(own x)`, `v[i].copy()` | `v.push(x)`, `v[i]` |
+| Default or exit | `match s.int() { Some(n) => n, None => return Invalid("x") }` | `s.int ?? return Invalid("x")` |
+| Binding conditions | `match q.pop() { Some(x) => { .. }, None => {} }` | `if x := q.pop { .. }`, `while x := q.pop { .. }` |
+| Counting loops and steps | `for i in 0..n`, `i += 1` | `for i in n`, `i++` |
+| Ranges and membership | `a <= x && x < b`, `c.contains(x)` | `a <= x < b`, `x in c` |
+| Empty map, several values | `Map.new()`, `print("{a} {b}")` | `{}`, `print(a, b)` |
+| Library: `sorted`, `Str.count`, `int`/`float` ignore surrounding spaces | copy then `sort()`, loops, `trim()` first | one call |
+
+Old programs still compile. The new Keel solutions run at the speed of the old ones (within 2%
+on 13 of 14 timed tasks, 9% slower on `collatz`; same compiler, same machine).
+
+Safety: `aliased_mutation` used to be a compile error (use after move) and is now simply correct,
+because `b := a` gives `b` its own value. Moves of handles are still checked. The cost is that a
+copy of a large value is no longer visible in the source; it stays O(1) until one side is written.
+
 ## Performance
+
+These timings were taken on Linux before the second token pass, which did not change speed (above).
 
 | Task | Keel s | Rust s | Go s | Keel KB | Rust KB | Go KB |
 |---|---:|---:|---:|---:|---:|---:|
@@ -185,7 +212,7 @@ of them are covered by the existing test suite, ASan/UBSan, and TSan.
 
 | Case | Keel | Rust (`-O`) | Go |
 |---|---|---|---|
-| aliased_mutation | 🟢 compile | 🟢 compile | 🔴 missed |
+| aliased_mutation | 🟢 n/a (correct) | 🟢 compile | 🔴 missed |
 | data_race | 🟢 compile | 🟢 compile | 🔴 missed |
 | missing_value | 🟢 compile | 🟢 compile | 🟡 runtime |
 | ignored_error | 🟢 compile | 🔴 missed | 🔴 missed |
@@ -199,6 +226,8 @@ of them are covered by the existing test suite, ASan/UBSan, and TSan.
 The first diagnostic or message for every cell is in
 [bench/safety/results.md](bench/safety/results.md). Notes:
 
+* **aliased_mutation:** in Keel two variables never share state, so the program prints the right
+  answer. Rust rejects it; Go mutates both.
 * **data_race:** Keel rejects `spawn inc(mut n)` (E211: spawn arguments must be owned) and Rust
   rejects two mutable borrows. Go compiles it and loses updates (`go run -race` would catch
   it, but only when the race actually happens during that run).
@@ -228,7 +257,8 @@ and writing to an element without `+alloc`. The benchmark changed the language t
 response:
 
 * E003 now explains that `()` is not a value and says to delete `Ok(())`.
-* AGENT_GUIDE.md gained the `Ok(())` and E210 entries and stays under 1,500 tokens.
+* AGENT_GUIDE.md gained the `Ok(())` entry and stays under 1,500 tokens. E206 and E210 no longer
+  occur for plain data (second token pass).
 * The standard library gained what the tasks needed: `Error.msg()`, `fmt.zpad`, `io.flush`,
   and integer `wrap_add` / `wrap_sub` / `wrap_mul` (for hashes and PRNGs; plain operators
   still panic on overflow).
@@ -245,10 +275,10 @@ response:
 * **Library differences:** "standard library only" means each language's own library. Keel's
   library gained a heap and base64 in the token-reduction pass, which Go and Rust (heap) already
   had.
-* **Second pass:** the Keel solutions were rewritten after the language changed, by the same
+* **Rewrites:** the Keel solutions were rewritten, twice, after the language changed, by the same
   agent that designed the changes. The new forms were chosen by looking at these 30 programs, so
-  the gain on unseen programs may be smaller. One rewrite failed on the first run (logged in
-  [bench/attempts.md](bench/attempts.md)).
+  the gain on unseen programs may be smaller. Failures during
+  the rewrites are logged in [bench/attempts.md](bench/attempts.md).
 
 ## Reproduce
 

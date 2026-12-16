@@ -1,6 +1,6 @@
-fn take(own s Str) i64 { s.len() }
+fn shut(own t Tx<i64>) { t.close() }
 
 fn main() {
-  s := "abc".upper()
-  print(take(s))
+  t := Tx<i64>.new(1)
+  shut(t)
 }

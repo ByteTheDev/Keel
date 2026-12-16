@@ -3,8 +3,8 @@ struct Res { i int, h u64 }
 
 fn hash(s Str, rounds int) u64 {
   h := u64(14695981039346656037)
-  for _ in 0..rounds {
-    for i in 0..s.len() { h = (h ^ u64(s[i])).wrap_mul(1099511628211) }
+  for _ in rounds {
+    for i in s.len { h = (h ^ u64(s[i])).wrap_mul(1099511628211) }
   }
   h
 }
@@ -14,19 +14,17 @@ fn worker(jobs Chan<Job>, out Tx<Res>, rounds int) +io {
 }
 
 fn feed(own jobs Tx<Job>, own lines Vec<Str>) +io {
-  for i in 1..lines.len() { jobs.send(Job(i, lines[i].copy())) }
+  for i in 1..lines.len { jobs.send(Job(i, lines[i])) }
 }
 
-fn main() {
-  lines := input().lines()
-  rounds := lines[0].int()!
-  jobs := Tx<Job>.new(64)
-  out := Tx<Res>.new(64)
-  results := out.receiver()
-  for _ in 0..4 { spawn worker(jobs.receiver(), out.copy(), rounds) }
-  out.close()
-  spawn feed(own jobs, lines.copy())
-  hashes := [u64(0); lines.len()]
-  for r in results { hashes[r.i] = r.h }
-  for i in 1..lines.len() { print("{hashes[i]} {lines[i]}") }
-}
+lines := input.lines
+rounds := lines[0].int!
+jobs := Tx<Job>.new(64)
+out := Tx<Res>.new(64)
+results := out.receiver
+for _ in 4 { spawn worker(jobs.receiver, out.copy, rounds) }
+out.close
+spawn feed(own jobs, lines)
+hashes := [u64(0); lines.len]
+for r in results { hashes[r.i] = r.h }
+for i in 1..lines.len { print(hashes[i], lines[i]) }

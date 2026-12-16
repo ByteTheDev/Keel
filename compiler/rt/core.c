@@ -11,14 +11,26 @@
 #include <stdio.h>
 #include <sys/stat.h>
 #include <sys/types.h>
-#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <shellapi.h>
+#include <fcntl.h>
+#include <io.h>
+#include <direct.h>
+#include <process.h>
+#include <wchar.h>
+#else
+#include <sys/wait.h>
+#endif
 
 const KType k_type_unit0 = {0, 1, NULL, NULL, NULL, NULL, NULL, NULL, "()"};
 
 static int k_argc;
 static char **k_argv;
+static bool k_tty_out;
 
 /* ------------------------------------------------------------------ panics and memory */
 
@@ -60,13 +72,48 @@ void *k_realloc(void *p, int64_t n) {
   return p;
 }
 
+#ifdef _WIN32
+static wchar_t *k_wide(const char *s) {
+  int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, NULL, 0);
+  wchar_t *w = k_alloc((int64_t)(n + 1) * (int64_t)sizeof(wchar_t));
+  w[0] = 0;
+  MultiByteToWideChar(CP_UTF8, 0, s, -1, w, n);
+  return w;
+}
+static char *k_narrow(const wchar_t *w) {
+  int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
+  char *s = k_alloc(n + 1);
+  s[0] = 0;
+  WideCharToMultiByte(CP_UTF8, 0, w, -1, s, n, NULL, NULL);
+  return s;
+}
+#endif
+
 void k_init(int argc, char **argv) {
+#ifdef _WIN32
+  /* Strings are UTF-8 and streams are bytes, as on every other platform. */
+  _setmode(0, _O_BINARY);
+  _setmode(1, _O_BINARY);
+  _setmode(2, _O_BINARY);
+  SetConsoleOutputCP(CP_UTF8);
+  SetConsoleCP(CP_UTF8);
+  int wargc = 0;
+  wchar_t **wargv = CommandLineToArgvW(GetCommandLineW(), &wargc);
+  if (wargv) {
+    argc = wargc;
+    argv = k_alloc((int64_t)(wargc + 1) * (int64_t)sizeof(char *));
+    for (int i = 0; i < wargc; i++) argv[i] = k_narrow(wargv[i]);
+    argv[wargc] = NULL;
+    LocalFree(wargv);
+  }
+#endif
   k_argc = argc;
   k_argv = argv;
+  k_tty_out = isatty(1);
   /* stdout is line-buffered on a terminal and block-buffered otherwise (pipes, files), so
      output-heavy programs do not pay a write(2) per line. It is flushed at exit, before a
      panic message, before any stderr write, and by io.flush(). */
-  setvbuf(stdout, NULL, isatty(1) ? _IOLBF : _IOFBF, 1 << 16);
+  setvbuf(stdout, NULL, k_tty_out ? _IOLBF : _IOFBF, 1 << 16);
 }
 
 int k_finish(int code) {
@@ -82,6 +129,22 @@ static inline void k_copy_elem(const KType *t, void *dst, const void *src) {
   if (t->copy) t->copy(dst, src);
   else memcpy(dst, src, (size_t)t->size);
 }
+
+#ifdef _WIN32
+/* the Windows C library has no memmem */
+static void *memmem(const void *h, size_t hn, const void *n, size_t nn) {
+  const uint8_t *p = h, *q = n;
+  if (nn == 0) return (void *)p;
+  while (hn >= nn) {
+    const uint8_t *c = memchr(p, q[0], hn - nn + 1);
+    if (!c) return NULL;
+    if (memcmp(c, q, nn) == 0) return (void *)c;
+    hn -= (size_t)(c + 1 - p);
+    p = c + 1;
+  }
+  return NULL;
+}
+#endif
 
 /* ------------------------------------------------------------------ strings */
 
@@ -814,6 +877,12 @@ int64_t rt__str_find(KStr s, KStr sub, KLoc l) {
   (void)l;
   return k_find(s.p, s.n, sub.p, sub.n);
 }
+int64_t rt_Str_count(KStr self, KStr sub, KLoc l) {
+  if (sub.n == 0) k_panic("count of an empty string", l);
+  int64_t c = 0, i = 0;
+  for (int64_t k; (k = k_find(self.p + i, self.n - i, sub.p, sub.n)) >= 0; i += k + sub.n) c++;
+  return c;
+}
 bool rt_Str_starts_with(KStr self, KStr p, KLoc l) {
   (void)l;
   return p.n <= self.n && (p.n == 0 || memcmp(self.p, p.p, (size_t)p.n) == 0);
@@ -904,9 +973,17 @@ KStr rt_Str_repeat(KStr self, int64_t n, KLoc l) {
   for (int64_t i = 0; i < n; i++) k_str_append(&r, self.p, self.n);
   return r;
 }
+/* Spaces and newlines around a number are ignored, as in input().int(). */
+static KStr k_trim_num(KStr s) {
+  while (s.n > 0 && k_space(s.p[s.n - 1])) s.n--;
+  while (s.n > 0 && k_space(s.p[0])) s.p++, s.n--;
+  return s;
+}
+
 int64_t rt__str_int(KStr s, bool *ok, KLoc l) {
   (void)l;
   *ok = false;
+  s = k_trim_num(s);
   int64_t i = 0, n = s.n;
   bool neg = false;
   if (i < n && (s.p[i] == '-' || s.p[i] == '+')) {
@@ -934,6 +1011,7 @@ int64_t rt__str_int(KStr s, bool *ok, KLoc l) {
 double rt__str_float(KStr s, bool *ok, KLoc l) {
   (void)l;
   *ok = false;
+  s = k_trim_num(s);
   if (s.n == 0 || s.n > 400) return 0;
   char buf[402];
   memcpy(buf, s.p, (size_t)s.n);
@@ -1329,10 +1407,28 @@ void rt__out(int64_t fd, KStr s, KLoc l) {
   FILE *f = fd == 2 ? stderr : stdout;
   if (fd == 2) fflush(stdout);
   fwrite(s.p, 1, (size_t)s.n, f);
+#ifdef _WIN32
+  /* the Windows C library has no line buffering */
+  if (fd != 2 && k_tty_out) fflush(stdout);
+#endif
 }
 
 KStr rt__strerror(int64_t code, KLoc l) {
   (void)l;
+#ifdef _WIN32
+  if (code >= 10000) { /* Winsock */
+    wchar_t *w = NULL;
+    DWORD n = FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, (DWORD)code, 0, (wchar_t *)&w, 0, NULL);
+    if (n) {
+      while (n && (w[n - 1] == L'\n' || w[n - 1] == L'\r' || w[n - 1] == L'.')) w[--n] = 0;
+      char *u = k_narrow(w);
+      LocalFree(w);
+      KStr s = k_str_from_c(u);
+      free(u);
+      return s;
+    }
+  }
+#endif
   return k_str_from_c(strerror((int)code));
 }
 
@@ -1385,6 +1481,18 @@ KVec rt_os_args(KLoc l) {
 KStr rt_os__env(KStr k, bool *ok, KLoc l) {
   (void)l;
   char *c = k_cstr(k);
+#ifdef _WIN32
+  wchar_t *wc = k_wide(c);
+  const wchar_t *wv = _wgetenv(wc);
+  free(wc);
+  free(c);
+  *ok = wv != NULL;
+  if (!wv) return (KStr){0};
+  char *u = k_narrow(wv);
+  KStr r = k_str_from_c(u);
+  free(u);
+  return r;
+#endif
   const char *v = getenv(c);
   free(c);
   *ok = v != NULL;
@@ -1398,9 +1506,34 @@ _Noreturn void rt_os_exit(int64_t code, KLoc l) {
   _exit((int)code);
 }
 
+/* File calls that take a UTF-8 path. */
+#ifdef _WIN32
+static FILE *k_fopen(const char *path, const char *mode) {
+  wchar_t *w = k_wide(path), *m = k_wide(mode);
+  FILE *f = _wfopen(w, m);
+  int e = errno;
+  free(w);
+  free(m);
+  errno = e;
+  return f;
+}
+static int k_remove(const char *path) {
+  wchar_t *w = k_wide(path);
+  DWORD a = GetFileAttributesW(w);
+  int r = a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY) ? (RemoveDirectoryW(w) ? 0 : (errno = EACCES, -1)) : _wremove(w);
+  int e = errno;
+  free(w);
+  errno = e;
+  return r;
+}
+#else
+#define k_fopen fopen
+#define k_remove remove
+#endif
+
 static KStr k_read_file(KStr path, int64_t *err) {
   char *c = k_cstr(path);
-  FILE *f = fopen(c, "rb");
+  FILE *f = k_fopen(c, "rb");
   free(c);
   *err = 0;
   if (!f) {
@@ -1429,7 +1562,7 @@ KStr rt_fs__read(KStr path, int64_t *err, KLoc l) {
 
 static void k_write_file(KStr path, const void *p, int64_t n, const char *mode, int64_t *err) {
   char *c = k_cstr(path);
-  FILE *f = fopen(c, mode);
+  FILE *f = k_fopen(c, mode);
   free(c);
   *err = 0;
   if (!f) {
@@ -1466,7 +1599,7 @@ void rt_fs__write_bytes(KStr path, KSlice data, int64_t *err, KLoc l) {
 void rt_fs__remove(KStr path, int64_t *err, KLoc l) {
   (void)l;
   char *c = k_cstr(path);
-  *err = remove(c) == 0 ? 0 : errno;
+  *err = k_remove(c) == 0 ? 0 : errno;
   free(c);
 }
 
@@ -1475,7 +1608,13 @@ static int k_cmp_str_ptr(const void *a, const void *b) { return k_str_cmp(*(cons
 KVec rt_fs__list(KStr dir, int64_t *err, KLoc l) {
   (void)l;
   char *c = k_cstr(dir);
+#ifdef _WIN32
+  wchar_t *wc = k_wide(c);
+  _WDIR *d = _wopendir(wc);
+  free(wc);
+#else
   DIR *d = opendir(c);
+#endif
   free(c);
   *err = 0;
   if (!d) {
@@ -1483,6 +1622,17 @@ KVec rt_fs__list(KStr dir, int64_t *err, KLoc l) {
     return NULL;
   }
   KVec v = NULL;
+#ifdef _WIN32
+  struct _wdirent *e;
+  while ((e = _wreaddir(d))) {
+    if (!wcscmp(e->d_name, L".") || !wcscmp(e->d_name, L"..")) continue;
+    char *u = k_narrow(e->d_name);
+    KStr s = k_str_from_c(u);
+    free(u);
+    k_vec_push(&v, &s, &k_type_str_rt);
+  }
+  _wclosedir(d);
+#else
   struct dirent *e;
   while ((e = readdir(d))) {
     if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
@@ -1490,6 +1640,7 @@ KVec rt_fs__list(KStr dir, int64_t *err, KLoc l) {
     k_vec_push(&v, &s, &k_type_str_rt);
   }
   closedir(d);
+#endif
   if (v) qsort(v->data, (size_t)v->len, sizeof(KStr), k_cmp_str_ptr);
   return v;
 }
@@ -1497,8 +1648,14 @@ KVec rt_fs__list(KStr dir, int64_t *err, KLoc l) {
 bool rt_fs_exists(KStr path, KLoc l) {
   (void)l;
   char *c = k_cstr(path);
+#ifdef _WIN32
+  wchar_t *w = k_wide(c);
+  bool r = GetFileAttributesW(w) != INVALID_FILE_ATTRIBUTES;
+  free(w);
+#else
   struct stat st;
   bool r = stat(c, &st) == 0;
+#endif
   free(c);
   return r;
 }
@@ -1554,24 +1711,55 @@ double rt_math_cos(double x, KLoc l) { (void)l; return cos(x); }
 
 /* ------------------------------------------------------------------ tests */
 
+/* Runs one test in a child process; true if it passed. */
+static bool k_run_test(int i, void (**fns)(void)) {
+#ifdef _WIN32
+  /* no fork: start this program again with the test's index in the environment */
+  (void)fns;
+  wchar_t exe[32768], val[16], cmd[] = L"keel-test";
+  GetModuleFileNameW(NULL, exe, 32768);
+  _snwprintf(val, 16, L"%d", i);
+  SetEnvironmentVariableW(L"KEEL_TEST_INDEX", val);
+  STARTUPINFOW si = {.cb = sizeof si};
+  PROCESS_INFORMATION pi;
+  if (!CreateProcessW(exe, cmd, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi)) k_panic("cannot start test process", "");
+  WaitForSingleObject(pi.hProcess, INFINITE);
+  DWORD code = 1;
+  GetExitCodeProcess(pi.hProcess, &code);
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+  return code == 0;
+#else
+  pid_t pid = fork();
+  if (pid == 0) {
+    fns[i]();
+    fflush(stdout);
+    _exit(0);
+  }
+  int st = 0;
+  waitpid(pid, &st, 0);
+  return WIFEXITED(st) && WEXITSTATUS(st) == 0;
+#endif
+}
+
 /* Runs each test in a child process so a panic fails only that test. With an argument, runs
  * only tests whose name contains it. */
 int k_run_tests(int n, const char **names, void (**fns)(void), int argc, char **argv) {
+#ifdef _WIN32
+  const char *child = getenv("KEEL_TEST_INDEX");
+  if (child && atoi(child) >= 0 && atoi(child) < n) {
+    fns[atoi(child)]();
+    fflush(stdout);
+    _exit(0);
+  }
+#endif
   const char *filter = argc > 1 ? argv[1] : NULL;
   int passed = 0, failed = 0;
   for (int i = 0; i < n; i++) {
     if (filter && !strstr(names[i], filter)) continue;
     fflush(stdout);
     fflush(stderr);
-    pid_t pid = fork();
-    if (pid == 0) {
-      fns[i]();
-      fflush(stdout);
-      _exit(0);
-    }
-    int st = 0;
-    waitpid(pid, &st, 0);
-    if (WIFEXITED(st) && WEXITSTATUS(st) == 0) {
+    if (k_run_test(i, fns)) {
       printf("ok   %s\n", names[i]);
       passed++;
     } else {
