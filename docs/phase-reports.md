@@ -285,7 +285,8 @@ Phase E: AGENT_GUIDE.md under 1500 tokens (done, see below).
 
 ### What was built
 
-* **`AGENT_GUIDE.md` is 1498 tokens in cl100k and 1497 in o200k.** Measure it with
+* **`AGENT_GUIDE.md` is 1497 tokens in cl100k and 1498 in o200k** (after Phase F added the
+  `Ok(())` habit and E210 to it). Measure it with
   `node tools/tok/tok.mjs files AGENT_GUIDE.md`. It covers, in order:
   * the check, fix, test loop;
   * one program that shows every core form: structs, enums, exhaustive match, methods,
@@ -309,4 +310,71 @@ the guide exists to prevent, which is why its examples are tests and not prose.
 
 ### Next step
 
-Phase F: the 30-task benchmark.
+Phase F: the 30-task benchmark (done, see below).
+
+---
+
+## Phase F: benchmark
+
+### What was built
+
+* **The task suite:**
+  * [bench/tasks](../bench/tasks) holds 30 tasks, each with a spec, inputs, expected output,
+    and solutions in Keel, Rust and Go (90 programs).
+  * `bench/run.py` builds every solution, checks stdout and the exit status, counts tokens
+    (cl100k and o200k), and times the 14 compute-heavy tasks. It writes `bench/results.json`
+    and `bench/results.md`.
+  * `tests/bench.rs` keeps the Keel solutions passing under `cargo test`.
+* **The safety suite:** [bench/safety](../bench/safety) has 10 bug classes in all three
+  languages. `bench/safety/run.py` records whether each was stopped at compile time, at run
+  time, or not at all.
+* **[BENCHMARK.md](../BENCHMARK.md)** reports the results with method and threats to validity;
+  **[bench/attempts.md](../bench/attempts.md)** logs every first-attempt failure.
+
+### Results
+
+| | Keel | Rust | Go |
+|---|---|---|---|
+| Correct (final) | 30/30 | 30/30 | 30/30 |
+| First attempt | 20/30 | 28/30 | 29/30 |
+| Tokens (o200k, total) | 8,997 | 9,726 | 9,516 |
+| Run time (geometric mean) | 1.61× Rust, 0.98× Go | 1 | |
+| Bug classes stopped at compile time / not stopped | 6 / 0 | 4 / 4 | 0 / 7 |
+
+### What the benchmark changed
+
+* **Compiler bug:** `push(false)` produced `&false` in C. Literals passed by pointer now get a
+  temporary (`is_c_var`), with regression test `tests/run/literal_args.kl`.
+* **Performance:**
+  * Inline fast paths for `Vec.push`, element writes, `Str.push`/`push_byte` and `swap`. Slow
+    paths take and return the Vec by value, so Vec variables stay in registers.
+  * Unshared drops skip the atomic RMW (`k_rc_release`).
+  * Block-buffered stdout off a terminal, flushed before the program blocks (10× faster output
+    into pipes).
+  * A malloc-free held-lock stack in the lock-order checker.
+  * Overall: matmul 2.0×, n-body 3.0×, primes 2.9× and base64 2.2× faster than at the start of
+    the phase.
+* **Diagnostics:** E003 explains that `()` is not a value (`Ok(())`).
+* **Standard library:** `Error.msg()`, `fmt.zpad`, `io.flush`, integer `wrap_add` / `wrap_sub` /
+  `wrap_mul`.
+* **Spec:**
+  * `os.args()[0]` is the program path.
+  * Stdout buffering is documented (§13), along with the new functions (§17).
+* **AGENT_GUIDE.md** gained the `Ok(())` habit and E210, and stays at 1,497/1,498 tokens.
+
+### Verification
+
+* `cargo test`: 131 tests pass, including the 30 Keel benchmark solutions.
+* `KEEL_SANITIZE=1` and `KEEL_SANITIZE=thread` run tests are clean.
+* All 30 benchmark Keel solutions are clean under ASan + UBSan; the three concurrent ones are
+  clean under TSan.
+* `cargo clippy --all-targets` reports no warnings.
+
+### Open items (not blocking)
+
+* **Hoisting the copy-on-write uniqueness check and the bounds checks out of loops.** This is
+  where most of the remaining 1.6× gap to Rust is: matmul 3.4×, collatz 1.8×.
+* **A binary heap in the standard library.** Its absence is the largest token loss: Dijkstra
+  is 1.43× Rust's size.
+* **Allocation-free `fmt` helpers.** hexdump is 3× Rust because `fmt.hex`/`zpad` allocate per
+  byte.

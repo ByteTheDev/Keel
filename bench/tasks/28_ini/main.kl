@@ -1,0 +1,24 @@
+fn main() {
+  values := Map<Str, Str>.new()
+  section := ""
+  lines := io.read_all().lines()
+  for i in 0..lines.len() {
+    line := lines[i].trim()
+    if line.is_empty() || line.starts_with(";") || line.starts_with("#") { continue }
+    if line.starts_with("[") && line.ends_with("]") && !line[1..line.len() - 1].trim().is_empty() {
+      section = line[1..line.len() - 1].trim()
+      continue
+    }
+    match line.find("=") {
+      Some(eq) if !line[..eq].trim().is_empty() => {
+        key := line[..eq].trim()
+        full := if section.is_empty() { key } else { "{section}.{key}" }
+        values[full] = line[eq + 1..].trim()
+      }
+      _ => print("line {i + 1}: syntax error")
+    }
+  }
+  names := values.keys()
+  names.sort()
+  for n in names { print("{n}={values[n]}") }
+}

@@ -788,6 +788,13 @@ The compiler emits C11; any optimizing C compiler produces the binary.
   channel operations) receive a static per-type descriptor (size, alignment, drop, copy, eq,
   hash, show, cmp); there is no reflection.
 * Panics inside standard-library functions report the location of the user's call.
+* **stdout** is line-buffered on a terminal and block-buffered into pipes and files. It is
+  flushed at exit, before a panic message, before every stderr write (`log`), before any
+  operation that can block (reading stdin, network calls, `sleep`, waiting on a channel,
+  `join`), and by `io.flush()`. A server's "listening" line or a prompt therefore always
+  appears before the program waits.
+* The common paths of `push`, element writes and string appends are inline; dropping an
+  unshared block skips the atomic decrement.
 * No GC, no hidden allocation outside `+alloc` code.
 
 ### 13.1 Calling C
@@ -862,7 +869,7 @@ Element-returning accessors (`get`, `first`, `pop`, ...) return owned values (a 
 ### Prelude functions
 
 ```keel
-fn print<T: Show>(x T) +io          // writes x and a newline to stdout (line-buffered)
+fn print<T: Show>(x T) +io          // writes x and a newline to stdout (see io.flush)
 fn log<T: Show>(x T) +io            // writes x and a newline to stderr
 fn panic(msg Str) never             // aborts; `never` is the type of expressions that do not
                                     // return (not writable in user code)
@@ -952,12 +959,17 @@ fn ?T.ok_or(own self, own e E) T !E
 fn (T !E).or(own self, own d T) T
 fn (T !E).unwrap(own self) T             // panics on Err, printing the error
 fn (T !E).ok(own self) ?T
+fn (T !E).err(own self) ?E
+fn ?T.is_some(self) bool                 // also is_none; (T !E).is_ok / is_err
+fn Error.msg(self) Str                   // the carried text, or "closed" / "timeout"
 ```
 
 ### Numbers
 
 ```keel
 // integers: abs min max pow(n i64); floats: abs min max
+// integers: wrap_add wrap_sub wrap_mul (x T) T: modular arithmetic (hashes, checksums, PRNGs);
+//   the plain operators always panic on overflow
 // u8: is_digit is_alpha is_space
 // conversions: i8(x) ... u64(x) f32(x) f64(x) (checked, panic if out of range)
 ```
@@ -983,8 +995,10 @@ fn Task<T>.join(own self) T +io
 fn read_line() ?Str +io
 fn read_all() Str +io
 fn write(s Str) +io                         // no newline
+fn flush() +io                              // stdout is line-buffered on a terminal, block-buffered
+                                            // into pipes/files; flushed at exit, on panic, before stderr
 // os
-fn args() Vec<Str> +io
+fn args() Vec<Str> +io                      // args()[0] is the program path
 fn env(k Str) ?Str +io
 fn exit(code i64) never +io
 // fs
@@ -1004,6 +1018,7 @@ fn sleep(ms i64) +time
 fn fixed(x f64, digits i64) Str +alloc      // fixed-point: fixed(3.14159, 2) == "3.14"
 fn pad(s Str, width i64) Str +alloc         // pads on the right with spaces
 fn lpad(s Str, width i64) Str +alloc        // pads on the left
+fn zpad(s Str, width i64) Str +alloc        // pads on the left with zeros
 fn hex(n i64) Str +alloc
 // math
 pi := 3.141592653589793

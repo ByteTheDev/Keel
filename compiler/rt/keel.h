@@ -343,8 +343,27 @@ KStr rt_Str_repeat(KStr self, int64_t n, KLoc l);
 int64_t rt__str_int(KStr s, bool *ok, KLoc l);
 double rt__str_float(KStr s, bool *ok, KLoc l);
 KVec rt_Str_bytes(KStr self, KLoc l);
-void rt_Str_push(KStr *self, KStr s, KLoc l);
-void rt_Str_push_byte(KStr *self, uint8_t b, KLoc l);
+void k_str_append(KStr *s, const void *p, int64_t n);
+/* append fast path: the buffer is ours, the string ends at its end and there is room */
+static inline bool k_str_append_fast(KStr *s, const void *p, int64_t n) {
+  KStrB *b = s->b;
+  if (b && b->len + n <= b->cap && s->p + s->n == b->data + b->len &&
+      atomic_load_explicit(&b->rc, memory_order_acquire) == 1) {
+    memcpy(b->data + b->len, p, (size_t)n);
+    b->len += n;
+    s->n += n;
+    return true;
+  }
+  return false;
+}
+static inline void rt_Str_push(KStr *self, KStr s, KLoc l) {
+  (void)l;
+  if (!k_str_append_fast(self, s.p, s.n)) k_str_append(self, s.p, s.n);
+}
+static inline void rt_Str_push_byte(KStr *self, uint8_t b, KLoc l) {
+  (void)l;
+  if (!k_str_append_fast(self, &b, 1)) k_str_append(self, &b, 1);
+}
 
 KVec k_vec_push_slow(KVec v, const void *elem, const KType *t);
 /* push: the common case (unique buffer with spare capacity) stays inline */
@@ -365,7 +384,21 @@ void rt_Vec_clear(KVec *self, const KType *T, KLoc l);
 void rt_Vec_truncate(KVec *self, int64_t n, const KType *T, KLoc l);
 void rt_Vec_extend(KVec *self, KVec other, const KType *T, KLoc l);
 int64_t rt_Slice_len(KSlice self, const KType *T, KLoc l);
-void rt_Slice_swap(KSlice self, int64_t i, int64_t j, const KType *T, KLoc l);
+void k_slice_swap_big(KSlice self, int64_t i, int64_t j, const KType *T);
+static inline void rt_Slice_swap(KSlice self, int64_t i, int64_t j, const KType *T, KLoc l) {
+  k_idx(i, self.n, l);
+  k_idx(j, self.n, l);
+  if (i == j) return;
+  if (T->size <= 64) {
+    uint8_t tmp[64];
+    uint8_t *a = (uint8_t *)self.p + i * T->size, *b = (uint8_t *)self.p + j * T->size;
+    memcpy(tmp, a, (size_t)T->size);
+    memcpy(a, b, (size_t)T->size);
+    memcpy(b, tmp, (size_t)T->size);
+  } else {
+    k_slice_swap_big(self, i, j, T);
+  }
+}
 KStr rt__utf8(KSlice b, bool *ok, KLoc l);
 
 KMap rt_Map_new(const KType *K, const KType *V, KLoc l);
@@ -393,6 +426,8 @@ void rt_Task_join(void *out, KTask self, const KType *T, KLoc l);
 KStr rt_io__read_line(bool *ok, KLoc l);
 KStr rt_io_read_all(KLoc l);
 void rt_io_write(KStr s, KLoc l);
+void rt_io_flush(KLoc l);
+void k_before_block(void); /* flushes stdout before a potentially blocking call */
 KVec rt_os_args(KLoc l);
 KStr rt_os__env(KStr k, bool *ok, KLoc l);
 _Noreturn void rt_os_exit(int64_t code, KLoc l);

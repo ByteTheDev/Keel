@@ -63,8 +63,10 @@ void *k_realloc(void *p, int64_t n) {
 void k_init(int argc, char **argv) {
   k_argc = argc;
   k_argv = argv;
-  /* Line-buffered stdout (as in Rust): output is visible promptly even if the process is killed. */
-  setvbuf(stdout, NULL, _IOLBF, 1 << 16);
+  /* stdout is line-buffered on a terminal and block-buffered otherwise (pipes, files), so
+     output-heavy programs do not pay a write(2) per line. It is flushed at exit, before a
+     panic message, before any stderr write, and by io.flush(). */
+  setvbuf(stdout, NULL, isatty(1) ? _IOLBF : _IOFBF, 1 << 16);
 }
 
 int k_finish(int code) {
@@ -495,10 +497,7 @@ int64_t rt_Slice_len(KSlice self, const KType *T, KLoc l) {
   return self.n;
 }
 
-void rt_Slice_swap(KSlice self, int64_t i, int64_t j, const KType *T, KLoc l) {
-  k_idx(i, self.n, l);
-  k_idx(j, self.n, l);
-  if (i == j) return;
+void k_slice_swap_big(KSlice self, int64_t i, int64_t j, const KType *T) {
   uint8_t tmp[256];
   uint8_t *a = (uint8_t *)self.p + i * T->size, *b = (uint8_t *)self.p + j * T->size;
   int64_t left = T->size;
@@ -955,14 +954,6 @@ KVec rt_Str_bytes(KStr self, KLoc l) {
   v->len = self.n;
   return v;
 }
-void rt_Str_push(KStr *self, KStr s, KLoc l) {
-  (void)l;
-  k_str_append(self, s.p, s.n);
-}
-void rt_Str_push_byte(KStr *self, uint8_t b, KLoc l) {
-  (void)l;
-  k_str_append(self, &b, 1);
-}
 
 static bool k_utf8_valid(const uint8_t *p, int64_t n) {
   int64_t i = 0;
@@ -1010,7 +1001,10 @@ static pthread_mutex_t k_lo_mu = PTHREAD_MUTEX_INITIALIZER;
 static KLockEdge *k_lo_edges;
 static int64_t k_lo_n, k_lo_cap;
 static _Atomic uint64_t k_lock_ids = 1;
-static _Thread_local struct KLockB **k_held;
+/* The locks this thread holds, innermost last. Nesting is shallow, so the stack lives in a
+   small inline array and only spills to the heap beyond 16 levels. */
+static _Thread_local struct KLockB *k_held_inline[16];
+static _Thread_local struct KLockB **k_held; /* NULL until first use, then k_held_inline */
 static _Thread_local int64_t k_held_n, k_held_cap;
 
 struct KLockB {
@@ -1106,14 +1100,28 @@ void *k_lock_acquire(KLock k, KLoc l) {
   if (k_held_n > 0) k_lo_check(k, l);
   pthread_mutex_lock(&k->mu);
   atomic_store(&k->owner, me);
-  if (k_held_n == k_held_cap) { k_held_cap = k_held_cap ? k_held_cap * 2 : 4; k_held = k_realloc(k_held, k_held_cap * (int64_t)sizeof *k_held); }
+  if (!k_held) {
+    k_held = k_held_inline;
+    k_held_cap = 16;
+  }
+  if (k_held_n == k_held_cap) {
+    struct KLockB **grown = k_alloc(k_held_cap * 2 * (int64_t)sizeof *k_held);
+    memcpy(grown, k_held, (size_t)k_held_n * sizeof *k_held);
+    if (k_held != k_held_inline) free(k_held);
+    k_held = grown;
+    k_held_cap *= 2;
+  }
   k_held[k_held_n++] = k;
   return k->data;
 }
 void k_lock_release(KLock k) {
   for (int64_t i = k_held_n - 1; i >= 0; i--)
     if (k_held[i] == k) { memmove(&k_held[i], &k_held[i + 1], (size_t)(k_held_n - i - 1) * sizeof *k_held); k_held_n--; break; }
-  if (k_held_n == 0 && k_held) { free(k_held); k_held = NULL; k_held_cap = 0; }
+  if (k_held_n == 0 && k_held != k_held_inline) {
+    free(k_held);
+    k_held = k_held_inline;
+    k_held_cap = 16;
+  }
   atomic_store(&k->owner, 0);
   pthread_mutex_unlock(&k->mu);
 }
@@ -1181,6 +1189,11 @@ void rt_Chan_recv(void *out, KChan c, const KType *T, KLoc l) {
   int64_t off = T->align > 1 ? T->align : 1;
   memset(out, 0, (size_t)(off + T->size));
   pthread_mutex_lock(&c->mu);
+  if (c->count == 0 && !c->closed) {
+    pthread_mutex_unlock(&c->mu);
+    k_before_block();
+    pthread_mutex_lock(&c->mu);
+  }
   while (c->count == 0 && !c->closed) pthread_cond_wait(&c->not_empty, &c->mu);
   if (c->count > 0) {
     *(bool *)out = true;
@@ -1194,6 +1207,11 @@ void rt_Chan_recv(void *out, KChan c, const KType *T, KLoc l) {
 bool rt_Tx_send(KChan c, void *v, const KType *T, KLoc l) {
   (void)l;
   pthread_mutex_lock(&c->mu);
+  if (c->count == c->cap && !c->rx_gone) {
+    pthread_mutex_unlock(&c->mu);
+    k_before_block();
+    pthread_mutex_lock(&c->mu);
+  }
   while (c->count == c->cap && !c->rx_gone) pthread_cond_wait(&c->not_full, &c->mu);
   if (c->rx_gone) {
     pthread_mutex_unlock(&c->mu);
@@ -1290,6 +1308,7 @@ KTask k_spawn(void (*fn)(void *, void *), void *arg, const KType *r) {
 
 void rt_Task_join(void *out, KTask t, const KType *T, KLoc l) {
   (void)l;
+  k_before_block();
   pthread_join(t->th, NULL);
   memcpy(out, t->out, (size_t)T->size);
   t->joined = true;
@@ -1322,6 +1341,7 @@ KStr rt_io__read_line(bool *ok, KLoc l) {
   KStr s = {0};
   int c;
   *ok = false;
+  k_before_block();
   while ((c = getchar()) != EOF) {
     *ok = true;
     if (c == '\n') break;
@@ -1337,11 +1357,20 @@ KStr rt_io_read_all(KLoc l) {
   KStr s = {0};
   char buf[65536];
   size_t n;
+  k_before_block();
   while ((n = fread(buf, 1, sizeof buf, stdin)) > 0) k_str_append(&s, buf, (int64_t)n);
   return s;
 }
 
 void rt_io_write(KStr s, KLoc l) { rt__out(1, s, l); }
+/* Called before the program may block (stdin, network, sleep, channel waits, join), so
+   block-buffered stdout never holds back output a reader is waiting for. */
+void k_before_block(void) { fflush(stdout); }
+
+void rt_io_flush(KLoc l) {
+  (void)l;
+  fflush(stdout);
+}
 
 KVec rt_os_args(KLoc l) {
   (void)l;
@@ -1492,6 +1521,7 @@ void rt_time_sleep(int64_t ms, KLoc l) {
   (void)l;
   if (ms <= 0) return;
   struct timespec ts = {ms / 1000, (ms % 1000) * 1000000};
+  k_before_block();
   while (nanosleep(&ts, &ts) != 0 && errno == EINTR) {}
 }
 

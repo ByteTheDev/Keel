@@ -14,3 +14,6 @@ Fixes were applied from the diagnostic's `fix` field where it had one.
 | 14_ledger | keel | 1 | E003 at `Ok(())`: a Rust habit; Keel `!E` functions succeed by reaching their end. The message was a generic "expected an expression" | deleted `Ok(())`. **Diagnostic improved**: E003 now says "`()` is not a value ... (delete `Ok(())`)" |
 | 14_ledger | rust | 1 | **wrong output**: stale balance on a self-transfer (`transfer ann ann 5` read `to`'s balance before debiting `from`) | re-read the balance after the debit |
 | 15_kv_txn | keel | 1 | E210 cannot move out of element `f[0]`, `f[2]` (2 sites) | `.copy()` (the fix field) |
+| 23_roman | all three | 1 | **wrong output, same in every language**: `MMMM` accepted as 4000 (the spec says error). The cross-language check cannot catch a misreading shared by all three; manual review did | added `n > 3999` to the canonical check |
+| 27_file_report | keel | 1 | **wrong output**: assumed `os.args()` excludes the program path (it includes it, like C/Rust/Go; the spec did not say) | iterate from index 1; SPEC §17 now documents `args()[0]` |
+| 30_levenshtein | keel | 1 | E105 `[]i64 has no method 'swap_with'` (an invented API) | swap the two rows with three moves through a temporary |

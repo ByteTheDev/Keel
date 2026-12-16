@@ -19,4 +19,13 @@ cargo test                                             # all compiler tests
 KEEL_SANITIZE=1 cargo test --test run                  # run tests under ASan + UBSan
 ```
 
-`SPEC.md` is the language specification; `docs/phase-reports.md` tracks progress.
+## Documents
+
+* [AGENT_GUIDE.md](AGENT_GUIDE.md): everything an agent needs to write Keel, in under 1,500 tokens.
+* [SPEC.md](SPEC.md): the language specification, error-code catalog and standard library API.
+* [BENCHMARK.md](BENCHMARK.md): 30 tasks in Keel, Rust and Go (correctness, tokens, speed) and
+  10 bug classes (where each language stops them). Run with `python3 bench/run.py` and
+  `python3 bench/safety/run.py`.
+* [docs/phase-reports.md](docs/phase-reports.md): what each phase built and the decisions taken.
+* [docs/tokenization.md](docs/tokenization.md), [docs/rust-comparison.md](docs/rust-comparison.md):
+  keyword tokenization and a side-by-side comparison with Rust.

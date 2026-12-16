@@ -14,3 +14,7 @@ extern "rt" fn read_all() Str +io
 
 // Writes s to stdout without a newline.
 extern "rt" fn write(s Str) +io
+
+// Writes buffered stdout now. stdout is line-buffered on a terminal and block-buffered when
+// it is a pipe or file; it is always flushed at exit, on panic and before writes to stderr.
+extern "rt" fn flush() +io
