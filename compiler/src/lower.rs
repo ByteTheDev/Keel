@@ -1468,6 +1468,7 @@ impl<'l, 'a> Fx<'l, 'a> {
         }
     }
 
+    #[allow(clippy::wrong_self_convention)] // "lower e into dest", not a conversion
     fn into_dest(&mut self, e: &Expr, dest: &Dest) {
         match &e.kind {
             ExprKind::If { cond, then, els } => return self.if_into(cond, then, els.as_deref(), dest),
@@ -1724,10 +1725,6 @@ impl<'l, 'a> Fx<'l, 'a> {
                 if matches!(v, V::U) && !matches!(tt, Ty::Unit) {
                     return;
                 }
-                let v = match v {
-                    V::R(s, id) => V::R(s, id),
-                    other => other,
-                };
                 let lv = self.target_lv(target, true);
                 let c = self.cty(&tt);
                 let p = self.fresh("p");
@@ -1841,8 +1838,8 @@ impl<'l, 'a> Fx<'l, 'a> {
                     match v {
                         V::R(_, id) if id != 0 => s,
                         _ => {
-                            let n = self.tmp(kt, s);
-                            n
+                            
+                            self.tmp(kt, s)
                         }
                     }
                 }
@@ -3398,13 +3395,14 @@ impl<'l, 'a> Fx<'l, 'a> {
     }
 
     /// C condition testing pattern `p` against the value at `lv`.
+    #[allow(clippy::only_used_in_recursion)] // `write` is kept for symmetry with pat_bind
     fn pat_cond(&mut self, p: &Pat, lv: &str, t: &Ty, write: bool) -> String {
         match &p.kind {
             PatKind::Wild | PatKind::Bind(_) => "1".into(),
             PatKind::Int(n) => {
                 let lit = match t {
                     Ty::Int(k) if *n < 0 => {
-                        if *n as i128 == IntK::min(*k) && *k == IntK::I64 {
+                        if *n == IntK::min(*k) && *k == IntK::I64 {
                             "INT64_MIN".to_string()
                         } else {
                             format!("(({}){})", k.c(), n)
@@ -3549,7 +3547,7 @@ fn float_bounds(k: IntK) -> (String, String) {
 fn is_none_path(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Ident(n) => n == "None",
-        ExprKind::TypePath { name, variant, .. } => (variant.is_none() && name.name == "None") || variant.as_ref().map_or(false, |v| v.name == "None"),
+        ExprKind::TypePath { name, variant, .. } => (variant.is_none() && name.name == "None") || variant.as_ref().is_some_and(|v| v.name == "None"),
         _ => false,
     }
 }

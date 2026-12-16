@@ -379,7 +379,7 @@ pub fn resolve_ty(p: &Program, diags: &mut Diags, module: &str, te: &TypeExpr, g
                     }
                     return p;
                 }
-                if n == "Never" && p.modules.get(module).map_or(false, |s| s.is_std) {
+                if n == "Never" && p.modules.get(module).is_some_and(|s| s.is_std) {
                     return Ty::Never;
                 }
                 if let Some((_, id)) = gs.iter().rev().find(|(g, _)| g == n) {
@@ -619,7 +619,7 @@ impl<'a> Collector<'a> {
                     }
                     _ => continue,
                 };
-                if BUILTIN_TYPES.contains(&name.name.as_str()) || (!is_std && self.p.modules.get(PRELUDE).map_or(false, |s| s.types.contains_key(&name.name))) {
+                if BUILTIN_TYPES.contains(&name.name.as_str()) || (!is_std && self.p.modules.get(PRELUDE).is_some_and(|s| s.types.contains_key(&name.name))) {
                     self.err(Diag::new("E108", name.span, format!("'{}' is a built-in type name", name.name)));
                     continue;
                 }
@@ -636,16 +636,13 @@ impl<'a> Collector<'a> {
             let module = self.p.files[fi].module.clone();
             for ii in 0..self.p.files[fi].items.len() {
                 let item = self.p.files[fi].items[ii].clone();
-                match &item.kind {
-                    ItemKind::Alias(a) => {
-                        if let Some(TypeDef::Alias(id)) = self.p.modules[&module].types.get(&a.name.name).copied() {
-                            let params = self.p.aliases[id as usize].params.clone();
-                            let gs: GScope = a.generics.iter().map(|g| g.name.name.clone()).zip(params).collect();
-                            let t = self.resolve_ty(&module, &a.ty, &gs);
-                            self.p.aliases[id as usize].ty = t;
-                        }
+                if let ItemKind::Alias(a) = &item.kind {
+                    if let Some(TypeDef::Alias(id)) = self.p.modules[&module].types.get(&a.name.name).copied() {
+                        let params = self.p.aliases[id as usize].params.clone();
+                        let gs: GScope = a.generics.iter().map(|g| g.name.name.clone()).zip(params).collect();
+                        let t = self.resolve_ty(&module, &a.ty, &gs);
+                        self.p.aliases[id as usize].ty = t;
                     }
-                    _ => {}
                 }
             }
         }
@@ -745,11 +742,10 @@ impl<'a> Collector<'a> {
                         }
                         self.p.tests.push(TestRef { name: t.name.clone(), module: module.clone(), loc: (fi, ii) });
                     }
-                    ItemKind::Contract(_) => {
-                        if !is_test_file {
+                    ItemKind::Contract(_)
+                        if !is_test_file => {
                             self.err(Diag::new("E502", item.span, "contracts belong in the sibling .test.kl file"));
                         }
-                    }
                     _ => {}
                 }
             }

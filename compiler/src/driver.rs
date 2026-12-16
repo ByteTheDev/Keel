@@ -46,10 +46,20 @@ pub fn load(inputs: &[Input], diags: &mut Diags) -> Program {
         files.push(r.file);
         comments.push(r.comments);
     }
+    let mut seen: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
     for inp in inputs {
         let fid = sm.add(SourceFile::new(&inp.path, inp.src.clone(), &inp.module, inp.is_test, false));
         if STD_MODULES.contains(&inp.module.as_str()) || inp.module == resolve::PRELUDE {
             diags.push(Diag::new("E503", Span::new(fid, 0, 0), format!("module '{}' is a standard module name", inp.module)));
+        }
+        if !inp.is_test {
+            if let Some(prev) = seen.insert(&inp.module, &inp.path) {
+                diags.push(Diag::new(
+                    "E505",
+                    Span::new(fid, 0, 0),
+                    format!("module '{}' is defined twice (also {}); a module is named by its file stem, so rename one file", inp.module, prev),
+                ));
+            }
         }
         let r = parse_file(&inp.src, fid, &inp.module, false, &ids, diags);
         files.push(r.file);
@@ -269,14 +279,14 @@ pub fn source_root(dir: &str) -> std::path::PathBuf {
 
 /// Every `.kl` file under a project's source root, sorted by path. A file's module is its file
 /// stem (`src/net/http_util.kl` is module `http_util`; directories only organize files);
-/// `x.test.kl` belongs to module `x`. Two source files with the same stem are an error.
+/// `x.test.kl` belongs to module `x`. Two source files with the same stem are reported by
+/// `load` (E505).
 pub fn project_files(dir: &str) -> Result<Vec<ProjectFile>, String> {
     let root = source_root(dir);
     let mut paths = vec![];
     walk(&root, &mut paths).map_err(|e| format!("cannot read {}: {}", root.display(), e))?;
     paths.sort();
     let mut out: Vec<ProjectFile> = vec![];
-    let mut seen: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     for p in paths {
         let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         let (stem, is_test) = match name.strip_suffix(".test.kl") {
@@ -284,11 +294,6 @@ pub fn project_files(dir: &str) -> Result<Vec<ProjectFile>, String> {
             None => (name.trim_end_matches(".kl").to_string(), false),
         };
         let path = p.display().to_string();
-        if !is_test {
-            if let Some(prev) = seen.insert(stem.clone(), path.clone()) {
-                return Err(format!("E505 {}:1:1 module '{}' is defined twice (also {}); module names are file stems, so rename one file", path, stem, prev));
-            }
-        }
         out.push(ProjectFile { path, module: stem, is_test });
     }
     if out.iter().all(|f| f.is_test) {

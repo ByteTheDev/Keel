@@ -205,16 +205,16 @@ pub fn format(src: &str) -> Option<String> {
 
     for (lo, hi, e) in &elems {
         let l0 = line_of(*lo);
-        let new_line = last_line_end.map_or(true, |le| l0 > le);
+        let new_line = last_line_end.is_none_or(|le| l0 > le);
         if new_line {
             // a signature without a body ends with its line
-            while sigs.last().map_or(false, |&d| d == stack.len()) && !matches!(e, Elem::Tok(_, t) if matches!(t.t, T::RParen)) {
+            while sigs.last().is_some_and(|&d| d == stack.len()) && !matches!(e, Elem::Tok(_, t) if matches!(t.t, T::RParen)) {
                 sigs.pop();
             }
             // finish the previous line
             if !first {
                 let blank = l0 - last_line_end.unwrap() - 1;
-                let after_open = prev_line_last.map_or(false, |i| matches!(roles[i], Role::BlockOpen | Role::LitOpen | Role::OpenParen | Role::OpenBracket));
+                let after_open = prev_line_last.is_some_and(|i| matches!(roles[i], Role::BlockOpen | Role::LitOpen | Role::OpenParen | Role::OpenBracket));
                 let before_close = matches!(e, Elem::Tok(_, t) if matches!(t.t, T::RBrace | T::RParen | T::RBracket));
                 out.push('\n');
                 if blank > 0 && !after_open && !before_close {
@@ -228,9 +228,9 @@ pub fn format(src: &str) -> Option<String> {
                     // a line starting with a closer aligns with its opener's line
                     stack.last().map_or(0, |f| f.line_indent)
                 }
-                Elem::Tok(_, t) if matches!(t.t, T::Gt | T::Shr) && stack.last().map_or(false, |f| f.kind == Open::Gen) => stack.last().map_or(0, |f| f.line_indent),
+                Elem::Tok(_, t) if matches!(t.t, T::Gt | T::Shr) && stack.last().is_some_and(|f| f.kind == Open::Gen) => stack.last().map_or(0, |f| f.line_indent),
                 Elem::Tok(_, t) => {
-                    let cont = matches!(t.t, T::Dot | T::AndAnd | T::OrOr) || prev_line_last.map_or(false, |i| roles[i] == Role::Bin);
+                    let cont = matches!(t.t, T::Dot | T::AndAnd | T::OrOr) || prev_line_last.is_some_and(|i| roles[i] == Role::Bin);
                     top + cont as usize
                 }
                 Elem::Comment(_) => top,
@@ -280,9 +280,9 @@ pub fn format(src: &str) -> Option<String> {
                         _ => Role::BlockClose,
                     },
                     T::Lt if generic_open(&toks, i, fn_name) => Role::GenOpen,
-                    T::Gt | T::Shr if stack.last().map_or(false, |f| f.kind == Open::Gen) => Role::GenClose,
+                    T::Gt | T::Shr if stack.last().is_some_and(|f| f.kind == Open::Gen) => Role::GenClose,
                     T::Question => {
-                        let same_line = toks.get(i + 1).map_or(false, |n| line_of(n.span.lo) == line_of(t.span.lo));
+                        let same_line = toks.get(i + 1).is_some_and(|n| line_of(n.span.lo) == line_of(t.span.lo));
                         if same_line && type_start(next) {
                             Role::Unary
                         } else {
@@ -290,9 +290,9 @@ pub fn format(src: &str) -> Option<String> {
                         }
                     }
                     T::Bang => Role::Unary,
-                    T::Plus if sigs.last() == Some(&stack.len()) && stack.last().map_or(true, |f| f.kind != Open::Gen) => Role::Unary,
+                    T::Plus if sigs.last() == Some(&stack.len()) && stack.last().is_none_or(|f| f.kind != Open::Gen) => Role::Unary,
                     T::Minus => {
-                        if prev.map_or(true, |(r, pt)| !is_operand_end(r, pt)) {
+                        if prev.is_none_or(|(r, pt)| !is_operand_end(r, pt)) {
                             Role::Unary
                         } else {
                             Role::Bin
@@ -335,7 +335,7 @@ pub fn format(src: &str) -> Option<String> {
                         if ns_pending == Some(stack.len()) {
                             ns_pending = None;
                         }
-                        while sigs.last().map_or(false, |&d| d >= stack.len()) {
+                        while sigs.last().is_some_and(|&d| d >= stack.len()) {
                             sigs.pop();
                         }
                         stack.push(Frame { kind: Open::Block, line_indent })
@@ -343,13 +343,13 @@ pub fn format(src: &str) -> Option<String> {
                     Role::LitOpen => stack.push(Frame { kind: Open::Lit, line_indent }),
                     Role::CloseParen | Role::CloseBracket | Role::CloseEmptyBracket | Role::BlockClose | Role::LitClose => {
                         stack.pop();
-                        while sigs.last().map_or(false, |&d| d > stack.len()) {
+                        while sigs.last().is_some_and(|&d| d > stack.len()) {
                             sigs.pop();
                         }
                     }
                     Role::GenClose => {
                         stack.pop();
-                        if t.t == T::Shr && stack.last().map_or(false, |f| f.kind == Open::Gen) {
+                        if t.t == T::Shr && stack.last().is_some_and(|f| f.kind == Open::Gen) {
                             stack.pop();
                         }
                     }

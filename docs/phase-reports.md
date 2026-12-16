@@ -163,3 +163,74 @@ Phase C: the full CLI. That means:
 * `keel audit`, listing every `unsafe` block with its reason and its effect path;
 * `keel iface`, generating `.kli` files;
 * a regression test that checks 10k lines in under 1 s.
+
+## Phase C — CLI tooling
+
+### Done
+
+* **Project mode.** Every command accepts a `.kl` file or a project directory (default `.`).
+  * Sources live in `dir/src`, or in `dir` itself if it has no `src`.
+  * A module is named by its file stem, and directories only organize files.
+  * `x.test.kl` belongs to module `x`.
+  * Two files with the same stem are E505.
+  * `examples/todo` is a three-module project with a nested directory, tests, a contract and
+    a test of a private helper.
+* **`keel fmt [paths...] [--check]`** (`src/fmt.rs`): one canonical layout that keeps the
+  author's line breaks.
+  * It refuses files that do not parse.
+  * It refuses any result that does not re-lex to exactly the same tokens and comments, so it
+    cannot change meaning.
+  * Every example, stdlib file and run test was already canonical (no diff).
+  * A round-trip test mangles each of those ~40 files and requires `fmt` to restore it exactly
+    and to be idempotent. Mangling means: no indentation, a space between every pair of tokens,
+    and doubled blank lines.
+* **`keel iface [--check]`** (`src/iface.rs`) writes `.kli` interface files.
+  * Each file lists the public declarations with full canonical signatures and the first line
+    of each doc comment.
+  * Struct private fields are shown as `..`.
+  * In a project, `build`/`run`/`check`/`test` keep the `.kli` files current.
+  * `--check` is for CI.
+* **`keel audit [--json]`** (`src/audit.rs`) lists every `unsafe` block with its reason, every
+  `extern "c"` declaration, and every `+unsafe` function.
+  * Each entry shows the shortest call path from `main`, built from the type checker's
+    resolved calls.
+  * Because `+unsafe` must be declared along that path, the path is the effect path.
+* **`keel check --json`** works for projects. Flags may come before or after the path.
+  `keel run [path] [args...]` passes the remaining arguments to the program.
+* **Performance:** checking 10,047 generated lines takes 0.074 s in a release build and 0.31 s
+  in the unoptimized test build.
+  * The generated program has structs, enums, generics, matches, results, views, locks and
+    `spawn`.
+  * A regression test enforces under 1 s, even in debug.
+  * `keel build` on the same file takes 0.22 s.
+* **Quality:** `cargo clippy --all-targets` is clean (44 → 0 warnings).
+* **Tests:** 129 `cargo test` tests in all. New since Phase B:
+  * CLI tests (7);
+  * fmt round-trip tests (2);
+  * the perf test (1);
+  * unit tests for fmt, iface and audit;
+  * a golden file for E505.
+
+### Found and fixed along the way
+
+* A line ending in `+unsafe` (an `extern` declaration) got no statement terminator, so the next
+  item failed to parse.
+* `Option.is_some/is_none` and `Result.is_ok/is_err/err` were missing from the prelude.
+
+### Decisions taken in this phase (provisional; each is cheap to flip)
+
+1. **Module names are file stems.** The spec said `src/net/http_util.kl` is module
+   `net.http_util`. That collides with expression syntax (`a.b.f()` is a field access, and
+   `net` is already a standard module) and costs tokens at every call. Now it is
+   `http_util`; directories only organize, and clashes are E505.
+2. **`fmt` preserves line breaks** (as gofmt does) and never joins or splits lines.
+   Statements end at newlines, so a line-breaking formatter would have to re-derive statement
+   boundaries. Empty braces are written `{}`.
+3. **`.kli` files are refreshed by every project build/check.** Single-file programs get them
+   only from `keel iface`, so checking an example does not litter the repository.
+4. **Constants are lowercase** (`limit := 10`), as the grammar already said. Uppercase names
+   are type names.
+
+### Next step
+
+Phase D: complete the standard library v0 and the C FFI.

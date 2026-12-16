@@ -9,8 +9,12 @@ Requirements: Rust (stable), a C11 compiler (`cc`), pthreads; SQLite 3 for progr
 ```sh
 cd compiler && cargo build --release
 ./target/release/keel run ../examples/hello.kl ada     # compile to native code and run
-./target/release/keel test ../examples/bst.kl          # run bst.test.kl (tests + contracts)
-./target/release/keel check ../examples/wc.kl --json   # diagnostics only
+./target/release/keel run ../examples/todo add milk    # a project directory (src/*.kl)
+./target/release/keel test ../examples/todo            # tests + contracts from *.test.kl
+./target/release/keel check --json ../examples/wc.kl   # diagnostics only, as JSON lines
+./target/release/keel fmt ../examples                  # the one canonical layout
+./target/release/keel audit ../examples/ffi.kl         # every unsafe block and why
+./target/release/keel iface ../examples/todo           # write .kli interface files
 cargo test                                             # all compiler tests
 KEEL_SANITIZE=1 cargo test --test run                  # run tests under ASan + UBSan
 ```

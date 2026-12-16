@@ -363,10 +363,7 @@ impl<'a> Parser<'a> {
     }
 
     fn contract(&mut self, owner: Option<Ident>, func: Ident) -> PResult<ItemKind> {
-        let ensures = match self.bump().t {
-            T::Ensures => true,
-            _ => false,
-        };
+        let ensures = matches!(self.bump().t, T::Ensures);
         let cond = self.expr()?;
         Ok(ItemKind::Contract(ContractDecl { owner, func, ensures, cond }))
     }
@@ -1637,7 +1634,7 @@ mod tests {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../examples");
         for e in std::fs::read_dir(dir).unwrap() {
             let p = e.unwrap().path();
-            if p.extension().map_or(false, |x| x == "kl") {
+            if p.extension().is_some_and(|x| x == "kl") {
                 let src = std::fs::read_to_string(&p).unwrap();
                 let (_, errs) = parse(&src);
                 assert!(errs.is_empty(), "{}: {:?}", p.display(), errs);
