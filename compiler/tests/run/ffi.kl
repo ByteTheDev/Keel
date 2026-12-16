@@ -12,7 +12,7 @@ fn sum(xs []i64) i64 +unsafe {
   unsafe { sum_i64(xs, xs.len()) } reason "C reads exactly len elements"
 }
 
-fn label(name Str, v i64) Str +unsafe +alloc {
+fn label(name Str, v i64) Str +unsafe {
   buf := Vec<u8>.new()
   for _ in 0..32 { buf.push(0) }
   n := unsafe { render(mut buf, buf.len(), name, v) } reason "render writes at most cap bytes"

@@ -40,7 +40,8 @@ fn mangle(src: &str) -> String {
                 if nl > 1 {
                     out.push('\n');
                 }
-            } else {
+            } else if !(lo == last_end && &src[lo..hi] == "!") {
+                // a postfix `x!` (unwrap) stays attached
                 out.push(' ');
             }
         }

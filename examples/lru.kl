@@ -6,14 +6,14 @@ fn Lru.new(cap i64) Lru {
   Lru{cap, map: Map.new(), nodes: Vec.new(), head: -1, tail: -1, free: Vec.new()}
 }
 
-fn Lru._unlink(mut self, i i64) +alloc {
+fn Lru._unlink(mut self, i i64) {
   p := self.nodes[i].prev
   n := self.nodes[i].next
   if p >= 0 { self.nodes[p].next = n } else { self.head = n }
   if n >= 0 { self.nodes[n].prev = p } else { self.tail = p }
 }
 
-fn Lru._push_front(mut self, i i64) +alloc {
+fn Lru._push_front(mut self, i i64) {
   self.nodes[i].prev = -1
   self.nodes[i].next = self.head
   if self.head >= 0 { self.nodes[self.head].prev = i }
@@ -22,7 +22,7 @@ fn Lru._push_front(mut self, i i64) +alloc {
 }
 
 // Returns the cached value and marks it most recently used.
-fn Lru.get(mut self, key Str) ?i64 +alloc {
+fn Lru.get(mut self, key Str) ?i64 {
   i := self.map.get(key)?
   self._unlink(i)
   self._push_front(i)
@@ -30,7 +30,7 @@ fn Lru.get(mut self, key Str) ?i64 +alloc {
 }
 
 // Inserts or updates a value, evicting the least recently used entry when full.
-fn Lru.put(mut self, key Str, val i64) +alloc {
+fn Lru.put(mut self, key Str, val i64) {
   match self.map.get(key) {
     Some(i) => {
       self.nodes[i].val = val

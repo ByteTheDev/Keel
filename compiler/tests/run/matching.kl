@@ -10,7 +10,7 @@ fn eval(e Expr) i64 {
   }
 }
 
-fn show(e Expr) Str +alloc {
+fn show(e Expr) Str {
   match e {
     Num(n) if n < 0 => "({n})"
     Num(n) => "{n}"
@@ -22,7 +22,7 @@ fn show(e Expr) Str +alloc {
 
 enum Tok { Word(Str), Int(i64), Sym(u8), End }
 
-fn classify(t Tok) Str +alloc {
+fn classify(t Tok) Str {
   match t {
     Word(w) if w.len() > 3 => "long word {w}"
     Word(w) => "word {w}"

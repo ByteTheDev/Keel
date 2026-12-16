@@ -1,15 +1,11 @@
-struct Sym {
-  v i64
-  s Str
+struct Sym { v int, s Str }
+
+fn table() Vec<Sym> {
+  [Sym(1000, "M"), Sym(900, "CM"), Sym(500, "D"), Sym(400, "CD"), Sym(100, "C"), Sym(90, "XC"), Sym(50, "L"),
+    Sym(40, "XL"), Sym(10, "X"), Sym(9, "IX"), Sym(5, "V"), Sym(4, "IV"), Sym(1, "I")]
 }
 
-fn table() Vec<Sym> +alloc {
-  [Sym{v: 1000, s: "M"}, Sym{v: 900, s: "CM"}, Sym{v: 500, s: "D"}, Sym{v: 400, s: "CD"},
-    Sym{v: 100, s: "C"}, Sym{v: 90, s: "XC"}, Sym{v: 50, s: "L"}, Sym{v: 40, s: "XL"},
-    Sym{v: 10, s: "X"}, Sym{v: 9, s: "IX"}, Sym{v: 5, s: "V"}, Sym{v: 4, s: "IV"}, Sym{v: 1, s: "I"}]
-}
-
-fn to_roman(n i64) Str +alloc {
+fn to_roman(n int) Str {
   out := ""
   left := n
   for t in table() {
@@ -21,7 +17,7 @@ fn to_roman(n i64) Str +alloc {
   out
 }
 
-fn from_roman(s Str) ?i64 +alloc {
+fn from_roman(s Str) ?int {
   n := 0
   i := 0
   for t in table() {
@@ -31,11 +27,11 @@ fn from_roman(s Str) ?i64 +alloc {
     }
   }
   if i != s.len() || n == 0 || n > 3999 || to_roman(n) != s { return None }
-  Some(n)
+  n
 }
 
 fn main() {
-  for line in io.read_all().lines() {
+  for line in input().lines() {
     match line.int() {
       Some(n) => print(if n >= 1 && n <= 3999 { to_roman(n) } else { "error" })
       None => match from_roman(line) {

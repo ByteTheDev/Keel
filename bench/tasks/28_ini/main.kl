@@ -1,7 +1,7 @@
 fn main() {
-  values := Map<Str, Str>.new()
+  values := Map.new()
   section := ""
-  lines := io.read_all().lines()
+  lines := input().lines()
   for i in 0..lines.len() {
     line := lines[i].trim()
     if line.is_empty() || line.starts_with(";") || line.starts_with("#") { continue }

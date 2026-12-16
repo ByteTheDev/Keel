@@ -1,5 +1,5 @@
 // Str operations, interpolation, slicing, copy-on-write.
-fn shout(s Str) Str +alloc { "{s.upper()}!" }
+fn shout(s Str) Str { "{s.upper()}!" }
 
 fn main() {
   s := "Hello, World"

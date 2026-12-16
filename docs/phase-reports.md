@@ -378,3 +378,42 @@ Phase F: the 30-task benchmark (done, see below).
   is 1.43× Rust's size.
 * **Allocation-free `fmt` helpers.** hexdump is 3× Rust because `fmt.hex`/`zpad` allocate per
   byte.
+
+## Phase G: token reduction
+
+Phase F measured Keel solutions at only 5-7% fewer tokens than Rust and Go. This phase changed
+the language where the 30 solutions spent tokens on ceremony, then rewrote the Keel solutions
+(same algorithms). Result: 8,997 → 7,596 tokens (-16%); Keel is now 0.78× Rust and 0.80× Go.
+
+### Changes
+
+* **Implicit allocation.** `+alloc` is accepted but never required (effects.rs masks it out).
+  Allocation is still tracked for contracts. `+io` and the other effects are unchanged, so the
+  `hidden_effect` safety case still fails to compile.
+* **`int` and `float`** are names for `i64` and `f64` (one token after a space; `i64` is two).
+* **Grouped parameters and fields:** `fn f(a, b int)`, `struct P { x, y int }` (parser).
+* **Positional struct construction:** `P(1, 2)` becomes `P{x: 1, y: 2}` in a desugaring pass
+  before name resolution (src/desugar.rs), unless an enum variant has the same name.
+* **Postfix `!`** (no space before it) is `.unwrap()`. The lexer lets a line end after it; the
+  formatter keeps it attached.
+* **`[x; n]`** is `Vec.fill(n, x)` (new prelude function).
+* **`m[k] op= v`** on a missing map key starts from the zero value (numbers) or `""` (Str),
+  using the existing `k_map_entry` insert path.
+* **Implicit `Err`:** where `T !E` is expected, an `E` value that cannot be a `T` is wrapped in
+  `Err` (typeck `coerce`, lower `coerce`), like the existing `Some`/`Ok` wrapping.
+* **Struct ordering:** structs whose fields are all `Ord` compare field by field (generated
+  `kg5_` glue); `sort()`, `<` and generic `T: Ord` work on them.
+* **Library:** `input()`, `Str.words()`, `Heap<T>` (min-heap), `fmt.base64`, `Vec.fill`.
+
+### Verification
+
+* `cargo test` passes; new end-to-end test `tests/run/terse.kl` covers every new form.
+* `KEEL_SANITIZE=1 cargo test --test run` is clean.
+* All 30 benchmark tasks are correct in all three languages; the safety suite is unchanged.
+* AGENT_GUIDE.md teaches the new forms and stays under 1,500 tokens.
+
+### Costs
+
+* A function signature no longer shows whether it allocates.
+* `wc` got slower (0.013 s → 0.023 s) because `words()` builds a list where the old solution
+  counted in place; other timed tasks are unchanged or within noise.

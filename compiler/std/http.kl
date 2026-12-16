@@ -69,7 +69,7 @@ fn _read_msg(mut c Conn) Str !Error +net {
   }
 }
 
-fn _content_length(head Str) i64 +alloc {
+fn _content_length(head Str) i64 {
   for line in head.lines() {
     if line.lower().starts_with("content-length:") {
       return line[15..].trim().int().or(0)
@@ -112,7 +112,7 @@ fn _read_req(mut c Conn) Req !Error +net {
   Req{method: first[0].copy(), path, query, headers, body: data[head_end + 4..]}
 }
 
-fn _unescape(s Str) Str +alloc {
+fn _unescape(s Str) Str {
   out := ""
   i := 0
   while i < s.len() {

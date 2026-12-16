@@ -132,12 +132,13 @@ gparams     = "<" gparam { "," gparam } ">" ;
 gparam      = TNAME [ ":" bound { "+" bound } ] ;
 bound       = TNAME ;
 params      = param { "," param } [ "," ] ;
-param       = [ "mut" | "own" ] ( "self" | IDENT type ) ;
+param       = [ "mut" | "own" ] ( "self" | IDENT { "," [ "mut" | "own" ] IDENT } type ) ;
+                                                             (* `a, b int`: one type for several *)
 ret         = type [ "!" type ] | "!" type ;                 (* T, T !E, or !E *)
 effect      = "+" IDENT ;                                    (* io fs net db time alloc unsafe *)
 
 struct_decl = "struct" TNAME [ gparams ] "{" [ field { sep field } [ sep ] ] "}" ;
-field       = IDENT type ;
+field       = IDENT { "," IDENT } type ;                        (* `x, y int` *)
 enum_decl   = "enum" TNAME [ gparams ] "{" [ variant { sep variant } [ sep ] ] "}" ;
 variant     = TNAME [ "(" type { "," type } ")" ] ;
 trait_decl  = "trait" TNAME "{" { NL } { fn_sig NL { NL } } "}" ;
@@ -182,7 +183,8 @@ shift_e     = add_e { ( "<<" | ">>" ) add_e } ;
 add_e       = mul_e { ( "+" | "-" ) mul_e } ;
 mul_e       = unary { ( "*" | "/" | "%" ) unary } ;
 unary       = ( "-" | "!" ) unary | postfix ;
-postfix     = primary { "." IDENT [ args ] | args | "[" index "]" | "?" } ;
+postfix     = primary { "." IDENT [ args ] | args | "[" index "]" | "?" | "!" } ;
+                                                             (* `x!` (no space before `!`) is x.unwrap() *)
 index       = expr | [ or_e ] ".." [ or_e ] ;                (* v[i], s[a..b], s[a..], s[..b] *)
 args        = "(" [ arg { "," arg } [ "," ] ] ")" ;
 arg         = [ "mut" | "own" ] expr ;
@@ -191,6 +193,7 @@ primary     = INT | FLOAT | BYTE | STRING | RAWSTRING | "true" | "false" | "self
             | tpath [ struct_lit ]                           (* type, variant, struct literal *)
             | "(" expr ")"
             | "[" [ expr { "," expr } [ "," ] ] "]"          (* Vec literal *)
+            | "[" expr ";" expr "]"                          (* [x; n]: Vec.fill(n, x) *)
             | block
             | "if" expr_ns block [ "else" ( if_tail | block ) ]
             | "match" [ "own" ] expr_ns "{" { NL } { arm sep } "}"
@@ -236,9 +239,9 @@ pat1        = "_" | INT | "-" INT | BYTE | STRING | "true" | "false"
 
 | Type | Meaning | Copy |
 |------|---------|------|
-| `i8 i16 i32 i64` | signed integers (`i64` is the default) | yes |
+| `i8 i16 i32 i64` | signed integers (`i64` is the default; `int` is another name for it) | yes |
 | `u8 u16 u32 u64` | unsigned integers (`u8` is a byte) | yes |
-| `f32 f64` | IEEE-754 floats (`f64` default) | yes |
+| `f32 f64` | IEEE-754 floats (`f64` default; `float` is another name for it) | yes |
 | `bool` | `true` / `false` | yes |
 | `ptr` | opaque C pointer; usable only in `unsafe` | yes |
 | `()` | unit: the result of a function with no return type (`Task<()>`, `Vec<Task<()>>`) | yes |
@@ -276,6 +279,9 @@ trait Show { fn str(self) Str }      // structural: any type with these methods 
 
 * Struct literals name every field: `User{id: 1, name: n, tags: []}`; `User{id, name, tags}` is
   shorthand when locals have the field names. A missing field is E410.
+* **Positional construction:** `User(1, n, [])` is the same literal with the fields in
+  declaration order (when no enum variant has the struct's name).
+* Fields of one type can share it: `struct P { x, y int }`.
 * Variants are written unqualified when the expected type or a unique name determines them
   (`Circle(1.0)`), otherwise qualified (`Shape.Circle(1.0)`).
 * **Recursive types need no `Box`.** A struct/enum field whose type cycles back to the
@@ -294,14 +300,15 @@ fn Stack<T>.push(mut self, own x T) +alloc { self.items.push(own x) }
 * Generic bodies are checked once, against their bounds; code is monomorphized.
 * Built-in traits are derived automatically: **`Copy`** (all fields Copy), **`Eq`** (no fn,
   handle or `ptr` fields), **`Hash`** (Eq and no floats), **`Ord`** (integers, floats, `u8`,
-  `Str` only), **`Show`** (everything except handles, fns and `ptr`).
+  `Str`, and structs whose fields are all `Ord`, compared field by field in declaration order), **`Show`** (everything except handles, fns and `ptr`).
 * A user trait is satisfied by any type that has methods with the same names and signatures.
   There are no trait objects: use an `enum` for heterogeneous collections.
 
 ### 4.5 Functions and methods
 
 ```keel
-fn name(a A, mut b B, own c C) R !E +io +alloc { ... }   // free function
+fn name(a A, mut b B, own c C) R !E +io { ... }          // free function
+fn add(a, b int) int { a + b }                           // a and b share the type
 fn Point.len(self) f64 { ... }                           // method: first param is self
 fn Point.new(x f64, y f64) Point { ... }                 // static fn: no self
 ```
@@ -319,7 +326,8 @@ fn Point.new(x f64, y f64) Point { ... }                 // static fn: no self
 * **Expected types flow inward.** Literals, `[]`, `None`, `Some(x)`, `Ok(x)`, `Err(e)`,
   unqualified variants, `if`/`match` branches and blocks take their type from context.
 * **Option/result wrapping.** Where `?T` is expected, a `T` value is accepted (wrapped in
-  `Some`). Where `T !E` is expected (function result), a `T` value is `Ok`.
+  `Some`). Where `T !E` is expected (function result), a `T` value is `Ok`, and an `E` value
+  that cannot be a `T` is `Err`: `return Invalid("bad")`.
 * **No implicit numeric conversion.** Both operands of arithmetic/comparison have the same type
   (E408 otherwise). Convert with the type name: `i64(x)`, `u8(n)`, `f64(i)`. Widening is exact;
   narrowing and float→int conversion panic if the value does not fit (never truncate silently).
@@ -461,18 +469,15 @@ Rules:
 ## 7. Effects
 
 Effects: `+io` (console, process, environment, threads, locks, channels), `+fs`
-(files), `+net` (sockets, HTTP), `+db` (database), `+time` (clock, sleep), `+alloc` (heap
-allocation), `+unsafe` (C calls, raw pointers).
+(files), `+net` (sockets, HTTP), `+db` (database), `+time` (clock, sleep), `+unsafe` (C calls,
+raw pointers). `+alloc` is still accepted but never required: allocation is implicit.
 
-1. A function without markers is **pure**: deterministic, no I/O, no allocation.
+1. A function without markers is **pure**: deterministic, no I/O (it may allocate).
 2. A function may perform an effect only if it declares it. Calling a function (or function
    value) requires every effect in the callee's signature: E301, whose fix inserts the marker.
-3. **Any declared effect implies `+alloc`.** Only otherwise-pure functions need to write
-   `+alloc`.
+3. **Allocation is not declared.** Earlier versions required `+alloc` on otherwise-pure
+   functions that allocate; it cost tokens on most functions and caught no bugs.
 4. Intrinsic effects:
-   * `+alloc`: string interpolation, `Str` `+`, `[...]` literals with elements, `push`,
-     `insert`, index-assignment into `Vec`/`Map`, any write to a copy-on-write value (it may
-     clone), constructing a recursive value.
    * `+io`: `print`, `log`, `spawn`, `join`, channel operations, `view` of a `Lock`.
    * `+unsafe`: an `unsafe { } reason "..."` block (E302 without it); calls to `extern`
      functions are legal only inside such a block (E303).
@@ -539,11 +544,12 @@ fn main() {
 ```keel
 fn parse_port(s Str) i64 !Error {
   n := s.int().ok_or(Invalid("port: {s}"))?
-  if n < 1 || n > 65535 { return Err(Invalid("port out of range: {n}")) }
+  if n < 1 || n > 65535 { return Invalid("port out of range: {n}") }
   n
 }
 ```
 
+* `x!` is `x.unwrap()` on an option or result.
 * `?T` values: `Some(x)`, `None`. Helpers: `o.or(default)`, `o.unwrap()` (panics on `None`),
   `o.ok_or(e)` (→ `T !E`), `o == None`.
 * `T !E` values: `Ok(x)`, `Err(e)`. Helpers: `r.or(default)`, `r.unwrap()`, `r.ok()` (→ `?T`).
@@ -873,6 +879,7 @@ fn print<T: Show>(x T) +io          // writes x and a newline to stdout (see io.
 fn log<T: Show>(x T) +io            // writes x and a newline to stderr
 fn panic(msg Str) never             // aborts; `never` is the type of expressions that do not
                                     // return (not writable in user code)
+fn input() Str +io                  // all of stdin (io.read_all())
 ```
 
 ### Str (byte string, UTF-8 by convention; all positions are byte offsets)
@@ -887,6 +894,7 @@ fn Str.find(self, sub Str) ?i64
 fn Str.trim(self) Str                          // shares storage, no allocation
 fn Str.split(self, sep Str) Vec<Str> +alloc   // pieces share storage
 fn Str.lines(self) Vec<Str> +alloc            // splits on \n, strips \r
+fn Str.words(self) Vec<Str>                    // splits on whitespace runs; no empty pieces
 fn Str.upper(self) Str +alloc
 fn Str.lower(self) Str +alloc
 fn Str.replace(self, from Str, to Str) Str +alloc
@@ -902,6 +910,7 @@ fn Str.push(mut self, s Str) +alloc            // append
 
 ```keel
 fn Vec<T>.new() Vec<T>
+fn Vec<T>.fill(n i64, x T) Vec<T>           // n copies of x; also written [x; n]
 fn Vec<T>.len(self) i64
 fn Vec<T>.is_empty(self) bool
 fn Vec<T>.get(self, i i64) ?T
@@ -938,7 +947,8 @@ fn Map<K, V>.remove(mut self, k K) ?V +alloc
 fn Map<K, V>.keys(self) Vec<K> +alloc
 fn Map<K, V>.values(self) Vec<V> +alloc
 fn Map<K, V>.clear(mut self) +alloc
-// m[k] is a place (panics if k is missing); m[k] = v inserts or replaces (+alloc);
+// m[k] is a place (panics if k is missing); m[k] = v inserts or replaces;
+// m[k] += x (any compound assignment) on a missing key starts from 0 (numbers) or "" (Str);
 // for k, v in m { }
 fn Set<T>.new() Set<T>
 fn Set<T>.len(self) i64
@@ -948,6 +958,17 @@ fn Set<T>.contains(self, x T) bool
 fn Set<T>.remove(mut self, x T) bool +alloc
 fn Set<T>.items(self) Vec<T> +alloc
 // for x in s { }
+```
+
+### Heap<T> (T: Ord; a binary min-heap)
+
+```keel
+fn Heap<T>.new() Heap<T>
+fn Heap<T>.len(self) i64
+fn Heap<T>.is_empty(self) bool
+fn Heap<T>.push(mut self, own x T)
+fn Heap<T>.pop(mut self) ?T                 // the smallest item
+fn Heap<T>.peek(self) ?T
 ```
 
 ### Option and result helpers
@@ -1020,6 +1041,7 @@ fn pad(s Str, width i64) Str +alloc         // pads on the right with spaces
 fn lpad(s Str, width i64) Str +alloc        // pads on the left
 fn zpad(s Str, width i64) Str +alloc        // pads on the left with zeros
 fn hex(n i64) Str +alloc
+fn base64(s Str) Str                        // RFC 4648 with = padding, no line breaks
 // math
 pi := 3.141592653589793
 fn sqrt(x f64) f64   fn floor(x f64) f64   fn ceil(x f64) f64   fn round(x f64) f64

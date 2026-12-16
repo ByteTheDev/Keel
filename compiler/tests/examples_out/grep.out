@@ -1,2 +1,2 @@
-2: fn greet(name Str) Str +alloc {
+2: fn greet(name Str) Str {
 6: fn main() {

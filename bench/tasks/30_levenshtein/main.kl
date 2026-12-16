@@ -1,10 +1,7 @@
-fn dist(a Str, b Str) i64 +alloc {
-  prev := Vec<i64>.new()
-  cur := Vec<i64>.new()
-  for j in 0..b.len() + 1 {
-    prev.push(j)
-    cur.push(0)
-  }
+fn dist(a, b Str) int {
+  prev := []
+  for j in 0..b.len() + 1 { prev.push(j) }
+  cur := [0; b.len() + 1]
   for i in 1..a.len() + 1 {
     cur[0] = i
     for j in 1..b.len() + 1 {
@@ -19,8 +16,8 @@ fn dist(a Str, b Str) i64 +alloc {
 }
 
 fn main() {
-  for line in io.read_all().lines() {
-    sp := line.find(" ").unwrap()
+  for line in input().lines() {
+    sp := line.find(" ")!
     print(dist(line[..sp], line[sp + 1..]))
   }
 }

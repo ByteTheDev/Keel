@@ -2,8 +2,8 @@
 struct Stack<T> { items Vec<T> }
 
 fn Stack<T>.new() Stack<T> { Stack{items: Vec.new()} }
-fn Stack<T>.push(mut self, own x T) +alloc { self.items.push(own x) }
-fn Stack<T>.pop(mut self) ?T +alloc { self.items.pop() }
+fn Stack<T>.push(mut self, own x T) { self.items.push(own x) }
+fn Stack<T>.pop(mut self) ?T { self.items.pop() }
 fn Stack<T>.len(self) i64 { self.items.len() }
 
 fn largest<T: Ord>(v Vec<T>) ?T {

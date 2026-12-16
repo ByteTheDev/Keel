@@ -1,5 +1,5 @@
 // spawn/join, channels, locks, and copy-on-write data shared with tasks.
-fn square_all(own v Vec<i64>) Vec<i64> +alloc {
+fn square_all(own v Vec<i64>) Vec<i64> {
   out := Vec<i64>.new()
   for x in v { out.push(x * x) }
   out
@@ -9,7 +9,7 @@ fn producer(own ch Tx<i64>, n i64) +io {
   for i in 0..n { ch.send(i) }
 }
 
-fn ping(tx Tx<Str>, i i64) +io +alloc {
+fn ping(tx Tx<Str>, i i64) +io {
   tx.send("ping {i}")
 }
 
@@ -20,7 +20,7 @@ fn adder(counter Lock<i64>, n i64) i64 +io {
   n
 }
 
-fn checked(x i64) i64 !Error +alloc {
+fn checked(x i64) i64 !Error {
   if x < 0 { return Err(Invalid("negative {x}")) }
   x
 }
@@ -69,7 +69,7 @@ fn main() {
   print(view m in shared { m.copy() })
 }
 
-fn writer(m Lock<Map<Str, i64>>) +io +alloc {
+fn writer(m Lock<Map<Str, i64>>) +io {
   view mut x in m { x["w"] = 2 }
 }
 

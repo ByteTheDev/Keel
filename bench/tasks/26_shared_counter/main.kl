@@ -1,17 +1,16 @@
-fn count(own lines Vec<Str>, w i64, counts Lock<Map<Str, i64>>) +io {
+fn count(own lines Vec<Str>, w int, counts Lock<Map<Str, int>>) +io {
   for i in 0..lines.len() {
     if i % 4 != w { continue }
-    for word in lines[i].split(" ") {
-      if word.is_empty() { continue }
-      view mut m in counts { m[word] = m.get(word).or(0) + 1 }
+    for word in lines[i].words() {
+      view mut m in counts { m[word] += 1 }
     }
   }
 }
 
 fn main() {
-  lines := io.read_all().lines()
-  counts := Lock<Map<Str, i64>>.new(Map<Str, i64>.new())
-  tasks := Vec<Task<()>>.new()
+  lines := input().lines()
+  counts := Lock.new(Map<Str, int>.new())
+  tasks := []
   for w in 0..4 { tasks.push(spawn count(lines.copy(), w, counts.copy())) }
   for t in own tasks { t.join() }
   view m in counts {

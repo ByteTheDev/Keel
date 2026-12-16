@@ -1,5 +1,5 @@
 // Prints a greeting for each command-line argument (or "world").
-fn greet(name Str) Str +alloc {
+fn greet(name Str) Str {
   "hello, {name}!"
 }
 

@@ -1,13 +1,13 @@
 // Option/Result, ?, lifting of Error, helpers, custom error enums.
 enum AppErr { Parse(Str), Range(i64) }
 
-fn parse(s Str) i64 !AppErr +alloc {
+fn parse(s Str) i64 !AppErr {
   n := s.int().ok_or(Parse("bad '{s}'"))?
   if n > 100 { return Err(Range(n)) }
   n
 }
 
-fn sum(xs Vec<Str>) i64 !AppErr +alloc {
+fn sum(xs Vec<Str>) i64 !AppErr {
   t := 0
   for x in xs { t += parse(x)? }
   t
