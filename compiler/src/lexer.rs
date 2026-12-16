@@ -222,6 +222,8 @@ impl T {
                 | T::True
                 | T::False
                 | T::SelfKw
+                // `+unsafe` may end a signature (`extern "c" fn f() i32 +unsafe`)
+                | T::Unsafe
                 // `>`/`>>` may close type arguments (`x Vec<T>` at the end of a field line)
                 | T::Gt
                 | T::Shr

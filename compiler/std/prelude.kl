@@ -263,6 +263,26 @@ fn Result<T, E>.ok(own self) ?T {
     Err(_) => None
   }
 }
+fn Result<T, E>.err(own self) ?E {
+  match own self {
+    Ok(_) => None
+    Err(e) => e
+  }
+}
+fn Option<T>.is_some(self) bool {
+  match self {
+    Some(_) => true
+    None => false
+  }
+}
+fn Option<T>.is_none(self) bool { !self.is_some() }
+fn Result<T, E>.is_ok(self) bool {
+  match self {
+    Ok(_) => true
+    Err(_) => false
+  }
+}
+fn Result<T, E>.is_err(self) bool { !self.is_ok() }
 
 // ---------------------------------------------------------------- concurrency
 

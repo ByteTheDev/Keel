@@ -188,6 +188,7 @@ pub const CATALOG: &[(&str, &str)] = &[
     ("E502", "Tests and contracts belong in the sibling *.test.kl file."),
     ("E503", "Standard module names are reserved."),
     ("E504", "Only the C ABI is supported."),
+    ("E505", "A module name is its file stem, so two files with the same stem clash."),
 ];
 
 pub fn why(code: &str) -> &'static str {
