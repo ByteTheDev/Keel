@@ -104,6 +104,24 @@ fn c_compiler() -> String {
 
 const CFLAGS: &[&str] = &["-std=c11", "-O2", "-fno-strict-aliasing", "-fwrapv"];
 
+/// C flags; `KEEL_SANITIZE=1` adds AddressSanitizer and UBSan, `KEEL_SANITIZE=thread`
+/// ThreadSanitizer (runtime included).
+fn cflags() -> Vec<String> {
+    let mut v: Vec<String> = CFLAGS.iter().map(|s| s.to_string()).collect();
+    let san = std::env::var("KEEL_SANITIZE").unwrap_or_default();
+    let extra: &[&str] = match san.as_str() {
+        "1" | "address" => &["-fsanitize=address,undefined", "-fno-sanitize-recover=undefined"],
+        "thread" => &["-fsanitize=thread"],
+        _ => &[],
+    };
+    if !extra.is_empty() {
+        v.retain(|f| f != "-O2");
+        v.extend(["-O1", "-g", "-fno-omit-frame-pointer"].iter().map(|s| s.to_string()));
+        v.extend(extra.iter().map(|s| s.to_string()));
+    }
+    v
+}
+
 fn run_cc(args: &[String]) -> Result<(), String> {
     let cc = c_compiler();
     let out = std::process::Command::new(&cc).args(args).output().map_err(|e| format!("cannot run C compiler '{}': {}", cc, e))?;
@@ -121,7 +139,7 @@ fn runtime_dir() -> Result<std::path::PathBuf, String> {
         all.extend_from_slice(s.as_bytes());
     }
     all.extend_from_slice(c_compiler().as_bytes());
-    for f in CFLAGS {
+    for f in cflags() {
         all.extend_from_slice(f.as_bytes());
     }
     let base = std::env::var("KEEL_CACHE").map(std::path::PathBuf::from).unwrap_or_else(|_| std::env::temp_dir().join("keel-cache"));
@@ -135,7 +153,7 @@ fn runtime_dir() -> Result<std::path::PathBuf, String> {
         std::fs::write(tmp.join(n), s).map_err(|e| e.to_string())?;
     }
     for n in ["core", "net", "db"] {
-        let mut args: Vec<String> = CFLAGS.iter().map(|s| s.to_string()).collect();
+        let mut args = cflags();
         args.extend(["-c".into(), tmp.join(format!("{}.c", n)).display().to_string(), "-o".into(), tmp.join(format!("{}.o", n)).display().to_string()]);
         run_cc(&args)?;
     }
@@ -152,7 +170,7 @@ pub fn compile_c(src: &str, uses_db: bool, out: &std::path::Path) -> Result<(), 
     let rt = runtime_dir()?;
     let cfile = out.with_extension("c");
     std::fs::write(&cfile, src).map_err(|e| format!("cannot write {}: {}", cfile.display(), e))?;
-    let mut args: Vec<String> = CFLAGS.iter().map(|s| s.to_string()).collect();
+    let mut args = cflags();
     if std::env::var("KEEL_CWARN").is_err() {
         args.push("-w".into());
     }

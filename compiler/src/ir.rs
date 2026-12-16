@@ -56,8 +56,8 @@ pub enum MainKind {
     /// `fn main()`.
     Plain(String),
     /// `fn main() !E`: C function, C result type, statement showing the error `r.u.err`
-    /// into `s`.
-    Result { func: String, cty: String, show: String },
+    /// into `s`, statement dropping `r`.
+    Result { func: String, cty: String, show: String, drop: String },
 }
 
 impl St {

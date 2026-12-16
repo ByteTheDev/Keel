@@ -1,0 +1,29 @@
+// Str operations, interpolation, slicing, copy-on-write.
+fn shout(s Str) Str +alloc { "{s.upper()}!" }
+
+fn main() {
+  s := "Hello, World"
+  print("{s.len()} {s[0..5]} {s[7..]} {s[..5].lower()} {s[1]}")
+  print(s.contains("World") && s.starts_with("He") && s.ends_with("ld"))
+  print("{s.find("o")} {s.find("zz")}")
+  parts := "a,b,,c".split(",")
+  print("{parts} {parts.len()}")
+  print(["x", "y", "z"].join("-"))
+  print("  pad  ".trim() + "|")
+  print("ab".repeat(3))
+  print("a-b-c".replace("-", "+"))
+  print("{"42".int()} {"-7".int()} {"1_000".int()} {"x1".int()} {"2.5".float()}")
+  t := s.copy()
+  t.push("!")
+  print("{s} / {t}")
+  u := ""
+  for i in 0..5 { u.push_byte('a' + u8(i)) }
+  print(u)
+  print(shout("hi"))
+  lines := "one\ntwo\n\nthree".lines()
+  print("{lines.len()} {lines}")
+  print("quote: {"a\"b"} braces: \{x\} tab:[\t]")
+  print("{[s]}")
+  b := "hé".bytes()
+  print("{b} {b[..].text()}")
+}

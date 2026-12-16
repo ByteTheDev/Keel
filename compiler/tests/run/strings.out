@@ -1,0 +1,16 @@
+12 Hello World hello 101
+true
+Some(4) None
+["a", "b", "", "c"] 4
+x-y-z
+pad|
+ababab
+a+b+c
+Some(42) Some(-7) Some(1000) None Some(2.5)
+Hello, World / Hello, World!
+abcde
+HI!
+4 ["one", "two", "", "three"]
+quote: a"b braces: {x} tab:[	]
+["Hello, World"]
+[104, 195, 169] Some("hé")

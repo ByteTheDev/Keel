@@ -1,0 +1,55 @@
+// Allocation-heavy loops over every container; checked for leaks and memory errors under
+// KEEL_SANITIZE=1.
+struct Rec { id i64, name Str, tags Vec<Str>, attrs Map<Str, Str> }
+
+fn make(i i64) Rec +alloc {
+  r := Rec{id: i, name: "rec{i}", tags: [], attrs: Map.new()}
+  for j in 0..(i % 4) { r.tags.push("t{j}") }
+  r.attrs["k"] = "v{i}"
+  r
+}
+
+fn main() {
+  recs := Vec<Rec>.new()
+  for i in 0..2000 { recs.push(make(i)) }
+  copies := recs.copy()
+  for i in 0..recs.len() {
+    if i % 3 == 0 { recs[i].tags.push("x") }
+    if i % 5 == 0 { recs[i].attrs["k2"] = recs[i].name.copy() }
+  }
+  removed := 0
+  while recs.len() > 1000 {
+    r := recs.pop().unwrap()
+    removed += r.tags.len()
+  }
+  by_name := Map<Str, Rec>.new()
+  for r in recs { by_name[r.name.copy()] = r.copy() }
+  for i in 0..500 { by_name.remove("rec{i * 2}") }
+  s := ""
+  for i in 0..3000 {
+    s.push("{i % 10}")
+    if s.len() > 100 { s = s[50..].copy() }
+  }
+  words := Set<Str>.new()
+  for i in 0..5000 { words.insert("w{i % 777}") }
+  nested := Vec<Vec<Str>>.new()
+  for i in 0..100 {
+    nested.push([])
+    for j in 0..i { nested[i].push("{j}") }
+  }
+  snapshot := nested.copy()
+  for i in 0..100 { nested[i].clear() }
+  total := 0
+  for v in snapshot { total += v.len() }
+  opt := Vec<?Str>.new()
+  for i in 0..100 { opt.push(if i % 2 == 0 { Some("e{i}") } else { None }) }
+  somes := 0
+  for o in opt {
+    match o {
+      Some(_) => somes += 1
+      None => {}
+    }
+  }
+  print("{copies.len()} {recs.len()} {removed} {by_name.len()} {s.len()} {words.len()} {total} {somes}")
+  print("{copies[3].tags} {recs[3].tags} {recs[10].attrs}")
+}

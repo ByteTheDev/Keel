@@ -1,0 +1,13 @@
+{"b": 20, "a": 1, "c": 3} 3 1 None true
+Some(1) None {"b": 20, "c": 3}
+["b", "c", "a"] [20, 3, 100]
+b=20
+c=3
+a=100
+20 21
+{"a": 3, "b": 2, "c": 1}
+true true false
+{3, 1} true true false [3]
+3
+500 v999 None
+{"x": [1, 2]}

@@ -1,0 +1,4 @@
+1: ada <ada@example.com>
+2: torvalds <linus@example.com>
+lookup 99: NotFound("no row for: SELECT * FROM users WHERE id=?")
+remaining: 1

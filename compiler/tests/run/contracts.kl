@@ -1,0 +1,18 @@
+// mode: test
+// exit: 1
+// stderr: assertion failed: add(2, 2) == 5 (left: 4, right: 5)
+// stderr: contract violated: root requires n >= 0
+// stderr: contract violated: root ensures result != 3
+// stderr: panic: boom
+// stderr: assertion failed: s.upper() == "ABd" (left: "ABC", right: "ABd")
+fn add(a i64, b i64) i64 { a + b }
+
+fn root(n i64) i64 {
+  r := 0
+  while (r + 1) * (r + 1) <= n { r += 1 }
+  r
+}
+
+fn main() {
+  print(root(add(2, 2)))
+}

@@ -1,0 +1,7 @@
+ok   adds
+FAIL fails an assert
+FAIL violates requires
+FAIL violates ensures
+FAIL panics
+FAIL string compare
+1 passed, 5 failed

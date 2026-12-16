@@ -2031,6 +2031,11 @@ impl<'a> Checker<'a> {
         }
         for (i, a) in args.iter().enumerate() {
             match params.get(i) {
+                // `mut v` with `v: Vec<T>` may be passed as `mut []T` (§6); no other coercion
+                // applies to a place passed for writing.
+                Some((Mode::Mut, t)) if matches!(t, Ty::Slice(_)) => {
+                    self.expr(&a.expr, &Exp::Want(t.clone()));
+                }
                 Some((Mode::Mut, t)) => {
                     self.expr(&a.expr, &Exp::Exact(t.clone()));
                 }
@@ -2084,7 +2089,9 @@ impl<'a> Checker<'a> {
                         self.err(Diag::new("E402", e.span, format!("{}(x) takes one argument", self.p.ty_str(&t))));
                     }
                     for a in args {
-                        let ae = if is_lit(&a.expr) && t.is_numeric() { Exp::Exact(t.clone()) } else { Exp::Infer };
+                        // An integer literal takes the target type (so `u8(300)` is a compile-time
+                        // E401); a float literal only a float target (`i64(2.9)` converts).
+                        let ae = if is_lit(&a.expr) && t.is_numeric() && (!is_float_lit(&a.expr) || matches!(t, Ty::Float(_))) { Exp::Exact(t.clone()) } else { Exp::Infer };
                         let at = self.expr(&a.expr, &ae);
                         let at = self.res(&at);
                         let ok = at.is_numeric() || at.is_err() || self.cx.inf.kind(&at).is_some();
@@ -2824,6 +2831,14 @@ fn is_lit(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Int(_) | ExprKind::Float(_) => true,
         ExprKind::Unary(UnOp::Neg, x) => is_lit(x),
+        _ => false,
+    }
+}
+
+fn is_float_lit(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Float(_) => true,
+        ExprKind::Unary(UnOp::Neg, x) => is_float_lit(x),
         _ => false,
     }
 }

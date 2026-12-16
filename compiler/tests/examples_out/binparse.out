@@ -1,0 +1,4 @@
+kind 0 size 5 sum 29049
+kind 1 size 6 sum 12993
+kind 2 size 7 sum 60686
+truncated buffer rejected: Invalid("truncated payload at 25")

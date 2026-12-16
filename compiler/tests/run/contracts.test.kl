@@ -1,0 +1,29 @@
+test "adds" {
+  assert add(1, 2) == 3
+  assert root(16) == 4
+}
+
+test "fails an assert" {
+  assert add(2, 2) == 5
+}
+
+test "violates requires" {
+  root(-1)
+}
+
+test "violates ensures" {
+  root(9)
+}
+
+test "panics" {
+  panic("boom")
+}
+
+root requires n >= 0
+root ensures result * result <= n
+root ensures result != 3
+
+test "string compare" {
+  s := "abc"
+  assert s.upper() == "ABd"
+}
