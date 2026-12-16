@@ -232,3 +232,74 @@ pub fn inputs_for(path: &str, tests: bool) -> Result<Vec<Input>, String> {
     }
     Ok(v)
 }
+
+/// Test helpers shared by the unit tests of every pass.
+#[cfg(test)]
+pub(crate) mod testutil {
+    use super::*;
+
+    /// Checks a one-file program (module `main`); returns the result and the error codes.
+    pub fn check_src(src: &str) -> (Checked, Vec<&'static str>) {
+        check_with_test(src, None)
+    }
+
+    /// Same, with a sibling test file.
+    pub fn check_with_test(src: &str, test: Option<&str>) -> (Checked, Vec<&'static str>) {
+        let mut inputs = vec![Input::new("t.kl", src, "main", false)];
+        if let Some(t) = test {
+            inputs.push(Input::new("t.test.kl", t, "main", true));
+        }
+        let mut diags = Diags::default();
+        let c = check(&inputs, &mut diags);
+        let codes = diags.sorted().iter().map(|d| d.code).collect();
+        (c, codes)
+    }
+
+    /// Lowers a program that must check cleanly and returns its C source.
+    pub fn c_of(src: &str, tests: Option<&str>) -> String {
+        let (c, codes) = check_with_test(src, tests);
+        assert!(codes.is_empty(), "{:?}", codes);
+        emit_c(&c, tests.is_some()).0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testutil::*;
+    use super::*;
+
+    #[test]
+    fn syntax_errors_stop_checking() {
+        // a type error after a syntax error is not reported
+        let (_, codes) = check_src("fn main() {\n  x := 1 $ 2\n  y := true + 1\n}\n");
+        assert_eq!(codes, vec!["E001"]);
+    }
+
+    #[test]
+    fn require_main_reports_e501() {
+        let mut diags = Diags::default();
+        let c = check(&[Input::new("t.kl", "fn f() i64 { 1 }\n", "main", false)], &mut diags);
+        assert!(!diags.has_errors());
+        require_main(&c, &mut diags);
+        let d = &diags.sorted()[0];
+        assert_eq!(d.code, "E501");
+        assert_eq!(d.fix.as_ref().unwrap().edit, "\nfn main() { }\n");
+        let mut diags = Diags::default();
+        let c = check(&[Input::new("t.kl", "fn main() { }\n", "main", false)], &mut diags);
+        require_main(&c, &mut diags);
+        assert!(!diags.has_errors());
+    }
+
+    #[test]
+    fn standard_module_names_are_reserved() {
+        let mut diags = Diags::default();
+        check(&[Input::new("json.kl", "fn main() { }\n", "json", false)], &mut diags);
+        assert_eq!(diags.sorted()[0].code, "E503");
+    }
+
+    #[test]
+    fn std_sources_check_cleanly() {
+        let (_, codes) = check_src("fn main() { }\n");
+        assert!(codes.is_empty(), "{:?}", codes);
+    }
+}

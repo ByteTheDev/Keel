@@ -375,3 +375,54 @@ impl<'a> Ec<'a> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::driver::testutil::*;
+
+    #[test]
+    fn pure_functions_need_no_markers() {
+        assert!(check_src("fn add(a i64, b i64) i64 { a + b }\nfn main() { print(add(1, 2)) }\n").1.is_empty());
+    }
+
+    #[test]
+    fn effects_propagate_through_calls() {
+        assert_eq!(check_src("fn a() +io { print(1) }\nfn b() { a() }\nfn main() { b() }\n").1, vec!["E301"]);
+        assert!(check_src("fn a() +io { print(1) }\nfn b() +io { a() }\nfn main() { b() }\n").1.is_empty());
+    }
+
+    #[test]
+    fn any_effect_implies_alloc() {
+        assert!(check_src("fn f(x i64) Str +io { \"{x}\" }\nfn main() { print(f(1)) }\n").1.is_empty());
+        assert_eq!(check_src("fn f(x i64) Str { \"{x}\" }\nfn main() { print(f(1)) }\n").1, vec!["E301"]);
+    }
+
+    #[test]
+    fn function_values_carry_effects() {
+        let src = "fn p(x i64) i64 +io { print(x)\n x }\nfn ap(f fn(i64) i64, x i64) i64 { f(x) }\nfn main() { print(ap(p, 1)) }\n";
+        assert_eq!(check_src(src).1, vec!["E301"]);
+    }
+
+    #[test]
+    fn unsafe_rules() {
+        let ext = "extern \"c\" fn getpid() i32\n";
+        assert_eq!(check_src(&format!("{}fn main() {{ print(getpid()) }}\n", ext)).1, vec!["E303"]);
+        assert_eq!(check_src(&format!("{}fn f() i32 {{ unsafe {{ getpid() }} reason \"ok\" }}\nfn main() {{ }}\n", ext)).1, vec!["E302"]);
+        assert!(check_src(&format!("{}fn f() i32 +unsafe {{ unsafe {{ getpid() }} reason \"ok\" }}\nfn main() {{ print(f()) }}\n", ext)).1.is_empty());
+    }
+
+    #[test]
+    fn contracts_must_be_pure() {
+        let t = "f ensures g(result)\n";
+        let src = "fn f() i64 { 1 }\nfn g(x i64) bool +io { print(x)\n true }\nfn main() { }\n";
+        assert_eq!(check_with_test(src, Some(t)).1, vec!["E304"]);
+    }
+
+    #[test]
+    fn writes_to_shared_values_allocate() {
+        assert_eq!(check_src("fn f(mut v Vec<i64>) { v[0] = 1 }\nfn main() { }\n").1, vec!["E301"]);
+        assert!(check_src("fn f(mut v Vec<i64>) +alloc { v[0] = 1 }\nfn main() { }\n").1.is_empty());
+        // plain locals of Copy type are free
+        assert!(check_src("fn f(mut n i64) { n += 1 }\nfn main() { }\n").1.is_empty());
+    }
+}
