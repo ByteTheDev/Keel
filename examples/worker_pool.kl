@@ -1,0 +1,51 @@
+// Worker pool: N threads take jobs from a channel and send results back on another.
+struct Job { id i64, n i64 }
+struct Out { id i64, primes i64 }
+
+fn count_primes(n i64) i64 {
+  count := 0
+  for i in 2..n {
+    prime := true
+    j := 2
+    while j * j <= i {
+      if i % j == 0 {
+        prime = false
+        break
+      }
+      j += 1
+    }
+    if prime { count += 1 }
+  }
+  count
+}
+
+fn worker(jobs Chan<Job>, out Chan<Out>) i64 +io {
+  done := 0
+  for j in jobs {
+    out.send(Out{id: j.id, primes: count_primes(j.n)})
+    done += 1
+  }
+  done
+}
+
+fn by_id(a Out, b Out) bool { a.id < b.id }
+
+fn main() {
+  jobs := Chan<Job>.new(16)
+  out := Chan<Out>.new(64)
+  workers := Vec<Task<i64>>.new()
+  for w in 0..4 {
+    workers.push(spawn worker(jobs.copy(), out.copy()))
+  }
+  for i in 0..20 {
+    jobs.send(Job{id: i, n: 1000 * (i + 1)})
+  }
+  jobs.close()
+  results := Vec<Out>.new()
+  for _ in 0..20 { results.push(out.recv().unwrap()) }
+  handled := 0
+  for t in own workers { handled += t.join() }
+  assert handled == 20
+  results.sort_by(by_id)
+  for r in results { print("job {r.id}: {r.primes} primes") }
+}

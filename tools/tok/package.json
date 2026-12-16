@@ -1,0 +1,7 @@
+{
+  "name": "keel-tokcount",
+  "private": true,
+  "type": "module",
+  "description": "Token counting for Keel docs and benchmarks (tiktoken cl100k_base / o200k_base via js-tiktoken)",
+  "dependencies": { "js-tiktoken": "^1.0.21" }
+}

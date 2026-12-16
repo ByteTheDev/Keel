@@ -1,0 +1,21 @@
+// Calling C. Extern calls must sit in `unsafe { } reason "..."` blocks, and every function
+// containing one (and every caller, transitively) declares +unsafe. `keel audit` lists them all.
+extern "c" fn labs(x i64) i64
+extern "c" fn strlen(s Str) u64
+extern "c" fn getpid() i32
+
+fn c_abs(x i64) i64 +unsafe {
+  if x == -9223372036854775807 - 1 { panic("labs(MIN) is undefined in C") }
+  unsafe { labs(x) } reason "labs is defined for every value except MIN, excluded above"
+}
+
+fn c_strlen(s Str) i64 +unsafe {
+  unsafe { i64(strlen(s)) } reason "Str arguments are passed as NUL-terminated copies"
+}
+
+fn main() {
+  print("labs(-42) = {c_abs(-42)}")
+  print("strlen = {c_strlen("hello, ffi")}")
+  pid := unsafe { getpid() } reason "getpid has no preconditions"
+  print("pid positive: {pid > 0}")
+}

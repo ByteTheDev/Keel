@@ -1,0 +1,25 @@
+// wc: counts lines, words and bytes of a file, or of stdin when no file is given.
+struct Counts { lines i64, words i64, bytes i64 }
+
+fn count(text Str) Counts {
+  c := Counts{lines: 0, words: 0, bytes: text.len()}
+  in_word := false
+  for i in 0..text.len() {
+    b := text[i]
+    if b == '\n' { c.lines += 1 }
+    if b.is_space() {
+      in_word = false
+    } else if !in_word {
+      in_word = true
+      c.words += 1
+    }
+  }
+  c
+}
+
+fn main() !Error {
+  args := os.args()
+  text := if args.len() > 1 { fs.read(args[1])? } else { io.read_all() }
+  c := count(text)
+  print("{c.lines} {c.words} {c.bytes}")
+}
