@@ -3065,3 +3065,97 @@ pub fn walk_children(e: &Expr, f: &mut dyn FnMut(&Expr)) {
         _ => {}
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::driver::testutil::*;
+    use crate::types::Ty;
+
+    /// Types of the `:=` locals at the top level of the user file's function bodies.
+    fn local_types(src: &str) -> Vec<String> {
+        use crate::ast::{ItemKind, StmtKind};
+        let (c, codes) = check_src(src);
+        assert!(codes.is_empty(), "{:?}", codes);
+        let fi = c.program.sm.files.iter().position(|f| f.path == "t.kl").unwrap();
+        let mut v = vec![];
+        for item in &c.program.files[fi].items {
+            if let ItemKind::Fn(fd) = &item.kind {
+                for st in &fd.body.stmts {
+                    if let StmtKind::Let { bind, .. } = &st.kind {
+                        v.push(c.program.ty_str(&c.info.locals[&bind.id]));
+                    }
+                }
+            }
+        }
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn literals_default_to_i64_and_f64() {
+        let ts = local_types("fn main() {\n  a := 1\n  b := 2.5\n  c := \"s\"\n}\n");
+        assert_eq!(ts, vec!["Str", "f64", "i64"]);
+    }
+
+    #[test]
+    fn context_fixes_literal_types() {
+        let ts = local_types("fn f(x u8) u8 { x }\nfn main() {\n  a := f(7)\n  b := u16(3) + 4\n}\n");
+        assert!(ts.contains(&"u8".to_string()) && ts.contains(&"u16".to_string()), "{:?}", ts);
+        // an out-of-range literal for the context is E401
+        assert_eq!(check_src("fn f(x u8) u8 { x }\nfn main() { print(f(300)) }\n").1, vec!["E401"]);
+    }
+
+    #[test]
+    fn generic_calls_infer_type_arguments() {
+        let ts = local_types("fn first<T>(v Vec<T>) ?T { v.get(0) }\nfn main() {\n  a := first([\"x\"])\n  b := first([1.5])\n}\n");
+        assert!(ts.contains(&"?Str".to_string()) && ts.contains(&"?f64".to_string()), "{:?}", ts);
+    }
+
+    #[test]
+    fn coercions_into_options_and_results() {
+        let (_, codes) = check_src("fn f(x i64) ?i64 { if x > 0 { return x }\n None }\nfn g() i64 !Error { 3 }\nfn main() { print(f(1)) }\n");
+        assert!(codes.is_empty(), "{:?}", codes);
+        assert_eq!(check_src("fn f(x ?i64) i64 { x }\nfn main() { }\n").1, vec!["E421"]);
+    }
+
+    #[test]
+    fn numeric_types_never_mix() {
+        assert_eq!(check_src("fn main() {\n  a := 1\n  b := 1.0\n  print(a + b)\n}\n").1, vec!["E408"]);
+        assert_eq!(check_src("fn main() {\n  a := u8(1)\n  b := 2\n  print(a + i64(b))\n}\n").1, vec!["E408"]);
+    }
+
+    #[test]
+    fn matches_are_exhaustive() {
+        let src = "enum C { R, G }\nfn f(c C) i64 {\n  match c {\n    R => 1\n  }\n}\nfn main() { }\n";
+        assert_eq!(check_src(src).1, vec!["E403"]);
+        let ok = "enum C { R, G }\nfn f(c ?C) i64 {\n  match c {\n    Some(R) => 1\n    Some(G) => 2\n    None => 0\n  }\n}\nfn main() { }\n";
+        assert!(check_src(ok).1.is_empty());
+    }
+
+    #[test]
+    fn question_mark_needs_a_compatible_return() {
+        assert_eq!(check_src("fn f(s Str) i64 { s.int()? }\nfn main() { }\n").1, vec!["E404"]);
+        assert!(check_src("fn f(s Str) ?i64 { n := s.int()?\n n + 1 }\nfn main() { }\n").1.is_empty());
+        assert!(check_src("fn f() Str !Error +fs { fs.read(\"x\")? }\nfn main() { }\n").1.is_empty());
+    }
+
+    #[test]
+    fn ignored_results_are_errors() {
+        assert_eq!(check_src("fn f() i64 !Error { 1 }\nfn main() { f() }\n").1, vec!["E412"]);
+    }
+
+    #[test]
+    fn bounds_are_checked_at_instantiation() {
+        let src = "struct P { x i64 }\nfn m<T: Ord>(a T) T { a.copy() }\nfn main() { m(P{x: 1}) }\n";
+        assert!(check_src(src).1.contains(&"E407"));
+    }
+
+    #[test]
+    fn recursive_types_are_boxed() {
+        let (c, codes) = check_src("enum T { Leaf, Node(T, i64, T) }\nfn main() { }\n");
+        assert!(codes.is_empty());
+        let id = c.program.adts.iter().position(|a| a.name == "T").unwrap();
+        assert_eq!(c.info.boxed[id][1], vec![true, false, true]);
+        let _ = Ty::Unit;
+    }
+}

@@ -234,3 +234,51 @@ pub fn closest<'a>(name: &str, cands: impl IntoIterator<Item = &'a str>) -> Opti
     }
     best.map(|(_, c)| c.to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::span::{SourceFile, SourceMap, Span};
+
+    #[test]
+    fn osa_distance_counts_transpositions_once() {
+        assert_eq!(edit_distance("cuont", "count"), 1);
+        assert_eq!(edit_distance("abc", "abc"), 0);
+        assert_eq!(edit_distance("kitten", "sitting"), 3);
+        assert_eq!(closest("lenn", ["len", "push", "pop"]), Some("len".to_string()));
+        assert_eq!(closest("zzz", ["len", "push"]), None);
+    }
+
+    fn sm() -> SourceMap {
+        let mut sm = SourceMap::default();
+        sm.add(SourceFile::new("a.kl", "fn main() {\n  x\n}\n".to_string(), "main", false, false));
+        sm
+    }
+
+    #[test]
+    fn one_line_rendering() {
+        let d = Diag::new("E501", Span::new(0, 0, 0), "no fn main").fix("\nfn main() { }\n", Span::new(0, 17, 17));
+        assert_eq!(d.render(&sm()), "E501 a.kl:1:1 no fn main | fix: \\nfn main() { }\\n");
+        let d = Diag::new("E101", Span::new(0, 14, 15), "unknown name 'x'");
+        assert_eq!(d.render(&sm()), "E101 a.kl:2:3 unknown name 'x'");
+    }
+
+    #[test]
+    fn json_rendering_escapes_and_has_every_key() {
+        let d = Diag::new("E101", Span::new(0, 14, 15), "unknown name \"x\"").fix("y", Span::new(0, 14, 15));
+        let j = d.render_json(&sm());
+        assert!(j.starts_with("{\"code\":\"E101\",\"file\":\"a.kl\",\"line\":2,\"col\":3,"), "{}", j);
+        assert!(j.contains("\"msg\":\"unknown name \\\"x\\\"\""), "{}", j);
+        assert!(j.contains("\"fix\":{\"edit\":\"y\",\"range\":{\"line\":2,\"col\":3,\"end_line\":2,\"end_col\":4}}"), "{}", j);
+        let none = Diag::new("E108", Span::new(0, 0, 2), "dup").render_json(&sm());
+        assert!(none.contains("\"fix\":null"), "{}", none);
+    }
+
+    #[test]
+    fn every_code_has_an_explanation() {
+        for (code, why) in CATALOG {
+            assert!(code.starts_with('E') && code.len() == 4 && !why.is_empty());
+        }
+        assert!(!super::why("E204").is_empty());
+    }
+}

@@ -159,3 +159,57 @@ pub fn emit(m: &Module) -> String {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn func(name: &str, body: Vec<St>) -> Func {
+        Func { name: name.into(), ret: "void".into(), params: vec![], body, noreturn: false, origin: name.into() }
+    }
+
+    #[test]
+    fn prints_statements_and_signatures() {
+        let mut m = Module::default();
+        let body = vec![
+            St::Decl { ty: "int64_t".into(), name: "x".into(), init: "INT64_C(1)".into() },
+            St::If("x > 0".into(), vec![St::Do("x = 2".into())], vec![St::Return(None)]),
+            St::Loop(vec![St::Break]),
+        ];
+        m.fns.push(Func { params: vec![("int64_t".into(), "a".into())], ..func("f_main", body) });
+        m.main = Some(MainKind::Plain("f_main".into()));
+        let c = emit(&m);
+        assert!(c.contains("static void f_main(int64_t a);"), "{}", c);
+        assert!(c.contains("  int64_t x = INT64_C(1);\n  if (x > 0) {\n    x = 2;\n  } else {\n    return;\n  }\n"), "{}", c);
+        assert!(c.contains("for (;;) {\n    break;\n  }"), "{}", c);
+        assert!(c.contains("k_init(argc, argv);\n  f_main();\n  return k_finish(0);"), "{}", c);
+    }
+
+    #[test]
+    fn noreturn_functions_are_marked() {
+        let mut m = Module::default();
+        m.fns.push(Func { noreturn: true, ..func("f_die", vec![St::Do("k_panic(\"x\", \"\")".into())]) });
+        m.main = Some(MainKind::Plain("f_die".into()));
+        let c = emit(&m);
+        assert!(c.contains("static _Noreturn void f_die(void);"), "{}", c);
+        assert!(c.contains("__builtin_unreachable();"), "{}", c);
+    }
+
+    #[test]
+    fn result_main_reports_and_frees_the_error() {
+        let mut m = Module::default();
+        m.main = Some(MainKind::Result { func: "f_main".into(), cty: "T_R".into(), show: "SHOW;".into(), drop: "DROP;".into() });
+        let c = emit(&m);
+        assert!(c.contains("T_R r = f_main();"), "{}", c);
+        assert!(c.contains("SHOW;") && c.contains("k_str_drop(s);") && c.contains("DROP;") && c.contains("return k_finish(1);"), "{}", c);
+    }
+
+    #[test]
+    fn test_mode_builds_a_runner() {
+        let mut m = Module::default();
+        m.tests.push(("adds \"quoted\"".into(), "kt_0".into()));
+        let c = emit(&m);
+        assert!(c.contains("\"adds \\\"quoted\\\"\", NULL"), "{}", c);
+        assert!(c.contains("k_run_tests(1, k_test_names, k_test_fns, argc, argv)"), "{}", c);
+    }
+}

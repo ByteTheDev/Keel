@@ -884,3 +884,64 @@ fn pdesc(names: &[String], i: usize) -> String {
         None => format!("{}", i + 1),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::driver::testutil::*;
+
+    #[test]
+    fn moves_are_flow_sensitive() {
+        let take = "fn take(own s Str) i64 { s.len() }\n";
+        assert_eq!(check_src(&format!("{}fn main() {{\n  s := \"a\".upper()\n  take(own s)\n  print(s)\n}}\n", take)).1, vec!["E204"]);
+        // reassignment revives the root
+        assert!(check_src(&format!("{}fn main() {{\n  s := \"a\".upper()\n  take(own s)\n  s = \"b\"\n  print(s)\n}}\n", take)).1.is_empty());
+        // a move in one branch kills the root after the branch
+        assert_eq!(check_src(&format!("{}fn main() {{\n  s := \"a\".upper()\n  if true {{ take(own s) }}\n  print(s)\n}}\n", take)).1, vec!["E204"]);
+        // a move in a loop of a root declared outside it
+        assert_eq!(check_src(&format!("{}fn main() {{\n  s := \"a\".upper()\n  for i in 0..2 {{ take(own s) }}\n}}\n", take)).1, vec!["E204"]);
+    }
+
+    #[test]
+    fn copy_types_copy() {
+        assert!(check_src("struct P { x i64 }\nfn main() {\n  a := 1\n  b := a\n  print(a + b)\n}\n").1.is_empty());
+    }
+
+    #[test]
+    fn markers_match_parameter_modes() {
+        let f = "fn m(mut v Vec<i64>) +alloc { v.push(1) }\nfn o(own v Vec<i64>) i64 { v.len() }\n";
+        assert_eq!(check_src(&format!("{}fn main() {{\n  v := [1]\n  m(v)\n}}\n", f)).1, vec!["E203"]);
+        assert_eq!(check_src(&format!("{}fn main() {{\n  v := [1]\n  print(o(v))\n}}\n", f)).1, vec!["E206"]);
+        assert_eq!(check_src(&format!("{}fn main() {{\n  v := [1]\n  print(o(mut v))\n}}\n", f)).1, vec!["E212"]);
+        assert!(check_src(&format!("{}fn main() {{\n  v := [1]\n  m(mut v)\n  print(o(own v))\n}}\n", f)).1.is_empty());
+        // temporaries need no marker
+        assert!(check_src(&format!("{}fn main() {{ print(o([1, 2])) }}\n", f)).1.is_empty());
+    }
+
+    #[test]
+    fn exclusivity_of_mut_arguments() {
+        let f = "fn ap(mut a Vec<i64>, b Vec<i64>) +alloc { a.extend(b.copy()) }\n";
+        assert_eq!(check_src(&format!("{}fn main() {{\n  v := [1]\n  ap(mut v, v)\n}}\n", f)).1, vec!["E207"]);
+        assert!(check_src(&format!("{}fn main() {{\n  v := [1]\n  w := v.copy()\n  ap(mut v, w)\n}}\n", f)).1.is_empty());
+        // Copy arguments never conflict
+        assert!(check_src("fn main() {\n  v := [1]\n  v.push(v[0])\n}\n").1.is_empty());
+    }
+
+    #[test]
+    fn views_freeze_their_source() {
+        assert_eq!(check_src("fn main() {\n  v := [1, 2]\n  view s in v[0..1] {\n    v.push(3)\n  }\n}\n").1, vec!["E208"]);
+        assert!(check_src("fn main() {\n  v := [1, 2]\n  view s in v[0..1] {\n    print(s.len())\n  }\n  v.push(3)\n}\n").1.is_empty());
+    }
+
+    #[test]
+    fn borrowed_values_cannot_move() {
+        assert_eq!(check_src("fn keep(own s Str) Str { s }\nfn f(s Str) Str { keep(own s) }\nfn main() { }\n").1, vec!["E201"]);
+        assert_eq!(check_src("fn f(s Str) +alloc { s.push(\"x\") }\nfn main() { }\n").1, vec!["E202"]);
+    }
+
+    #[test]
+    fn spawn_takes_owned_data() {
+        let w = "fn work(v Vec<i64>) i64 { v.len() }\n";
+        assert_eq!(check_src(&format!("{}fn main() {{\n  v := [1]\n  t := spawn work(v)\n  print(t.join())\n}}\n", w)).1, vec!["E211"]);
+        assert!(check_src(&format!("{}fn main() {{\n  v := [1]\n  t := spawn work(v.copy())\n  print(t.join())\n}}\n", w)).1.is_empty());
+    }
+}

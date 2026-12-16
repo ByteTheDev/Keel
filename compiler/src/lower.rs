@@ -2097,12 +2097,14 @@ impl<'l, 'a> Fx<'l, 'a> {
             }
             ExprKind::Break => {
                 let to = *self.loops.last().expect("break outside loop");
+                debug_assert!(self.scopes[to].kind == SK::Loop, "break unwinds to a non-loop scope");
                 self.unwind(to);
                 self.emit(St::Break);
                 V::U
             }
             ExprKind::Continue => {
                 let to = *self.loops.last().expect("continue outside loop");
+                debug_assert!(self.scopes[to].kind == SK::Loop, "continue unwinds to a non-loop scope");
                 self.unwind(to);
                 self.emit(St::Continue);
                 V::U
@@ -3671,4 +3673,82 @@ pub fn lower(p: &Program, info: &TypeInfo, opts: Options) -> Module {
     module.extra = l.extra.clone();
     module.uses_db = l.uses_db;
     module
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::driver::testutil::c_of;
+
+    /// The body of the C function `fname` (its definition, not its prototype).
+    fn body_of<'a>(c: &'a str, fname: &str) -> &'a str {
+        let mut off = 0;
+        for line in c.split_inclusive('\n') {
+            if line.starts_with("static ") && line.contains(&format!(" {}(", fname)) && line.trim_end().ends_with(") {") {
+                let rest = &c[off..];
+                return &rest[..rest.find("\n}\n").unwrap()];
+            }
+            off += line.len();
+        }
+        panic!("no definition of {} in\n{}", fname, c)
+    }
+
+    #[test]
+    fn arithmetic_is_checked() {
+        let c = c_of("fn f(a i64, b i64) i64 { a * b + a / b }\nfn main() { print(f(1, 2)) }\n", None);
+        let b = body_of(&c, "f_f");
+        assert!(b.contains("k_mul_i64") && b.contains("k_add_i64") && b.contains("k_div_i64"), "{}", b);
+    }
+
+    #[test]
+    fn mut_arguments_are_passed_by_address() {
+        // a later argument with an effect (checked add) must not freeze `i` into a copy
+        let src = "fn g(mut i i64, d i64) { i += d }\nfn f(mut i i64, d i64) { g(mut i, d + 1) }\nfn main() {\n  n := 0\n  f(mut n, 1)\n  print(n)\n}\n";
+        let c = c_of(src, None);
+        let b = body_of(&c, "f_f");
+        assert!(b.contains("f_g(&(*i_1), ") || b.contains("f_g(i_1, "), "{}", b);
+    }
+
+    #[test]
+    fn owned_locals_are_dropped_at_scope_end() {
+        let c = c_of("fn f() i64 +alloc {\n  s := \"x\".upper()\n  s.len()\n}\nfn main() { print(f()) }\n", None);
+        let b = body_of(&c, "f_f");
+        assert!(b.contains("k_str_drop(s_1)"), "{}", b);
+    }
+
+    #[test]
+    fn generics_are_monomorphized() {
+        let c = c_of("fn id<T>(x T) T { x.copy() }\nfn main() {\n  print(id(1))\n  print(id(\"s\"))\n}\n", None);
+        let n = c.matches("/* id */").count();
+        assert_eq!(n, 2, "{}", c);
+    }
+
+    #[test]
+    fn std_functions_take_the_caller_location() {
+        let c = c_of("fn main() { print(1) }\n", None);
+        assert!(c.contains("f_prelude_print(") && c.contains("KLoc _loc"), "{}", c);
+        assert!(c.contains("\"t.kl:1:13\""), "{}", c);
+    }
+
+    #[test]
+    fn test_mode_wraps_contracts() {
+        let c = c_of("fn f(x i64) i64 { x }\nfn main() { }\n", Some("test \"t\" {\n  assert f(1) == 1\n}\nf requires x > 0\n"));
+        assert!(c.contains("__impl"), "{}", c);
+        assert!(c.contains("contract violated: f requires x > 0"), "{}", c);
+        assert!(c.contains("k_run_tests(1,"), "{}", c);
+        // without tests mode there are no contract checks
+        let c2 = c_of("fn f(x i64) i64 { x }\nfn main() { print(f(1)) }\n", None);
+        assert!(!c2.contains("contract violated"));
+    }
+
+    #[test]
+    fn assert_reports_both_sides() {
+        let c = c_of("fn main() { }\n", Some("test \"t\" {\n  assert 1 + 1 == 3\n}\n"));
+        assert!(c.contains("(left: ") && c.contains("right: "), "{}", c);
+    }
+
+    #[test]
+    fn spawn_uses_a_trampoline() {
+        let c = c_of("fn w(n i64) i64 { n }\nfn main() {\n  t := spawn w(2)\n  print(t.join())\n}\n", None);
+        assert!(c.contains("ksp_0") && c.contains("KSp0"), "{}", c);
+    }
 }

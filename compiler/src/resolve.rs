@@ -1302,3 +1302,67 @@ fn has_bind(p: &Pat) -> bool {
         _ => false,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::driver::testutil::*;
+    use crate::resolve::Res;
+
+    #[test]
+    fn locals_functions_and_modules_resolve() {
+        let (c, codes) = check_src("fn two() i64 { 2 }\nfn main() {\n  x := two()\n  print(math.sqrt(4.0))\n  print(x)\n}\n");
+        assert!(codes.is_empty(), "{:?}", codes);
+        let p = &c.program;
+        let mut kinds = std::collections::HashSet::new();
+        for r in p.res.values() {
+            kinds.insert(match r {
+                Res::Local(_) => "local",
+                Res::Fn(_) => "fn",
+                Res::Module(_) => "module",
+                Res::Const(_) => "const",
+                Res::Prim(_) => "prim",
+                Res::Err => "err",
+            });
+        }
+        for k in ["local", "fn", "module"] {
+            assert!(kinds.contains(k), "{} missing: {:?}", k, kinds);
+        }
+        assert!(!kinds.contains("err"));
+    }
+
+    #[test]
+    fn unknown_names_suggest_the_closest() {
+        let (c, codes) = check_src("fn main() {\n  count := 1\n  print(cuont)\n}\n");
+        assert_eq!(codes, vec!["E101"]);
+        let _ = c;
+    }
+
+    #[test]
+    fn no_shadowing_and_no_duplicates() {
+        assert_eq!(check_src("fn main() {\n  x := 1\n  x := 2\n}\n").1, vec!["E102"]);
+        assert_eq!(check_src("fn f() { }\nfn f() { }\nfn main() { }\n").1, vec!["E108"]);
+    }
+
+    #[test]
+    fn private_names_stay_in_their_module() {
+        assert_eq!(check_src("fn main() { print(json._hex4(\"00\", 0)) }\n").1, vec!["E109"]);
+        // a module's own private names (and its test file's) are visible
+        let (_, codes) = check_with_test("fn _helper() i64 { 1 }\nfn main() { print(_helper()) }\n", Some("test \"h\" {\n  assert _helper() == 1\n}\n"));
+        assert!(codes.is_empty(), "{:?}", codes);
+    }
+
+    #[test]
+    fn tests_and_contracts_live_in_test_files() {
+        assert_eq!(check_src("fn f() i64 { 1 }\ntest \"x\" {\n  assert f() == 1\n}\nfn main() { }\n").1, vec!["E502"]);
+        let (_, codes) = check_with_test("fn f(x i64) i64 { x }\nfn main() { }\n", Some("f requires x > 0\nf ensures result == x\n"));
+        assert!(codes.is_empty(), "{:?}", codes);
+        assert_eq!(check_with_test("fn f() i64 { 1 }\nfn main() { }\n", Some("g ensures result > 0\n")).1, vec!["E112"]);
+    }
+
+    #[test]
+    fn ambiguous_variants_must_be_qualified() {
+        let src = "enum A { X, Y }\nenum B { X, Z }\nfn main() {\n  a := A.X\n  b := Z\n}\n";
+        assert!(check_src(src).1.is_empty());
+        assert_eq!(check_src("enum A { X, Y }\nenum B { X, Z }\nfn main() {\n  a := X\n}\n").1, vec!["E111"]);
+    }
+}
