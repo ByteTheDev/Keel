@@ -78,7 +78,10 @@ fn example_cases() -> Vec<Case> {
         }
         let stem = p.file_stem().unwrap().to_string_lossy().to_string();
         let args = std::fs::read_to_string(p.with_extension("args"))
-            .map(|s| s.replace("{root}", &r.display().to_string()).split_whitespace().map(String::from).collect())
+            .map(|s| s.split_whitespace().map(|arg| match arg.strip_prefix("{root}/") {
+                Some(rel) => r.join(rel).display().to_string(),
+                None => arg.to_string(),
+            }).collect())
             .unwrap_or_default();
         v.push(Case {
             name: format!("examples/{}.kl", stem),
@@ -122,6 +125,7 @@ fn run_case(c: &Case) -> Result<(), String> {
     driver::compile_c(&csrc, &link, &exe)?;
     let mut child = Command::new(&exe)
         .args(&c.args)
+        .env("KEEL_TEST_DIR", &dir)
         .current_dir(c.src.parent().unwrap())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

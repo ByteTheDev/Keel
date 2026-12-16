@@ -2,46 +2,78 @@
 #define _GNU_SOURCE
 #include "keel.h"
 
-#include <arpa/inet.h>
+#include <limits.h>
 #include <errno.h>
+#include <stdio.h>
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+typedef SOCKET KSocket;
+#define K_CLOSE closesocket
+#define K_ERROR() WSAGetLastError()
+#define K_INTR WSAEINTR
+#define K_ABORTED WSAECONNABORTED
+#define MSG_NOSIGNAL 0
+
+static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+static BOOL CALLBACK start_winsock(PINIT_ONCE o, PVOID arg, PVOID *ctx) {
+  WSADATA data;
+  return WSAStartup(MAKEWORD(2, 2), &data) == 0;
+}
+static void k_net_init(void) {
+  if (!InitOnceExecuteOnce(&once, start_winsock, NULL, NULL)) k_panic("Winsock initialization failed", "");
+}
+#else
+typedef int KSocket;
+#define INVALID_SOCKET (-1)
+#define K_CLOSE close
+#define K_ERROR() errno
+#define K_INTR EINTR
+#define K_ABORTED ECONNABORTED
+#include <arpa/inet.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <signal.h>
-#include <stdio.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
-static void k_ignore_sigpipe(void) {
+static void k_net_init(void) {
   static _Atomic int done = 0;
   if (!atomic_exchange(&done, 1)) signal(SIGPIPE, SIG_IGN);
 }
 
+#endif
+
 void k_conn_drop(KConn c) {
-  if (c.fd1) close((int)(c.fd1 - 1));
+  if (c.fd1) K_CLOSE((KSocket)(c.fd1 - 1));
 }
 
 void k_listener_drop(KListener l) {
-  if (l.fd1) close((int)(l.fd1 - 1));
+  if (l.fd1) K_CLOSE((KSocket)(l.fd1 - 1));
 }
 
 KListener rt_tcp__listen(int64_t port, int64_t *err, KLoc l) {
   (void)l;
-  k_ignore_sigpipe();
+  k_net_init();
   *err = 0;
-  int fd = socket(AF_INET6, SOCK_STREAM, 0);
-  bool v6 = fd >= 0;
+  KSocket fd = socket(AF_INET6, SOCK_STREAM, 0);
+  bool v6 = fd != INVALID_SOCKET;
   if (!v6) fd = socket(AF_INET, SOCK_STREAM, 0);
-  if (fd < 0) {
-    *err = errno;
+  if (fd == INVALID_SOCKET) {
+    *err = K_ERROR();
     return (KListener){0};
   }
   int one = 1;
-  setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+#ifdef _WIN32
+  setsockopt(fd, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&one, sizeof one);
+#else
+  setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (const char *)&one, sizeof one);
+#endif
   int rc;
   if (v6) {
     int zero = 0;
-    setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &zero, sizeof zero);
+    setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, (const char *)&zero, sizeof zero);
     struct sockaddr_in6 a = {0};
     a.sin6_family = AF_INET6;
     a.sin6_port = htons((uint16_t)port);
@@ -55,8 +87,8 @@ KListener rt_tcp__listen(int64_t port, int64_t *err, KLoc l) {
     rc = bind(fd, (struct sockaddr *)&a, sizeof a);
   }
   if (rc != 0 || listen(fd, 128) != 0) {
-    *err = errno;
-    close(fd);
+    *err = K_ERROR();
+    K_CLOSE(fd);
     return (KListener){0};
   }
   return (KListener){fd + 1};
@@ -64,7 +96,7 @@ KListener rt_tcp__listen(int64_t port, int64_t *err, KLoc l) {
 
 KConn rt_tcp__connect(KStr host, int64_t port, int64_t *err, KLoc l) {
   (void)l;
-  k_ignore_sigpipe();
+  k_net_init();
   *err = 0;
   char *h = k_cstr(host);
   char ps[16];
@@ -78,24 +110,24 @@ KConn rt_tcp__connect(KStr host, int64_t port, int64_t *err, KLoc l) {
     *err = ENOENT;
     return (KConn){0};
   }
-  int fd = -1;
+  KSocket fd = INVALID_SOCKET;
   for (struct addrinfo *a = res; a; a = a->ai_next) {
     fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
-    if (fd < 0) continue;
+    if (fd == INVALID_SOCKET) continue;
     k_before_block();
     if (connect(fd, a->ai_addr, a->ai_addrlen) == 0) break;
-    *err = errno;
-    close(fd);
-    fd = -1;
+    *err = K_ERROR();
+    K_CLOSE(fd);
+    fd = INVALID_SOCKET;
   }
   freeaddrinfo(res);
-  if (fd < 0) {
+  if (fd == INVALID_SOCKET) {
     if (!*err) *err = ECONNREFUSED;
     return (KConn){0};
   }
   *err = 0;
   int one = 1;
-  setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+  setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (const char *)&one, sizeof one);
   return (KConn){fd + 1};
 }
 
@@ -108,14 +140,14 @@ KConn rt_Listener__accept(KListener *self, int64_t *err, KLoc l) {
   }
   for (;;) {
     k_before_block();
-    int fd = accept((int)(self->fd1 - 1), NULL, NULL);
-    if (fd >= 0) {
+    KSocket fd = accept((KSocket)(self->fd1 - 1), NULL, NULL);
+    if (fd != INVALID_SOCKET) {
       int one = 1;
-      setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+      setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (const char *)&one, sizeof one);
       return (KConn){fd + 1};
     }
-    if (errno == EINTR || errno == ECONNABORTED) continue;
-    *err = errno;
+    if (K_ERROR() == K_INTR || K_ERROR() == K_ABORTED) continue;
+    *err = K_ERROR();
     return (KConn){0};
   }
 }
@@ -130,7 +162,7 @@ KStr rt_Conn__read(KConn *self, int64_t max, int64_t *err, KLoc l) {
   KStr s = k_str_with_cap(max);
   for (;;) {
     k_before_block();
-    ssize_t n = recv((int)(self->fd1 - 1), s.b->data, (size_t)max, 0);
+    ssize_t n = recv((KSocket)(self->fd1 - 1), (char *)s.b->data, max > INT_MAX ? INT_MAX : (int)max, 0);
     if (n >= 0) {
       s.b->len = s.n = n;
       if (n == 0) {
@@ -139,8 +171,8 @@ KStr rt_Conn__read(KConn *self, int64_t max, int64_t *err, KLoc l) {
       }
       return s;
     }
-    if (errno == EINTR) continue;
-    *err = errno;
+    if (K_ERROR() == K_INTR) continue;
+    *err = K_ERROR();
     k_str_drop(s);
     return (KStr){0};
   }
@@ -155,10 +187,10 @@ void rt_Conn__write(KConn *self, KStr data, int64_t *err, KLoc l) {
   }
   int64_t off = 0;
   while (off < data.n) {
-    ssize_t n = send((int)(self->fd1 - 1), data.p + off, (size_t)(data.n - off), MSG_NOSIGNAL);
+    ssize_t n = send((KSocket)(self->fd1 - 1), (const char *)data.p + off, data.n - off > INT_MAX ? INT_MAX : (int)(data.n - off), MSG_NOSIGNAL);
     if (n < 0) {
-      if (errno == EINTR) continue;
-      *err = errno;
+      if (K_ERROR() == K_INTR) continue;
+      *err = K_ERROR();
       return;
     }
     off += n;
