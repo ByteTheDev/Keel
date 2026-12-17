@@ -1,0 +1,97 @@
+// Top-level statements, calls without parentheses, implicit copies and the short operators.
+struct P { name Str, tags Vec<Str>, n int }
+
+limit := 3
+total := 0
+
+fn half(n int) ?int { if n % 2 == 0 { n / 2 } else { None } }
+
+fn parse(s Str) int !Error {
+  n := s.int ?? return Invalid("bad {s}")
+  if 0 <= n < limit * 100 { n } else { Invalid("range") }
+}
+
+fn name_of(p P) Str { p.name }
+
+fn keep(own s Str, mut v Vec<Str>) { v.push(s) }
+
+fn P.label(self) Str { "{self.name}/{self.tags.len}" }
+
+for i in limit { total += i }
+print(total, limit)
+i := 10
+i++
+i--
+i--
+print("i", i)
+
+// implicit copies: the source stays usable and unchanged
+p := P("ann", ["x", "y"], 1)
+q := p
+q.name.push("!")
+q.tags.push("z")
+print(p.label, q.label, name_of(p))
+t := p.tags[0]
+t.push("?")
+p.tags.push(p.tags[0])
+print(t, p.tags)
+v := []
+s := "s"
+for _ in 2 { keep(s, mut v) }
+s.push("t")
+print(s, v)
+
+// binding conditions
+if h := half(8) { print("half", h) } else { print("odd") }
+if h := half(7) { print("half", h) } else if h := half(6) { print("then", h) }
+if r := parse("12") { print("ok", r) }
+if r := parse("x") { print("ok", r) } else { print("no") }
+stack := [1, 2, 3]
+while x := stack.pop {
+  if x == 2 { continue }
+  print("pop", x)
+}
+
+// defaults
+print(half(3) ?? -1, half(4) ?? -1, parse("999") ?? 0, half(3) ?? half(4) ?? 7)
+words := {}
+for w in "b a b".words { words[w]++ }
+for w in words.keys.sorted { print(w, words[w]) }
+print(words.get("zz") ?? 0)
+
+// membership and ranges
+c := "q(z"[1]
+print(c in "([\{", "x" in words, "a" in words, 2 in [1, 2], "ell" in "hello")
+print('a' <= 'm' <= 'z', 1 < 5 <= 4, 9 > total >= 3)
+print(0 < stack.len + 1 < 2)
+print("abcabc".count("bc"), " 42\n".int!, " 1.5 ".float!)
+
+// a moved value that is never used again moves; a later use copies
+a := ["m"]
+b := a
+b.push("n")
+print(b)
+w := ["1"]
+for k in 2 {
+  x := w
+  x.push("{k}")
+  print(x.len, w.len)
+}
+m := match c {
+  '(' => "open"
+  _ => "other"
+}
+print(m, parse("7")?)
+
+// spawned calls copy or move plain data
+fn sum_of(v Vec<int>) int {
+  s := 0
+  for x in v { s += x }
+  s
+}
+data := [1, 2, 3]
+jobs := []
+for _ in 3 { jobs.push(spawn sum_of(data)) }
+data.push(4)
+for j in own jobs { print(j.join) }
+print(sum_of(data))

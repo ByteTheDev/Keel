@@ -1,36 +1,36 @@
 struct P { s Str, i int }
 
 fn skip(mut p P) {
-  while p.i < p.s.len() && p.s[p.i] == ' ' { p.i += 1 }
+  while p.i < p.s.len && p.s[p.i] == ' ' { p.i++ }
 }
 
 fn fail(p P) Error {
-  if p.i >= p.s.len() { return Invalid("unexpected end") }
+  if p.i >= p.s.len { return Invalid("unexpected end") }
   Invalid("unexpected {p.s[p.i..p.i + 1]} at col {p.i + 1}")
 }
 
 fn atom(mut p P) int !Error {
   skip(mut p)
-  if p.i < p.s.len() && p.s[p.i] == '(' {
-    p.i += 1
+  if p.i < p.s.len && p.s[p.i] == '(' {
+    p.i++
     v := expr(mut p)?
     skip(mut p)
-    if p.i >= p.s.len() || p.s[p.i] != ')' { return fail(p) }
-    p.i += 1
+    if p.i >= p.s.len || p.s[p.i] != ')' { return fail(p) }
+    p.i++
     return v
   }
   start := p.i
-  while p.i < p.s.len() && p.s[p.i].is_digit() { p.i += 1 }
+  while p.i < p.s.len && p.s[p.i].is_digit { p.i++ }
   if p.i == start { return fail(p) }
-  p.s[start..p.i].int()!
+  p.s[start..p.i].int!
 }
 
 fn term(mut p P) int !Error {
   v := atom(mut p)?
   skip(mut p)
-  while p.i < p.s.len() && (p.s[p.i] == '*' || p.s[p.i] == '/') {
+  while p.i < p.s.len && p.s[p.i] in "*/" {
     op := p.s[p.i]
-    p.i += 1
+    p.i++
     r := atom(mut p)?
     if op == '*' {
       v *= r
@@ -46,9 +46,9 @@ fn term(mut p P) int !Error {
 
 fn expr(mut p P) int !Error {
   v := term(mut p)?
-  while p.i < p.s.len() && (p.s[p.i] == '+' || p.s[p.i] == '-') {
+  while p.i < p.s.len && p.s[p.i] in "+-" {
     op := p.s[p.i]
-    p.i += 1
+    p.i++
     r := term(mut p)?
     v = if op == '+' { v + r } else { v - r }
   }
@@ -56,17 +56,15 @@ fn expr(mut p P) int !Error {
 }
 
 fn eval(line Str) int !Error {
-  p := P(line.copy(), 0)
+  p := P(line, 0)
   v := expr(mut p)?
-  if p.i < p.s.len() { return fail(p) }
+  if p.i < p.s.len { return fail(p) }
   v
 }
 
-fn main() {
-  for line in input().lines() {
-    match eval(line) {
-      Ok(v) => print(v)
-      Err(e) => print("error: {e.msg()}")
-    }
+for line in input.lines {
+  match eval(line) {
+    Ok(v) => print(v)
+    Err(e) => print("error:", e.msg)
   }
 }

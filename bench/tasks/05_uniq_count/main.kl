@@ -1,10 +1,8 @@
 struct Entry { n int, line Str }
 
-fn main() {
-  counts := Map.new()
-  for l in input().lines() { counts[l] += 1 }
-  es := []
-  for l, n in counts { es.push(Entry(-n, l.copy())) }
-  es.sort()
-  for e in es { print("{-e.n} {e.line}") }
-}
+counts := {}
+for l in input.lines { counts[l]++ }
+es := []
+for l, n in counts { es.push(Entry(-n, l)) }
+es.sort
+for e in es { print(-e.n, e.line) }

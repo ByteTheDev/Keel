@@ -6,17 +6,29 @@
 #include <errno.h>
 #include <stdio.h>
 #ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
 #include <ws2tcpip.h>
 typedef SOCKET KSocket;
 #define K_CLOSE closesocket
-#define K_ERROR() WSAGetLastError()
+#define K_ERROR() k_neterr()
 #define K_INTR WSAEINTR
 #define K_ABORTED WSAECONNABORTED
-#define MSG_NOSIGNAL 0
+#define K_REFUSED WSAECONNREFUSED
+
+/* Winsock errors; the ones _ioerr knows by number become errno values. */
+static int64_t k_neterr(void) {
+  int e = WSAGetLastError();
+  switch (e) {
+    case WSAEACCES: return EACCES;
+    case WSAETIMEDOUT: return 110; /* what _ioerr expects for Timeout */
+    default: return e;
+  }
+}
 
 static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
 static BOOL CALLBACK start_winsock(PINIT_ONCE o, PVOID arg, PVOID *ctx) {
+  (void)o, (void)arg, (void)ctx;
   WSADATA data;
   return WSAStartup(MAKEWORD(2, 2), &data) == 0;
 }
@@ -27,9 +39,10 @@ static void k_net_init(void) {
 typedef int KSocket;
 #define INVALID_SOCKET (-1)
 #define K_CLOSE close
-#define K_ERROR() errno
+#define K_ERROR() k_neterr()
 #define K_INTR EINTR
 #define K_ABORTED ECONNABORTED
+#define K_REFUSED ECONNREFUSED
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <netinet/in.h>
@@ -38,11 +51,15 @@ typedef int KSocket;
 #include <sys/socket.h>
 #include <unistd.h>
 
+static int64_t k_neterr(void) { return errno == ETIMEDOUT ? 110 : errno; }
+
 static void k_net_init(void) {
   static _Atomic int done = 0;
   if (!atomic_exchange(&done, 1)) signal(SIGPIPE, SIG_IGN);
 }
-
+#endif
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0 /* SIGPIPE is ignored by k_net_init */
 #endif
 
 void k_conn_drop(KConn c) {
@@ -122,7 +139,7 @@ KConn rt_tcp__connect(KStr host, int64_t port, int64_t *err, KLoc l) {
   }
   freeaddrinfo(res);
   if (fd == INVALID_SOCKET) {
-    if (!*err) *err = ECONNREFUSED;
+    if (!*err) *err = K_REFUSED;
     return (KConn){0};
   }
   *err = 0;

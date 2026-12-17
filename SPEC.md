@@ -48,11 +48,12 @@ fn load_user(id i64, mut db Db) User !Error +db {
 * **Mutable value semantics.** Every variable owns an independent value. There are no references
   inside values, so there are no lifetimes, no dangling pointers, no garbage collector.
 * **Three parameter modes.** `x T` borrows read-only (default, zero tokens), `mut x T` borrows
-  exclusively for in-place mutation, `own x T` takes ownership. The caller repeats `mut`/`own`
-  when it passes a named place, so every mutation and move is visible at the call site.
-* **No implicit copies.** Only `Copy` types (scalars and plain-data structs/enums) copy
-  implicitly. Everything else is moved or copied with an explicit `.copy()`. `Vec`, `Str`, `Map`
-  and `Set` are copy-on-write, so `.copy()` is O(1) and passing large values is cheap.
+  exclusively for in-place mutation, `own x T` takes ownership. The caller repeats `mut`
+  when it passes a named place, so every mutation is visible at the call site.
+* **Data copies itself, handles do not.** Using a value of plain data where ownership is needed
+  moves it on its last use and copies it otherwise (§5.3). `Vec`, `Str`, `Map` and `Set` are
+  copy-on-write, so a copy is O(1). Handles (`Tx`, `Chan`, `Lock`, `Task`, `Conn`, `Db`) and
+  values of a type parameter are moved with `own x` or copied with `.copy()`, always visibly.
 * **Explicit signatures, local inference.** Parameter, return, error and effect types are always
   written. Locals use `:=` and are inferred.
 * **Pure by default.** Side effects are declared with `+io +fs +net +db +time +alloc +unsafe`.
@@ -107,7 +108,7 @@ bound only inside `ensures` contracts.
 
 **Newlines are terminators.** A newline ends a statement when the previous token can end an
 expression (identifier, literal, `)`, `]`, `}`, `?`, `_`, `break`, `continue`, `return`,
-`true`, `false`, `self`, and `>`/`>>`, which may close type arguments) and the next line does not start with `.`, `&&`, `||` or `else`.
+`true`, `false`, `self`, `++`, `--`, and `>`/`>>`, which may close type arguments) and the next line does not start with `.`, `&&`, `||` or `else`.
 Newlines inside `(...)` and `[...]` are ignored. A newline after a binary operator or `,`
 continues the expression. Semicolons are accepted as terminators and deleted by `keel fmt`
 (they are never needed).
@@ -120,7 +121,7 @@ Notation: `{x}` zero or more, `[x]` optional, `|` alternative, `NL` statement te
 `sep` is `","`, `NL`, or both.
 
 ```ebnf
-file        = { NL } { item NL { NL } } ;
+file        = { NL } { ( item | stmt ) NL { NL } } ;          (* statements: §10, entry point *)
 item        = fn_decl | struct_decl | enum_decl | trait_decl | type_decl
             | const_decl | extern_decl | test_decl | contract ;
 
@@ -163,19 +164,24 @@ PRIM        = "i8"|"i16"|"i32"|"i64"|"u8"|"u16"|"u32"|"u64"|"f32"|"f64"|"bool"|"
 block       = "{" { NL } { stmt NL { NL } } [ expr { NL } ] "}" ;
 stmt        = IDENT ":=" expr                                (* declare local *)
             | place asgn_op expr                             (* assign *)
-            | "while" expr_ns block
+            | place ( "++" | "--" )                          (* place += 1, place -= 1 *)
+            | "while" cond block
             | "for" bind [ "," bind ] "in" [ "own" ] expr_ns block
             | "assert" expr
             | expr ;
 bind        = IDENT | "_" ;
+cond        = expr_ns | IDENT ":=" expr_ns ;                 (* runs when the option/result has a value *)
 asgn_op     = "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" ;
 place       = ( IDENT | "self" ) { "." IDENT | "[" expr "]" } ;
 
 (* ---- expressions (lowest to highest precedence) ---- *)
-expr        = or_e [ ".." or_e ] ;                           (* ranges: for, view, index only *)
+expr        = range { "??" range } ;                         (* `a ?? b`: value of a, or else b *)
+range       = or_e [ ".." or_e ] ;                           (* ranges: for, view, index only *)
 or_e        = and_e { "||" and_e } ;
 and_e       = cmp_e { "&&" cmp_e } ;
-cmp_e       = bor_e [ ( "==" | "!=" | "<" | "<=" | ">" | ">=" ) bor_e ] ;  (* non-associative *)
+cmp_e       = bor_e [ ( "==" | "!=" | "<" | "<=" | ">" | ">=" | "in" ) bor_e ]
+            | bor_e ( "<" | "<=" ) bor_e ( "<" | "<=" ) bor_e   (* a <= x < b *)
+            | bor_e ( ">" | ">=" ) bor_e ( ">" | ">=" ) bor_e ;
 bor_e       = bxor_e { "|" bxor_e } ;
 bxor_e      = band_e { "^" band_e } ;
 band_e      = shift_e { "&" shift_e } ;
@@ -194,18 +200,19 @@ primary     = INT | FLOAT | BYTE | STRING | RAWSTRING | "true" | "false" | "self
             | "(" expr ")"
             | "[" [ expr { "," expr } [ "," ] ] "]"          (* Vec literal *)
             | "[" expr ";" expr "]"                          (* [x; n]: Vec.fill(n, x) *)
+            | "{" "}"                                        (* empty Map, where a value is expected *)
             | block
-            | "if" expr_ns block [ "else" ( if_tail | block ) ]
+            | "if" cond block [ "else" ( if_tail | block ) ]
             | "match" [ "own" ] expr_ns "{" { NL } { arm sep } "}"
             | "view" [ "mut" ] IDENT "in" expr_ns block      (* value of the block *)
             | "spawn" postfix                                (* must be a call *)
             | "unsafe" block "reason" STRING
             | "return" [ expr ] | "break" | "continue" ;     (* type: never *)
-if_tail     = "if" expr_ns block [ "else" ( if_tail | block ) ] ;
+if_tail     = "if" cond block [ "else" ( if_tail | block ) ] ;
 tpath       = [ IDENT "." ] TNAME [ "<" type { "," type } ">" ] [ "." TNAME ] ;
 struct_lit  = "{" { NL } [ finit { sep finit } [ sep ] ] "}" ;
 finit       = IDENT [ ":" expr ] ;                           (* `name` alone = `name: name` *)
-arm         = pattern [ "if" expr ] "=>" ( expr | place asgn_op expr ) ;
+arm         = pattern [ "if" expr ] "=>" ( expr | place asgn_op expr | place ( "++" | "--" ) ) ;
 pattern     = pat1 { "|" pat1 } ;
 pat1        = "_" | INT | "-" INT | BYTE | STRING | "true" | "false"
             | IDENT                                          (* binding *)
@@ -230,6 +237,11 @@ pat1        = "_" | INT | "-" INT | BYTE | STRING | "true" | "false"
 6. `for x in v` borrows each element of `v` (read-only). `for x in own v` consumes `v` and
    binds each element as owned (needed e.g. to `join()` a `Vec<Task<T>>`). Elements received
    from a channel (`for x in ch`) are always owned.
+7. `for i in n` with an integer `n` counts `0..n`.
+8. `a <= x < b` means `a <= x && x < b` and evaluates `x` once. Only two comparisons in the
+   same direction chain; anything else is E012.
+9. `x in c` is `c.contains(x)`: an element of a `Vec`, slice or `Set`, a key of a `Map`, or a
+   substring or byte of a `Str`.
 
 ---
 
@@ -315,6 +327,9 @@ fn Point.new(x f64, y f64) Point { ... }                 // static fn: no self
 
 * Methods are called `p.len()`; static fns `Point.new(1.0, 2.0)`; functions in other modules
   `geo.dist(a, b)`.
+* **Empty argument lists are optional** after a method name and on a parameterless function that
+  is indexed, iterated or followed by `.`: `v.len`, `s.trim.lower`, `input.lines`, `os.args[1]`,
+  `for a in os.args`. A struct field of the same name wins. `f` alone is the function value.
 * The receiver mode (`self`, `mut self`, `own self`) is not repeated at the call site.
 * No return type means the function returns nothing (the unit type `()`, which can also be
   written: `fn f() ()` is the same signature). The last expression of the body is the return
@@ -368,20 +383,30 @@ Locals are always reassignable and mutable.
 | read / borrow a place | root is live | E204 |
 | mutate (`=`, `op=`, pass as `mut`, call a `mut self` method) | root is owned or mut | E202 |
 | move (see 5.3) a non-Copy value | the place is a whole owned root | E201 (borrowed root), E210 (field/index) |
-| implicitly copy a non-Copy value | never | E205 — write `.copy()` |
+| implicitly copy a non-Copy value | it is *plain data*: no handle and no type parameter inside (§5.3) | E205 — write `.copy()` |
 | `.copy()` | type is not a resource (`Task`, `tcp.Conn`, `tcp.Listener`, `Db`) | E413 |
 
 ### 5.3 Where moves happen
 
-A non-Copy value is **moved** when a place is used as:
+A non-Copy value is **consumed** when a place is used as:
 
-1. an argument to an `own` parameter — the caller writes `own x` (E206 if missing);
+1. an argument to an `own` parameter;
 2. the initializer of `:=`, the right side of `=`, a field in a struct literal, an element of a
    `[...]` literal, a variant payload `Some(x)`;
 3. the returned value of a function (tail expression or `return x`);
 4. the receiver of an `own self` method;
 5. the scrutinee of `match own x` or the iterable of `for x in own v`;
-6. an argument of `spawn` (must be written `own x`).
+6. an argument of `spawn`.
+
+Consuming **plain data** (a type with no handle and no type parameter anywhere inside) needs no
+marker. The place is moved if that is legal and it is not used again; otherwise it is copied
+(O(1), copy-on-write). So `names.push(line)`, `first := v[0]` and `spawn work(data)` are always
+valid, and no such use can cause E201, E204, E205, E206, E210 or E211.
+
+Consuming **anything else** (`Tx`, `Chan`, `Lock`, `Task`, `Conn`, `Db`, a `T`, or a type that
+contains one) is always a move, because a copy would be observable or impossible. As an argument
+in 1 and 6 it must be written `own x` (E206, E211) or `x.copy()`. An explicit `own x` is a move
+for every type, plain data included.
 
 Temporaries (calls, literals, `.copy()` results) are owned and need no marker. Copy values are
 copied, never moved. After a move the root is **dead** until reassigned; using it is E204, whose
@@ -392,14 +417,15 @@ is E204 unless the root is reassigned before the next iteration.
 ```keel
 row := db.one(q, [])?
 u := User.from_row(own row)
-print(row.text("name"))      // E204 src/user.kl:3:7 moved 'row' used again | fix: row.copy()
+print(row.text("name"))      // `own` forced a move: E204 src/user.kl:3:7 moved 'row' used again | fix: row.copy()
 ```
 
 ### 5.4 Call-site rules
 
 * Read params accept any expression; a place is borrowed (no copy, no marker).
 * `mut` params require a mutable place written `mut p` (E203 if missing, E215 if not a place).
-* `own` params require `own p` for a non-Copy place; temporaries and Copy values need nothing.
+* `own` params require `own p` for a place that is not plain data (§5.3); everything else needs
+  nothing.
 * A marker on a parameter that does not have that mode is E212.
 * **Exclusivity:** a place passed as `mut` (including a `mut self` receiver) may not overlap any
   other non-Copy argument of the same call (E207). Places overlap when one is a prefix of the
@@ -578,7 +604,12 @@ fn parse_port(s Str) i64 !Error {
   reuse a standard module name (E503).
 * **Visibility.** Every top-level name is public, except names starting with `_`, which are
   private to their module and its test file (E109).
-* **Entry point.** `fn main()` or `fn main() !E` in `src/main.kl` (or the single file).
+* **Entry point.** Top-level statements in `src/main.kl` (or the single file) are the program:
+  they form an implicit `fn main()`, or `fn main() !Error` if they use `?`. Writing `fn main()`
+  or `fn main() !E` instead is equivalent; a file may not do both (E003).
+  In such a script, `x := e` is a local of the implicit `main`, except that a constant
+  expression which a function refers to and the script never changes is a module constant.
+  Functions see constants, never script locals.
 * **Every command takes a file or a project directory** (default `.`): `keel run examples/todo`.
   `keel build dir` writes the executable `dir/<dir name>`.
 * **Tests** live in `x.test.kl` next to `x.kl` and share its namespace (they see `_` names):
@@ -622,7 +653,7 @@ Agents are expected to read `.kli` files instead of sources.
 
 | Command | Does |
 |---|---|
-| `keel build [path] [-o out]` | compile to a native executable (needs `fn main`) |
+| `keel build [path] [-o out]` | compile to a native executable (needs an entry point, §10) |
 | `keel run [path] [args...]` | build into a temporary directory and run |
 | `keel test [path]` | build every `test` block and contract, run them, print `ok`/`FAIL` lines |
 | `keel check [path] [--json]` | all diagnostics, one per line (`--json`: one JSON object per line) |
@@ -630,6 +661,7 @@ Agents are expected to read `.kli` files instead of sources.
 | `keel audit [path] [--json]` | every `unsafe` block (with its reason), `extern` and `+unsafe` fn, with its call path from `main` |
 | `keel iface [path] [--check]` | write (or check) the `.kli` files |
 | `keel emit-c [path] [--test]` | print the generated C |
+| `keel version` | print the compiler version |
 
 Exit codes: 0 success; 1 diagnostics (or a failed `--check`); 2 usage or I/O error; 3 C
 compiler failure. `run` and `test` exit with the program's own status (101 after a panic).
@@ -682,7 +714,7 @@ codes marked "—" below.
 | E009 | parameter types follow the name without `:` | `x T` |
 | E010 | `::` path separator not used | `.` |
 | E011 | `&`/`&mut` borrow syntax not used | remove `&` / write `mut x` |
-| E012 | comparison operators cannot be chained | `a < b && b < c` |
+| E012 | comparisons only chain as a range like `a <= x < b` | `a < b && b < c` |
 | E013 | range `..` outside `for`, `view` or `[ ]` | — |
 
 ### E1xx — names
@@ -786,6 +818,8 @@ The compiler emits C11; any optimizing C compiler produces the binary.
 * **Borrows** compile to pointers (`const T*` / `T*`); `own` to by-value passing.
 * **Moves** copy the bits and zero the source; dropping a zeroed value is a no-op, so drops at
   scope exit need no flags.
+* **Platforms:** Linux, macOS and Windows (mingw-w64 gcc or clang). Windows programs are static,
+  take UTF-8 arguments and paths, and write `\n` line endings.
 * **Threads** are pthreads; `Lock` is a pthread mutex with an owner check and a unique id for
   the lock-order graph, which is touched only by nested locking; a channel is one bounded ring
   buffer with a mutex, two condition variables and sender/receiver counts, shared by its `Tx`
@@ -877,6 +911,7 @@ Element-returning accessors (`get`, `first`, `pop`, ...) return owned values (a 
 ```keel
 fn print<T: Show>(x T) +io          // writes x and a newline to stdout (see io.flush)
 fn log<T: Show>(x T) +io            // writes x and a newline to stderr
+                                    // both take several values: print(a, b) separates by spaces
 fn panic(msg Str) never             // aborts; `never` is the type of expressions that do not
                                     // return (not writable in user code)
 fn input() Str +io                  // all of stdin (io.read_all())
@@ -888,6 +923,7 @@ fn input() Str +io                  // all of stdin (io.read_all())
 fn Str.len(self) i64
 fn Str.is_empty(self) bool
 fn Str.contains(self, sub Str) bool
+fn Str.count(self, sub Str) i64                // non-overlapping occurrences
 fn Str.starts_with(self, p Str) bool
 fn Str.ends_with(self, p Str) bool
 fn Str.find(self, sub Str) ?i64
@@ -899,7 +935,7 @@ fn Str.upper(self) Str +alloc
 fn Str.lower(self) Str +alloc
 fn Str.replace(self, from Str, to Str) Str +alloc
 fn Str.repeat(self, n i64) Str +alloc
-fn Str.int(self) ?i64                          // decimal, optional leading '-'
+fn Str.int(self) ?i64                          // decimal, optional leading '-'; ignores spaces around it
 fn Str.float(self) ?f64
 fn Str.bytes(self) Vec<u8> +alloc
 fn Str.push(mut self, s Str) +alloc            // append
@@ -929,6 +965,7 @@ fn Vec<T>.sort_by(mut self, less fn(T, T) bool) +alloc
 fn Vec<T>.contains(self, x T) bool          // T: Eq
 fn Vec<T>.find(self, x T) ?i64              // T: Eq
 fn Vec<T>.sort(mut self) +alloc             // T: Ord
+fn Vec<T>.sorted(self) Vec<T>               // a sorted copy; T: Ord (also on []T)
 fn Vec<Str>.join(self, sep Str) Str +alloc
 // v[i] is a place; v[a..b] is a []T view. []T has len, [i], contains, find, copy (-> Vec<T>).
 // []u8 and Vec<u8> also have: u16le u16be u32le u32be u64le u64be (self, off i64) and

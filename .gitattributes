@@ -1,5 +1,7 @@
 # Keel formatting and byte-for-byte test fixtures require LF on every host.
+* text=auto eol=lf
 *.kl text eol=lf
 *.kli text eol=lf
-compiler/tests/** text=auto eol=lf
 bench/tasks/**/*.txt text eol=lf
+*.png binary
+*.exe binary

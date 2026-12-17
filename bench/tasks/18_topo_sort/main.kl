@@ -1,39 +1,36 @@
-fn main() {
-  deps := Map<Str, Set<Str>>.new()
-  for line in input().lines() {
-    parts := line.split(":")
-    if parts.len() != 2 { continue }
-    name := parts[0].trim()
-    if !deps.contains(name) { deps[name] = Set.new() }
-    for d in parts[1].words() {
-      if !deps.contains(d) { deps[d] = Set.new() }
-      deps[name].insert(d.copy())
+deps := Map<Str, Set<Str>>.new()
+for line in input.lines {
+  parts := line.split(":")
+  if parts.len != 2 { continue }
+  name := parts[0].trim
+  if !deps.contains(name) { deps[name] = Set.new() }
+  for d in parts[1].words {
+    if !deps.contains(d) { deps[d] = Set.new() }
+    deps[name].insert(d)
+  }
+}
+done := Set.new()
+order := []
+while true {
+  next := ""
+  found := false
+  for n, ds in deps {
+    if n in done || (found && n >= next) { continue }
+    ready := true
+    for d in ds { if !done.contains(d) { ready = false } }
+    if ready {
+      next = n
+      found = true
     }
   }
-  done := Set.new()
-  order := []
-  while true {
-    next := ""
-    found := false
-    for n, ds in deps {
-      if done.contains(n) || (found && n >= next) { continue }
-      ready := true
-      for d in ds { if !done.contains(d) { ready = false } }
-      if ready {
-        next = n.copy()
-        found = true
-      }
-    }
-    if !found { break }
-    done.insert(next.copy())
-    order.push(own next)
-  }
-  if order.len() == deps.len() {
-    for n in order { print(n) }
-  } else {
-    left := []
-    for n, _ in deps { if !done.contains(n) { left.push(n.copy()) } }
-    left.sort()
-    print("cycle among: {left.join(" ")}")
-  }
+  if !found { break }
+  done.insert(next)
+  order.push(next)
+}
+if order.len == deps.len {
+  for n in order { print(n) }
+} else {
+  left := []
+  for n, _ in deps { if !done.contains(n) { left.push(n) } }
+  print("cycle among:", left.sorted.join(" "))
 }

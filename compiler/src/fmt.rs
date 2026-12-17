@@ -126,6 +126,7 @@ fn is_binop(t: &T) -> bool {
             | T::CaretEq
             | T::ShlEq
             | T::ShrEq
+            | T::QQ
     )
 }
 
@@ -230,7 +231,7 @@ pub fn format(src: &str) -> Option<String> {
                 }
                 Elem::Tok(_, t) if matches!(t.t, T::Gt | T::Shr) && stack.last().is_some_and(|f| f.kind == Open::Gen) => stack.last().map_or(0, |f| f.line_indent),
                 Elem::Tok(_, t) => {
-                    let cont = matches!(t.t, T::Dot | T::AndAnd | T::OrOr) || prev_line_last.is_some_and(|i| roles[i] == Role::Bin);
+                    let cont = matches!(t.t, T::Dot | T::AndAnd | T::OrOr | T::QQ) || prev_line_last.is_some_and(|i| roles[i] == Role::Bin);
                     top + cont as usize
                 }
                 Elem::Comment(_) => top,
@@ -299,6 +300,7 @@ pub fn format(src: &str) -> Option<String> {
                             Role::Bin
                         }
                     }
+                    T::PlusPlus | T::MinusMinus => Role::PostfixQ,
                     T::Dot => Role::Dot,
                     T::DotDot => Role::DotDot,
                     T::Comma => Role::Comma,

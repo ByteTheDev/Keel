@@ -1,12 +1,9 @@
 fn rot(c u8) u8 {
-  if c >= 'a' && c <= 'z' { return (c - 'a' + 13) % 26 + 'a' }
-  if c >= 'A' && c <= 'Z' { return (c - 'A' + 13) % 26 + 'A' }
+  if 'a' <= c <= 'z' { return (c - 'a' + 13) % 26 + 'a' }
+  if 'A' <= c <= 'Z' { return (c - 'A' + 13) % 26 + 'A' }
   c
 }
 
-fn main() {
-  text := input()
-  out := ""
-  for i in 0..text.len() { out.push_byte(rot(text[i])) }
-  io.write(out)
-}
+out := ""
+for c in input.bytes { out.push_byte(rot(c)) }
+io.write(out)

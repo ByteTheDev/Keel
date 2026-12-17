@@ -27,3 +27,14 @@ ordering, `Heap`, `words()`, `input()`, `fmt.base64`). Rust and Go were not touc
 | Task | Lang | Attempt | Problem | Fix |
 |------|------|---|---------|-----|
 | 27_file_report | keel | 1 | **wrong output**: counted lines with `s.lines().len()`, which differs from counting `\n` bytes when the file does not end in a newline | count `\n` bytes as before |
+
+## Second token-reduction rewrite
+
+The Keel solutions were rewritten again for top-level statements, optional `()`, implicit copies,
+`??`, `if x := e`, `for i in n`, `i++`, range comparisons, `in`, `{}` and `print(a, b)`. Two
+rewrites failed to build at first, both because of compiler bugs in the new features.
+
+| Task | Lang | Attempt | Problem | Fix |
+|------|------|---|---------|-----|
+| 26_shared_counter | keel | 1 | **compiler bug**: `lines := input.lines` was taken for a constant (E301) | dotted names are constant only for `math.` (`parser.rs`) |
+| 27_file_report | keel | 1 | **compiler bug**: `for i, a in os.args` was "not iterable" (E419) | loop heads call parameterless functions too (`typeck.rs`) |

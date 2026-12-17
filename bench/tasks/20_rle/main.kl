@@ -1,10 +1,10 @@
 fn encode(s Str) Str {
   out := ""
   i := 0
-  while i < s.len() {
+  while i < s.len {
     j := i
-    while j < s.len() && s[j] == s[i] { j += 1 }
-    out.push("{j - i}{s[i..i + 1]}")
+    while j < s.len && s[j] == s[i] { j++ }
+    out += "{j - i}{s[i..i + 1]}"
     i = j
   }
   out
@@ -13,25 +13,23 @@ fn encode(s Str) Str {
 fn decode(s Str) Str !Error {
   out := ""
   i := 0
-  while i < s.len() {
+  while i < s.len {
     j := i
-    while j < s.len() && s[j].is_digit() { j += 1 }
-    if j == i || j == s.len() || s[i..j].int()! == 0 { return Invalid("bad code") }
-    out.push(s[j..j + 1].repeat(s[i..j].int()!))
+    while j < s.len && s[j].is_digit { j++ }
+    if j == i || j == s.len || s[i..j].int! == 0 { return Invalid("bad code") }
+    out += s[j..j + 1].repeat(s[i..j].int!)
     i = j + 1
   }
   out
 }
 
-fn main() {
-  for line in input().lines() {
-    arg := if line.len() >= 2 { line[2..] } else { "" }
-    if line.starts_with("e ") {
-      print(encode(arg))
-    } else if line.starts_with("d ") {
-      print(decode(arg).or("error"))
-    } else {
-      print("error")
-    }
+for line in input.lines {
+  arg := if line.len >= 2 { line[2..] } else { "" }
+  if line.starts_with("e ") {
+    print(encode(arg))
+  } else if line.starts_with("d ") {
+    print(decode(arg) ?? "error")
+  } else {
+    print("error")
   }
 }

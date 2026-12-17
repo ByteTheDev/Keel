@@ -5,10 +5,10 @@
    "keel": {
     "built": true,
     "tokens": [
-     159,
-     159
+     125,
+     125
     ],
-    "lines": 20,
+    "lines": 18,
     "correct": true,
     "status": 0,
     "binary_kb": 75
@@ -43,10 +43,10 @@
    "keel": {
     "built": true,
     "tokens": [
-     198,
-     199
+     151,
+     152
     ],
-    "lines": 25,
+    "lines": 18,
     "correct": true,
     "status": 0,
     "binary_kb": 75
@@ -81,10 +81,10 @@
    "keel": {
     "built": true,
     "tokens": [
-     58,
-     58
+     17,
+     17
     ],
-    "lines": 6,
+    "lines": 2,
     "correct": true,
     "status": 0,
     "perf_s": 0.0229,
@@ -123,10 +123,10 @@
    "keel": {
     "built": true,
     "tokens": [
-     154,
-     154
+     118,
+     118
     ],
-    "lines": 24,
+    "lines": 16,
     "correct": true,
     "status": 0,
     "binary_kb": 75
@@ -161,10 +161,10 @@
    "keel": {
     "built": true,
     "tokens": [
-     80,
-     80
+     60,
+     60
     ],
-    "lines": 9,
+    "lines": 7,
     "correct": true,
     "status": 0,
     "binary_kb": 75
@@ -199,10 +199,10 @@
    "keel": {
     "built": true,
     "tokens": [
-     106,
-     106
+     85,
+     86
     ],
-    "lines": 17,
+    "lines": 15,
     "correct": true,
     "status": 0,
     "perf_s": 0.3145,
@@ -241,10 +241,10 @@
    "keel": {
     "built": true,
     "tokens": [
-     138,
-     138
+     118,
+     118
     ],
-    "lines": 22,
+    "lines": 20,
     "correct": true,
     "status": 0,
     "perf_s": 0.7917,
@@ -283,10 +283,10 @@
    "keel": {
     "built": true,
     "tokens": [
-     208,
-     208
+     163,
+     163
     ],
-    "lines": 25,
+    "lines": 23,
     "correct": true,
     "status": 0,
     "perf_s": 0.331,
@@ -325,10 +325,10 @@
    "keel": {
     "built": true,
     "tokens": [
-     1057,
-     1058
+     1019,
+     1019
     ],
-    "lines": 69,
+    "lines": 67,
     "correct": true,
     "status": 0,
     "perf_s": 0.3917,
@@ -367,10 +367,10 @@
    "keel": {
     "built": true,
     "tokens": [
-     213,
-     211
+     194,
+     193
     ],
-    "lines": 25,
+    "lines": 23,
     "correct": true,
     "status": 0,
     "perf_s": 3.7815,
@@ -409,10 +409,10 @@
    "keel": {
     "built": true,
     "tokens": [
-     210,
-     210
+     172,
+     172
     ],
-    "lines": 23,
+    "lines": 15,
     "correct": true,
     "status": 0,
     "binary_kb": 75
@@ -447,10 +447,10 @@
    "keel": {
     "built": true,
     "tokens": [
-     230,
-     230
+     197,
+     198
     ],
-    "lines": 28,
+    "lines": 26,
     "correct": true,
     "status": 0,
     "binary_kb": 79
@@ -485,10 +485,10 @@
    "keel": {
     "built": true,
     "tokens": [
-     537,
-     537
+     484,
+     484
     ],
-    "lines": 65,
+    "lines": 63,
     "correct": true,
     "status": 0,
     "binary_kb": 79
@@ -523,10 +523,10 @@
    "keel": {
     "built": true,
     "tokens": [
-     465,
-     465
+     411,
+     411
     ],
-    "lines": 46,
+    "lines": 38,
     "correct": true,
     "status": 0,
     "binary_kb": 79
@@ -561,10 +561,10 @@
    "keel": {
     "built": true,
     "tokens": [
-     230,
-     232
+     177,
+     179
     ],
-    "lines": 29,
+    "lines": 22,
     "correct": true,
     "status": 0,
     "binary_kb": 75
@@ -599,10 +599,10 @@
    "keel": {
     "built": true,
     "tokens": [
-     381,
-     383
+     328,
+     330
     ],
-    "lines": 44,
+    "lines": 41,
     "correct": true,
     "status": 0,
     "binary_kb": 75
@@ -637,10 +637,10 @@
    "keel": {
     "built": true,
     "tokens": [
-     288,
-     288
+     254,
+     254
     ],
-    "lines": 40,
+    "lines": 37,
     "correct": true,
     "status": 0,
     "perf_s": 0.8094,
@@ -679,10 +679,10 @@
    "keel": {
     "built": true,
     "tokens": [
-     291,
-     291
+     257,
+     257
     ],
-    "lines": 39,
+    "lines": 36,
     "correct": true,
     "status": 0,
     "binary_kb": 79
@@ -717,10 +717,10 @@
    "keel": {
     "built": true,
     "tokens": [
-     117,
-     117
+     95,
+     95
     ],
-    "lines": 11,
+    "lines": 8,
     "correct": true,
     "status": 0,
     "perf_s": 0.0134,
@@ -759,10 +759,10 @@
    "keel": {
     "built": true,
     "tokens": [
-     283,
-     281
+     259,
+     257
     ],
-    "lines": 35,
+    "lines": 33,
     "correct": true,
     "status": 0,
     "binary_kb": 75
@@ -797,10 +797,10 @@
    "keel": {
     "built": true,
     "tokens": [
-     54,
-     54
+     42,
+     42
     ],
-    "lines": 4,
+    "lines": 2,
     "correct": true,
     "status": 0,
     "perf_s": 0.1898,
@@ -839,10 +839,10 @@
    "keel": {
     "built": true,
     "tokens": [
-     183,
-     183
+     152,
+     152
     ],
-    "lines": 24,
+    "lines": 15,
     "correct": true,
     "status": 0,
     "perf_s": 0.3522,
@@ -881,10 +881,10 @@
    "keel": {
     "built": true,
     "tokens": [
-     338,
-     338
+     321,
+     321
     ],
-    "lines": 39,
+    "lines": 37,
     "correct": true,
     "status": 0,
     "binary_kb": 75
@@ -919,10 +919,10 @@
    "keel": {
     "built": true,
     "tokens": [
-     148,
-     148
+     129,
+     129
     ],
-    "lines": 15,
+    "lines": 13,
     "correct": true,
     "status": 0,
     "perf_s": 0.3229,
@@ -961,10 +961,10 @@
    "keel": {
     "built": true,
     "tokens": [
-     306,
-     303
+     272,
+     269
     ],
-    "lines": 28,
+    "lines": 26,
     "correct": true,
     "status": 0,
     "perf_s": 0.3831,
@@ -1003,10 +1003,10 @@
    "keel": {
     "built": true,
     "tokens": [
-     171,
-     171
+     135,
+     135
     ],
-    "lines": 20,
+    "lines": 16,
     "correct": true,
     "status": 0,
     "perf_s": 0.4119,
@@ -1045,10 +1045,10 @@
    "keel": {
     "built": true,
     "tokens": [
-     193,
-     193
+     143,
+     143
     ],
-    "lines": 24,
+    "lines": 19,
     "correct": true,
     "status": 1,
     "binary_kb": 79
@@ -1083,10 +1083,10 @@
    "keel": {
     "built": true,
     "tokens": [
-     233,
-     231
+     188,
+     188
     ],
-    "lines": 24,
+    "lines": 19,
     "correct": true,
     "status": 0,
     "binary_kb": 75
@@ -1121,10 +1121,10 @@
    "keel": {
     "built": true,
     "tokens": [
-     365,
-     365
+     342,
+     342
     ],
-    "lines": 35,
+    "lines": 28,
     "correct": true,
     "status": 0,
     "binary_kb": 75
@@ -1159,10 +1159,10 @@
    "keel": {
     "built": true,
     "tokens": [
-     205,
-     205
+     189,
+     189
     ],
-    "lines": 22,
+    "lines": 20,
     "correct": true,
     "status": 0,
     "perf_s": 0.2802,

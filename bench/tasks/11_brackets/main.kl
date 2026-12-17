@@ -1,24 +1,16 @@
 fn check(line Str) Str {
   stack := []
-  for i in 0..line.len() {
+  for i in line.len {
     c := line[i]
-    if c == '(' || c == '[' || c == '{' {
+    if c in "([\{" {
       stack.push(i)
-    } else if c == ')' || c == ']' || c == '}' {
-      open := match stack.pop() {
-        Some(j) => line[j]
-        None => 0
-      }
+    } else if c in ")]}" {
+      open := if j := stack.pop { line[j] } else { 0 }
       ok := (open == '(' && c == ')') || (open == '[' && c == ']') || (open == '{' && c == '}')
       if !ok { return "col {i + 1}: unexpected {line[i..i + 1]}" }
     }
   }
-  match stack.pop() {
-    Some(j) => "col {j + 1}: unclosed {line[j..j + 1]}"
-    None => "ok"
-  }
+  if j := stack.pop { "col {j + 1}: unclosed {line[j..j + 1]}" } else { "ok" }
 }
 
-fn main() {
-  for line in input().lines() { print(check(line)) }
-}
+for line in input.lines { print(check(line)) }

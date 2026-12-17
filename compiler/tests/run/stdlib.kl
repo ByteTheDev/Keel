@@ -1,4 +1,4 @@
-// Standard library v0 conformance: every function of SPEC.md Â§17 is called and checked.
+// Standard library v0 conformance: every function of SPEC.md §17 is called and checked.
 fn less(a i64, b i64) bool { a > b }
 
 fn strs() {

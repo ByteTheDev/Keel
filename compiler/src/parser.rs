@@ -29,7 +29,7 @@ pub struct ParseResult {
 
 pub fn parse_file(src: &str, file: u32, module: &str, is_std: bool, ids: &IdGen, diags: &mut Diags) -> ParseResult {
     let lexed = lex(src, file, 0, diags);
-    let mut p = Parser { toks: lexed.tokens, pos: 0, src, file, ids, diags, no_struct: false, is_std, comments: &lexed.comments };
+    let mut p = Parser { toks: lexed.tokens, pos: 0, src, file, ids, diags, no_struct: false, is_std, comments: &lexed.comments, script: vec![], module: module.to_string() };
     let items = p.items();
     ParseResult { file: File { file, module: module.to_string(), items }, comments: lexed.comments }
 }
@@ -37,7 +37,7 @@ pub fn parse_file(src: &str, file: u32, module: &str, is_std: bool, ids: &IdGen,
 /// Parses a single expression (used by tests and tools).
 pub fn parse_expr_str(src: &str, ids: &IdGen, diags: &mut Diags) -> Expr {
     let lexed = lex(src, 0, 0, diags);
-    let mut p = Parser { toks: lexed.tokens, pos: 0, src, file: 0, ids, diags, no_struct: false, is_std: false, comments: &[] };
+    let mut p = Parser { toks: lexed.tokens, pos: 0, src, file: 0, ids, diags, no_struct: false, is_std: false, comments: &[], script: vec![], module: String::new() };
     p.expr().unwrap_or(Expr { id: 0, kind: ExprKind::Err, span: Span::default() })
 }
 
@@ -51,6 +51,9 @@ struct Parser<'a> {
     no_struct: bool,
     is_std: bool,
     comments: &'a [Comment],
+    /// Top-level statements: the body of an implicit `fn main`.
+    script: Vec<Stmt>,
+    module: String,
 }
 
 type PResult<X> = Result<X, ()>;
@@ -252,6 +255,25 @@ impl<'a> Parser<'a> {
                 break;
             }
             let start = self.pos;
+            if self.at_script_stmt() {
+                let ok = match self.stmt() {
+                    Ok(s) => {
+                        self.script.push(s);
+                        true
+                    }
+                    Err(()) => false,
+                };
+                if !ok || !matches!(self.peek(), T::Newline | T::Eof) {
+                    if ok {
+                        self.err_expected("a newline", "");
+                    }
+                    if self.pos == start {
+                        self.bump();
+                    }
+                    self.sync_item();
+                }
+                continue;
+            }
             match self.item() {
                 Ok(it) => {
                     items.push(it);
@@ -268,7 +290,83 @@ impl<'a> Parser<'a> {
                 }
             }
         }
+        self.script_main(&mut items);
         items
+    }
+
+    /// Does the current token start a statement rather than an item?
+    fn at_script_stmt(&self) -> bool {
+        match self.peek() {
+            T::For | T::While | T::If | T::Match | T::View | T::Spawn | T::Unsafe | T::Return | T::Assert => true,
+            T::Ident(_) => matches!(
+                self.peek_at(1),
+                T::LParen | T::Dot | T::LBracket | T::Eq | T::PlusEq | T::MinusEq | T::StarEq | T::SlashEq | T::PercentEq | T::AmpEq | T::PipeEq | T::CaretEq | T::ShlEq | T::ShrEq | T::PlusPlus | T::MinusMinus
+            ),
+            T::TName(_) => *self.peek_at(1) == T::Dot && !matches!(self.peek_at(3), T::Requires | T::Ensures),
+            _ => false,
+        }
+    }
+
+    /// Turns top-level statements into `fn main`. Top-level `x := e` lines become its locals,
+    /// except constants that functions use.
+    fn script_main(&mut self, items: &mut Vec<Item>) {
+        let script = std::mem::take(&mut self.script);
+        let Some(first) = script.first().map(|s| s.span) else { return };
+        let has_main = items.iter().any(|i| matches!(&i.kind, ItemKind::Fn(f) if f.sig.owner.is_none() && f.sig.name.name == "main"));
+        if has_main || self.module != "main" {
+            let msg = if has_main { "statement outside a function: this file already has fn main" } else { "statements outside a function are only allowed in the main file" };
+            self.diags.push(Diag::new("E003", first, msg).why("Top-level statements form an implicit `fn main`; move this one into a function."));
+            return;
+        }
+        // source ranges of the functions: where a constant may be used
+        let fns: Vec<Span> = items.iter().filter(|i| !matches!(i.kind, ItemKind::Const(_))).map(|i| i.span).collect();
+        let mut stmts = script;
+        let mut rest = vec![];
+        for it in items.drain(..) {
+            match it.kind {
+                ItemKind::Const(c) if !(self.is_script_const(&c.value) && self.used_in(&c.name.name, &fns) && !self.changed_outside(&c.name.name, &fns)) => {
+                    let bind = Binder { id: self.ids.next(), name: c.name };
+                    stmts.push(Stmt { kind: StmtKind::Let { bind, init: c.value }, span: it.span });
+                }
+                kind => rest.push(Item { kind, span: it.span, doc: it.doc }),
+            }
+        }
+        *items = rest;
+        stmts.sort_by_key(|s| s.span.lo);
+        let span = stmts[0].span.to(stmts.last().unwrap().span);
+        let at = span.empty_at();
+        // `?` in the script makes main fallible
+        let tries = self.toks.iter().any(|t| t.t == T::Question && !fns.iter().any(|f| f.lo <= t.span.lo && t.span.lo < f.hi));
+        let name = |n: &str| Ident { name: n.into(), span: at };
+        let err = tries.then(|| TypeExpr::Named { module: None, name: name("Error"), args: vec![], span: at });
+        let sig = FnSig { name: name("main"), owner: None, generics: vec![], params: vec![], ret: None, err, effects: vec![], span: at, end: at };
+        items.push(Item { kind: ItemKind::Fn(FnDecl { sig, body: Block { stmts, tail: None, span } }), span, doc: None });
+    }
+
+    /// A constant value; `input.lines` looks like `math.pi`, so only `math` has constants here.
+    fn is_script_const(&self, e: &Expr) -> bool {
+        crate::typeck::is_const_expr(e) && {
+            let w: Vec<&str> = self.src_of(e.span).split(|c: char| !c.is_alphanumeric() && c != '_' && c != '.').filter(|w| w.starts_with(char::is_alphabetic) && w.contains('.')).collect();
+            w.iter().all(|w| w.starts_with("math."))
+        }
+    }
+
+    /// Does `name` occur (as a whole word) in these source ranges?
+    fn used_in(&self, name: &str, ranges: &[Span]) -> bool {
+        ranges.iter().any(|r| self.src_of(*r).split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == name))
+    }
+
+    /// Is `name` assigned, mutated or moved outside these source ranges?
+    fn changed_outside(&self, name: &str, fns: &[Span]) -> bool {
+        self.toks.iter().enumerate().any(|(i, t)| {
+            matches!(&t.t, T::Ident(n) if n == name)
+                && !fns.iter().any(|f| f.lo <= t.span.lo && t.span.lo < f.hi)
+                && (i > 0 && matches!(self.toks[i - 1].t, T::Mut | T::Own)
+                    || matches!(
+                        self.toks.get(i + 1).map(|t| &t.t),
+                        Some(T::Eq | T::PlusEq | T::MinusEq | T::StarEq | T::SlashEq | T::PercentEq | T::AmpEq | T::PipeEq | T::CaretEq | T::ShlEq | T::ShrEq | T::PlusPlus | T::MinusMinus | T::Dot)
+                    ))
+        })
     }
 
     fn item(&mut self) -> PResult<Item> {
@@ -328,7 +426,7 @@ impl<'a> Parser<'a> {
             T::Ident(name) if *self.peek_at(1) == T::ColonEq => {
                 let id = self.ident()?;
                 self.bump();
-                let value = self.expr()?;
+                let value = self.value()?;
                 let _ = name;
                 ItemKind::Const(ConstDecl { name: id, value })
             }
@@ -356,7 +454,7 @@ impl<'a> Parser<'a> {
                 }
             }
             _ => {
-                self.err_expected("an item (fn, struct, enum, trait, type, extern, test or a constant)", "");
+                self.err_expected("an item (fn, struct, enum, trait, type, extern, test or a constant) or a statement", "");
                 return Err(());
             }
         };
@@ -839,7 +937,7 @@ impl<'a> Parser<'a> {
             T::Ident(_) if *self.peek_at(1) == T::ColonEq => {
                 let bind = self.binder()?;
                 self.bump();
-                let init = self.expr()?;
+                let init = self.value()?;
                 StmtKind::Let { bind, init }
             }
             T::Ident(s) if (s == "let" || s == "var") && matches!(self.peek_at(1), T::Ident(_) | T::Mut) => {
@@ -866,9 +964,20 @@ impl<'a> Parser<'a> {
             }
             T::While => {
                 self.bump();
-                let cond = self.expr_ns()?;
-                let body = self.block()?;
-                StmtKind::While { cond, body }
+                if let Some((bind, e)) = self.cond_bind()? {
+                    // `while x := e { .. }`: until e is None
+                    let body = self.block()?;
+                    let bsp = body.span;
+                    let body = self.mk(ExprKind::Block(body), bsp);
+                    let brk = self.mk(ExprKind::Break, bsp.empty_at());
+                    let m = self.some_match(bind, e, body, brk, bsp);
+                    let cond = self.mk(ExprKind::Bool(true), lo);
+                    StmtKind::While { cond, body: Block { stmts: vec![Stmt { kind: StmtKind::Expr(m), span: bsp }], tail: None, span: bsp } }
+                } else {
+                    let cond = self.expr_ns()?;
+                    let body = self.block()?;
+                    StmtKind::While { cond, body }
+                }
             }
             T::For => {
                 self.bump();
@@ -895,7 +1004,11 @@ impl<'a> Parser<'a> {
                 let e = self.expr()?;
                 if let Some(op) = self.assign_op() {
                     self.bump();
-                    let value = self.expr()?;
+                    let value = self.value()?;
+                    StmtKind::Assign { op, target: e, value }
+                } else if let Some(op) = self.step_op() {
+                    let sp = self.bump().span;
+                    let value = self.mk(ExprKind::Int(1), sp);
                     StmtKind::Assign { op, target: e, value }
                 } else if self.at(&T::ColonEq) {
                     let sp = self.span();
@@ -909,6 +1022,48 @@ impl<'a> Parser<'a> {
             }
         };
         Ok(Stmt { kind, span: lo.to(self.prev_span()) })
+    }
+
+    /// An expression, or `{}` for an empty Map.
+    fn value(&mut self) -> PResult<Expr> {
+        if self.at(&T::LBrace) && *self.peek_at(1) == T::RBrace {
+            let lo = self.bump().span;
+            let sp = lo.to(self.bump().span);
+            let recv = self.mk(ExprKind::TypePath { module: None, name: Ident { name: "Map".into(), span: sp }, args: vec![], variant: None }, sp);
+            let name = Ident { name: "new".into(), span: sp };
+            return Ok(self.mk(ExprKind::MethodCall { recv: Box::new(recv), name, args: vec![] }, sp));
+        }
+        self.expr()
+    }
+
+    /// The `x := e` of `if x := e {` and `while x := e {`.
+    fn cond_bind(&mut self) -> PResult<Option<(Pat, Expr)>> {
+        if !(matches!(self.peek(), T::Ident(_)) && *self.peek_at(1) == T::ColonEq) {
+            return Ok(None);
+        }
+        let name = self.ident()?;
+        self.bump();
+        let e = self.expr_ns()?;
+        Ok(Some((Pat { id: self.ids.next(), span: name.span, kind: PatKind::Bind(name) }, e)))
+    }
+
+    /// `match e { $some(bind) => some, $none => none }`: the type checker reads `$some` as
+    /// Some or Ok and `$none` as None or Err(_).
+    fn some_match(&mut self, bind: Pat, e: Expr, some: Expr, none: Expr, span: Span) -> Expr {
+        let arm = |n: &str, args: Vec<Pat>, body: Expr| {
+            let pat = Pat { id: self.ids.next(), kind: PatKind::Variant { enum_name: None, name: Ident { name: n.into(), span: e.span }, args }, span: e.span };
+            Arm { pat, guard: None, span: body.span, body }
+        };
+        let arms = vec![arm("$some", vec![bind], some), arm("$none", vec![], none)];
+        self.mk(ExprKind::Match { own: false, mutable: false, scrut: Box::new(e), arms }, span)
+    }
+
+    fn step_op(&self) -> Option<AssignOp> {
+        match self.peek() {
+            T::PlusPlus => Some(AssignOp::Add),
+            T::MinusMinus => Some(AssignOp::Sub),
+            _ => None,
+        }
     }
 
     fn assign_op(&self) -> Option<AssignOp> {
@@ -934,7 +1089,17 @@ impl<'a> Parser<'a> {
     }
 
     pub fn expr(&mut self) -> PResult<Expr> {
-        let e = self.bin(1)?;
+        let mut e = self.bin(1)?;
+        if self.eat(&T::QQ) {
+            // `a ?? b`: a's value, or b if it is None or Err
+            self.skip_nl();
+            let rhs = self.expr()?;
+            let name = Ident { name: "$value".into(), span: e.span };
+            let bind = Pat { id: self.ids.next(), kind: PatKind::Bind(name.clone()), span: e.span };
+            let some = self.mk(ExprKind::Ident(name.name), e.span);
+            let sp = e.span.to(rhs.span);
+            e = self.some_match(bind, e, some, rhs, sp);
+        }
         if self.at(&T::DotDot) {
             let sp = self.span();
             self.diags.push(Diag::new("E013", sp, "range '..' outside a for loop, view source or index"));
@@ -961,7 +1126,16 @@ impl<'a> Parser<'a> {
             let hi = if self.starts_expr() { Some(Box::new(self.bin(1)?)) } else { None };
             return Ok(self.mk(ExprKind::Range(None, hi), lo.to(self.prev_span())));
         }
+        if self.at(&T::LBrace) {
+            return self.value();
+        }
+        let (start, ids) = (self.pos, self.ids.0.get());
         let a = self.bin(1)?;
+        if self.at(&T::QQ) {
+            self.pos = start;
+            self.ids.0.set(ids);
+            return self.expr();
+        }
         if self.eat(&T::DotDot) {
             let hi = if self.starts_expr() { Some(Box::new(self.bin(1)?)) } else { None };
             return Ok(self.mk(ExprKind::Range(Some(Box::new(a)), hi), lo.to(self.prev_span())));
@@ -971,6 +1145,29 @@ impl<'a> Parser<'a> {
 
     fn starts_expr(&self) -> bool {
         !matches!(self.peek(), T::RBracket | T::RParen | T::RBrace | T::LBrace | T::Newline | T::Comma | T::Eof)
+    }
+
+    /// An operand that can be evaluated twice: a name, a literal, or an index of those.
+    fn repeatable(e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Ident(_) | ExprKind::SelfVal | ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Byte(_) => true,
+            ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) => Self::repeatable(a) && Self::repeatable(b),
+            ExprKind::Unary(_, a) => Self::repeatable(a),
+            _ => false,
+        }
+    }
+
+    /// Gives a cloned `repeatable` expression its own node ids.
+    fn renumber(&self, e: &mut Expr) {
+        e.id = self.ids.next();
+        match &mut e.kind {
+            ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) => {
+                self.renumber(a);
+                self.renumber(b);
+            }
+            ExprKind::Unary(_, a) => self.renumber(a),
+            _ => {}
+        }
     }
 
     fn binop_info(&self) -> Option<(BinOp, u8)> {
@@ -999,30 +1196,61 @@ impl<'a> Parser<'a> {
 
     fn bin(&mut self, min: u8) -> PResult<Expr> {
         let mut lhs = self.unary()?;
-        while let Some((op, prec)) = self.binop_info() {
+        loop {
+            // `x in c` is `c.contains(x)`
+            if min <= 3 && self.eat(&T::In) {
+                let rhs = self.bin(4)?;
+                let sp = lhs.span.to(rhs.span);
+                let name = Ident { name: "contains".into(), span: sp };
+                let args = vec![Arg { mode: Mode::Read, mode_span: None, expr: lhs }];
+                lhs = self.mk(ExprKind::MethodCall { recv: Box::new(rhs), name, args }, sp);
+                continue;
+            }
+            let Some((op, prec)) = self.binop_info() else { break };
             if prec < min {
                 break;
             }
             let opsp = self.bump().span;
             self.skip_nl();
-            let rhs = self.bin(prec + 1)?;
+            let mut rhs = self.bin(prec + 1)?;
             let _ = opsp;
             if op.is_cmp() {
                 if let Some((op2, 3)) = self.binop_info() {
-                    // `a < b < c`: report, then recover as `a < b && b < c` (the fix)
+                    // `a < b < c` is `a < b && b < c`, with b evaluated once
                     let sp = self.span();
                     self.bump();
                     self.skip_nl();
                     let third = self.bin(prec + 1)?;
                     let whole = lhs.span.to(third.span);
-                    let fix = format!("{} {} {} && {} {} {}", self.src_of(lhs.span), op.text(), self.src_of(rhs.span), self.src_of(rhs.span), op2.text(), self.src_of(third.span));
-                    self.diags.push(Diag::new("E012", sp, format!("comparisons cannot be chained ('{}' after '{}')", op2.text(), op.text())).fix(fix, whole));
-                    let mid = rhs.clone();
+                    let up = |o: BinOp| matches!(o, BinOp::Lt | BinOp::Le);
+                    let down = |o: BinOp| matches!(o, BinOp::Gt | BinOp::Ge);
+                    if !(up(op) && up(op2) || down(op) && down(op2)) || self.binop_info().is_some_and(|(_, p)| p == 3) {
+                        let fix = format!("{} {} {} && {} {} {}", self.src_of(lhs.span), op.text(), self.src_of(rhs.span), self.src_of(rhs.span), op2.text(), self.src_of(third.span));
+                        self.diags.push(Diag::new("E012", sp, format!("comparisons only chain as a range like `a <= x < b` ('{}' after '{}')", op2.text(), op.text())).fix(fix, whole));
+                    }
+                    let mut stmts = vec![];
+                    let mid = if Self::repeatable(&rhs) {
+                        let mut c = rhs.clone();
+                        self.renumber(&mut c);
+                        c
+                    } else {
+                        let bsp = rhs.span;
+                        let id = self.ids.next();
+                        let name = Ident { name: format!("$mid{}", id), span: bsp };
+                        let var = self.mk(ExprKind::Ident(name.name.clone()), bsp);
+                        let var2 = self.mk(ExprKind::Ident(name.name.clone()), bsp);
+                        let init = std::mem::replace(&mut rhs, var);
+                        stmts.push(Stmt { kind: StmtKind::Let { bind: Binder { id, name }, init }, span: bsp });
+                        var2
+                    };
                     let l1 = lhs.span.to(rhs.span);
                     let left = self.mk(ExprKind::Binary(op, Box::new(lhs), Box::new(rhs)), l1);
                     let r1 = mid.span.to(third.span);
                     let right = self.mk(ExprKind::Binary(op2, Box::new(mid), Box::new(third)), r1);
                     lhs = self.mk(ExprKind::Binary(BinOp::And, Box::new(left), Box::new(right)), whole);
+                    if !stmts.is_empty() {
+                        lhs = self.mk(ExprKind::Block(Block { stmts, tail: Some(Box::new(lhs)), span: whole }), whole);
+                    }
                     continue;
                 }
             }
@@ -1189,6 +1417,8 @@ impl<'a> Parser<'a> {
                         no_struct: false,
                         is_std: self.is_std,
                         comments: &[],
+                        script: vec![],
+                        module: String::new(),
                     };
                     match sub.expr() {
                         Ok(e) => {
@@ -1278,7 +1508,7 @@ impl<'a> Parser<'a> {
                     if self.at(&T::RBracket) {
                         break;
                     }
-                    match self.expr() {
+                    match self.value() {
                         Ok(e) => elems.push(e),
                         Err(()) => {
                             self.no_struct = saved;
@@ -1454,7 +1684,7 @@ impl<'a> Parser<'a> {
                 let f = self.ident()?;
                 let value = if self.eat(&T::Colon) {
                     self.skip_nl();
-                    self.expr()?
+                    self.value()?
                 } else {
                     self.mk(ExprKind::Ident(f.name.clone()), f.span)
                 };
@@ -1472,7 +1702,8 @@ impl<'a> Parser<'a> {
 
     fn if_expr(&mut self) -> PResult<Expr> {
         let lo = self.expect(T::If)?;
-        let cond = self.expr_ns()?;
+        let bound = self.cond_bind()?;
+        let cond = if bound.is_some() { self.mk(ExprKind::Bool(true), lo) } else { self.expr_ns()? };
         let then = self.block()?;
         let els = if self.eat(&T::Else) {
             if self.at(&T::If) {
@@ -1485,6 +1716,17 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
+        if let Some((bind, e)) = bound {
+            // `if x := e { a } else { b }`
+            let sp = lo.to(self.prev_span());
+            let tsp = then.span;
+            let then = self.mk(ExprKind::Block(then), tsp);
+            let els = match els {
+                Some(x) => *x,
+                None => self.mk(ExprKind::Block(Block { stmts: vec![], tail: None, span: tsp }), tsp),
+            };
+            return Ok(self.some_match(bind, e, then, els, sp));
+        }
         Ok(self.mk(ExprKind::If { cond: Box::new(cond), then, els }, lo.to(self.prev_span())))
     }
 
@@ -1506,8 +1748,13 @@ impl<'a> Parser<'a> {
         let e = self.expr()?;
         let body = if let Some(op) = self.assign_op() {
             self.bump();
-            let value = self.expr()?;
+            let value = self.value()?;
             let sp = e.span.to(value.span);
+            self.mk(ExprKind::AssignExpr { op, target: Box::new(e), value: Box::new(value) }, sp)
+        } else if let Some(op) = self.step_op() {
+            let osp = self.bump().span;
+            let value = self.mk(ExprKind::Int(1), osp);
+            let sp = e.span.to(osp);
             self.mk(ExprKind::AssignExpr { op, target: Box::new(e), value: Box::new(value) }, sp)
         } else {
             e
@@ -1671,7 +1918,8 @@ mod tests {
         assert_eq!(parse("fn f() { let x = 1 }\n").1, vec!["E007"]);
         assert_eq!(parse("fn f() { x := Shape::Circle(1.0) }\n").1, vec!["E010"]);
         assert_eq!(parse("fn f(v Vec<i64>) { g(&v) }\n").1, vec!["E011"]);
-        assert_eq!(parse("fn f(a i64) bool { 1 < a < 3 }\n").1, vec!["E012"]);
+        assert_eq!(parse("fn f(a i64) bool { 1 < a > 3 }\n").1, vec!["E012"]);
+        assert!(parse("fn f(a i64) bool { 1 < a <= 3 }\n").1.is_empty());
         assert_eq!(parse("fn f() { x := 1..3 }\n").1, vec!["E013"]);
         assert_eq!(parse("fn f() !Error { Ok(()) }\n").1, vec!["E003"]);
     }
