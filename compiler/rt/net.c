@@ -70,11 +70,12 @@ void k_listener_drop(KListener l) {
   if (l.fd1) K_CLOSE((KSocket)(l.fd1 - 1));
 }
 
-KListener rt_tcp__listen(int64_t port, int64_t *err, KLoc l) {
-  (void)l;
+// Listens on port, on every interface, or on 127.0.0.1 only when local is set.
+static KListener k_listen(int64_t port, bool local, int64_t *err) {
   k_net_init();
   *err = 0;
-  KSocket fd = socket(AF_INET6, SOCK_STREAM, 0);
+  // a local listener is IPv4 127.0.0.1: clients name it by that address
+  KSocket fd = local ? INVALID_SOCKET : socket(AF_INET6, SOCK_STREAM, 0);
   bool v6 = fd != INVALID_SOCKET;
   if (!v6) fd = socket(AF_INET, SOCK_STREAM, 0);
   if (fd == INVALID_SOCKET) {
@@ -100,7 +101,7 @@ KListener rt_tcp__listen(int64_t port, int64_t *err, KLoc l) {
     struct sockaddr_in a = {0};
     a.sin_family = AF_INET;
     a.sin_port = htons((uint16_t)port);
-    a.sin_addr.s_addr = htonl(INADDR_ANY);
+    a.sin_addr.s_addr = htonl(local ? INADDR_LOOPBACK : INADDR_ANY);
     rc = bind(fd, (struct sockaddr *)&a, sizeof a);
   }
   if (rc != 0 || listen(fd, 128) != 0) {
@@ -109,6 +110,16 @@ KListener rt_tcp__listen(int64_t port, int64_t *err, KLoc l) {
     return (KListener){0};
   }
   return (KListener){fd + 1};
+}
+
+KListener rt_tcp__listen(int64_t port, int64_t *err, KLoc l) {
+  (void)l;
+  return k_listen(port, false, err);
+}
+
+KListener rt_tcp__listen_local(int64_t port, int64_t *err, KLoc l) {
+  (void)l;
+  return k_listen(port, true, err);
 }
 
 KConn rt_tcp__connect(KStr host, int64_t port, int64_t *err, KLoc l) {

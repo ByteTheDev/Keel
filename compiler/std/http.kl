@@ -4,6 +4,16 @@
 // Serves HTTP on port, calling h for every request with a copy of st.
 fn serve<S>(port i64, own st S, h fn(Req, S) Resp +io +fs +net +db +time) !Error +io +fs +net +db +time {
   l := tcp.listen(port)?
+  _accept_loop(mut l, own st, h)
+}
+
+// Serves HTTP on 127.0.0.1:port only, like serve.
+fn serve_local<S>(port i64, own st S, h fn(Req, S) Resp +io +fs +net +db +time) !Error +io +fs +net +db +time {
+  l := tcp.listen_local(port)?
+  _accept_loop(mut l, own st, h)
+}
+
+fn _accept_loop<S>(mut l Listener, own st S, h fn(Req, S) Resp +io +fs +net +db +time) +io +fs +net +db +time {
   while true {
     match l.accept() {
       Ok(c) => {

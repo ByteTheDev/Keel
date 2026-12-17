@@ -35,6 +35,37 @@ Then `keel run hello.kl`.
 **Releasing:** push a tag `vX.Y.Z` that matches `compiler/Cargo.toml`. To build the Windows setup
 program locally: `pwsh installer/windows/build.ps1` (writes `dist/`).
 
+## Apps with a front end
+
+Keel draws user interfaces with [Rendrix](https://github.com/ByteTheDev/Rendrix): the Keel
+program is the native backend, and a TypeScript/TSX front end runs on Rendrix's own DOM, CSS
+engine and GPU renderer (no browser, no Electron). An app is a Keel project with a Rendrix
+project in `ui/`.
+
+```sh
+keel app setup                 # once: download Rendrix, patch it for Keel, build it (~/.keel/rendrix)
+keel app new my-app && cd my-app
+keel app dev                   # opens the window; edits to src/*.kl or ui/ reload
+keel app package               # dist/my-app/: one launcher, the backend and the front end
+```
+
+```keel
+fn handle(req Req, n i64) Resp +io {
+  match req.path {
+    "/api/hello" => ui.ok(Text("hello from Keel #{n}"))
+    _ => ui.error(404, "no route")
+  }
+}
+ui.serve(1, handle)?
+```
+
+```tsx
+import { keel } from "./keel";
+const msg = await keel.get<string>("/api/hello");
+```
+
+See [docs/apps.md](docs/apps.md).
+
 ## Build from source
 
 Requirements: Rust (stable), a C11 compiler (`cc`; on Windows mingw-w64 gcc), pthreads; SQLite 3
@@ -79,6 +110,7 @@ Rust itself can use the MSVC toolchain.
 ## Documents
 
 * [AGENT_GUIDE.md](AGENT_GUIDE.md): everything an agent needs to write Keel, in under 1,500 tokens.
+* [docs/apps.md](docs/apps.md): apps with a Rendrix front end (`keel app`).
 * [SPEC.md](SPEC.md): the language specification, error-code catalog and standard library API.
 * [BENCHMARK.md](BENCHMARK.md): 30 tasks in Keel, Rust and Go (correctness, tokens, speed) and
   10 bug classes (where each language stops them). Run with `python3 bench/run.py` and

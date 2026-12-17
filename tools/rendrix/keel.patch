@@ -1,0 +1,27 @@
+diff --git a/engine/crates/rendrix-js/src/host.rs b/engine/crates/rendrix-js/src/host.rs
+index 78446d0..8534d8d 100644
+--- a/engine/crates/rendrix-js/src/host.rs
++++ b/engine/crates/rendrix-js/src/host.rs
+@@ -2220,6 +2220,8 @@ impl Host for DomHost {
+                 self.media.release(id(a, 0)?);
+                 Val::Undefined
+             }
++            // ---- Keel: the backend address `keel app` passes in KEEL_BACKEND ----
++            "keel_backend" => std::env::var("KEEL_BACKEND").ok().filter(|v| !v.is_empty()).map(Val::Str).unwrap_or(Val::Null),
+             // ---- clipboard ----
+             "clipboard_read" => Val::Str(self.clipboard.clone()),
+             "clipboard_write" => {
+diff --git a/engine/crates/rendrix-js/src/prelude/web.js b/engine/crates/rendrix-js/src/prelude/web.js
+index a6c5e4d..8e6888e 100644
+--- a/engine/crates/rendrix-js/src/prelude/web.js
++++ b/engine/crates/rendrix-js/src/prelude/web.js
+@@ -1688,6 +1688,9 @@ const rendrixApi = { dispatch: rendrixDispatch, timer: runTimer, raf: runRaf, af
+   submitForm: id => { const f = wrap(id).closest('form'); if (f) f.requestSubmit(); } };
+ for (const [k, v] of Object.entries(rendrixApi)) Object.defineProperty(global, '__rendrix_' + k, { value: v, configurable: true, enumerable: false, writable: false });
+ 
++// Keel: the address of the app's Keel backend, from KEEL_BACKEND (null when not run by `keel app`).
++Object.defineProperty(global, '__KEEL_BACKEND__', { get: () => N('keel_backend'), configurable: true, enumerable: false });
++
+ // Public application API (also importable as the `rendrix` module).
+ const rendrixPublic = Object.freeze({
+   version: '0.6.0', engine: 'rendrix',

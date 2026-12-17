@@ -105,6 +105,9 @@ parse_qty ensures result >= 0
 ## Unsafe and C
 `extern "c:z" fn crc32(c u64, b []u8, n u32) u64 +unsafe`, called as `unsafe { crc32(0, buf, n) } reason "zlib"` inside a `+unsafe` fn. `keel audit` lists each use.
 
+## Apps
+`ui/rendrix.json` adds a Rendrix front end (`keel app`). Backend: `ui.serve(own st, h)?`, `ui.ok(j)`.
+
 ## Habits that fail
 | Don't write | Write |
 |---|---|
