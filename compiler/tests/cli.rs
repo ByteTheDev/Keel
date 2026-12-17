@@ -131,3 +131,70 @@ fn run_passes_arguments() {
     let lines: Vec<&str> = out.lines().collect();
     assert_eq!(&lines[1..], ["--x", "y"]);
 }
+
+#[test]
+fn app_new_scaffolds_a_backend_and_a_rendrix_front_end() {
+    let d = scratch("app-new");
+    let app = d.join("todo-app");
+    let (code, out, err) = run(keel().args(["app", "new"]).arg(&app).env("KEEL_HOME", d.join("home")).env_remove("KEEL_RENDRIX"));
+    assert_eq!(code, 0, "{}{}", out, err);
+    for f in ["src/main.kl", "src/main.test.kl", ".gitignore", "ui/rendrix.json", "ui/index.html", "ui/styles.css", "ui/tsconfig.json", "ui/src/main.tsx", "ui/src/keel.ts"] {
+        assert!(app.join(f).is_file(), "missing {}", f);
+    }
+    let cfg = std::fs::read_to_string(app.join("ui/rendrix.json")).unwrap();
+    assert!(cfg.contains("\"name\": \"todo-app\"") && cfg.contains("\"network\": true"), "{}", cfg);
+    assert!(!std::fs::read_to_string(app.join("src/main.kl")).unwrap().contains("{{"));
+    // the backend checks and its tests pass
+    let (code, out, err) = run(keel().arg("test").arg(&app));
+    assert_eq!(code, 0, "{}{}", out, err);
+    assert!(out.contains("2 passed, 0 failed"), "{}", out);
+    // a second `new` into the same folder is refused
+    let (code, _, err) = run(keel().args(["app", "new"]).arg(&app));
+    assert_eq!(code, 1);
+    assert!(err.contains("not empty"), "{}", err);
+    // without Rendrix, `keel run` on an app says how to get it
+    let (code, _, err) = run(keel().arg("run").arg(&app).env("KEEL_HOME", d.join("home")).env_remove("KEEL_RENDRIX").env("PATH", ""));
+    assert_eq!(code, 1);
+    assert!(err.contains("keel app setup"), "{}", err);
+}
+
+#[test]
+fn ui_serve_answers_json_on_loopback() {
+    use std::io::{Read, Write};
+    let d = scratch("ui-serve");
+    let src = d.join("api.kl");
+    write(
+        &src,
+        "fn handle(req Req, n i64) Resp +io {\n  match req.path {\n    \"/n\" => ui.ok(Num(f64(n)))\n    \"/echo\" => match ui.body(req) {\n      Ok(j) => ui.ok(j)\n      Err(_) => ui.error(400, \"bad json\")\n    }\n    _ => ui.error(404, \"no route\")\n  }\n}\n\nui.serve(7, handle)?\n",
+    );
+    let exe = d.join("api");
+    let (code, _, err) = run(keel().arg("build").arg(&src).arg("-o").arg(&exe));
+    assert_eq!(code, 0, "{}", err);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let mut child = Command::new(&exe).env("KEEL_PORT", port.to_string()).spawn().unwrap();
+    let ask = |req: &str| -> Option<String> {
+        let mut c = std::net::TcpStream::connect(("127.0.0.1", port)).ok()?;
+        c.write_all(req.as_bytes()).ok()?;
+        let mut s = String::new();
+        c.read_to_string(&mut s).ok()?;
+        Some(s)
+    };
+    let mut first = None;
+    for _ in 0..200 {
+        first = ask("GET /n HTTP/1.1\r\nHost: x\r\n\r\n");
+        if first.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    let r = first.expect("the backend did not listen");
+    assert!(r.starts_with("HTTP/1.1 200") && r.contains("application/json") && r.ends_with("\r\n\r\n7"), "{}", r);
+    let r = ask("POST /echo HTTP/1.1\r\nContent-Length: 9\r\n\r\n{\"a\":[1]}").unwrap();
+    assert!(r.ends_with("{\"a\":[1]}"), "{}", r);
+    let r = ask("POST /echo HTTP/1.1\r\nContent-Length: 2\r\n\r\nno").unwrap();
+    assert!(r.starts_with("HTTP/1.1 400") && r.ends_with("{\"error\":\"bad json\"}"), "{}", r);
+    let r = ask("GET /x HTTP/1.1\r\n\r\n").unwrap();
+    assert!(r.starts_with("HTTP/1.1 404"), "{}", r);
+    let _ = child.kill();
+    let _ = child.wait();
+}

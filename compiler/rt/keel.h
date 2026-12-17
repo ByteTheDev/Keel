@@ -461,6 +461,7 @@ double rt_math_sin(double x, KLoc l);
 double rt_math_cos(double x, KLoc l);
 
 KListener rt_tcp__listen(int64_t port, int64_t *err, KLoc l);
+KListener rt_tcp__listen_local(int64_t port, int64_t *err, KLoc l);
 KConn rt_tcp__connect(KStr host, int64_t port, int64_t *err, KLoc l);
 KConn rt_Listener__accept(KListener *self, int64_t *err, KLoc l);
 KStr rt_Conn__read(KConn *self, int64_t max, int64_t *err, KLoc l);

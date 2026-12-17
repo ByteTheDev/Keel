@@ -3,6 +3,8 @@ use keel::diag::Diags;
 use keel::driver::{self, Checked};
 use std::process::exit;
 
+mod app;
+
 const USAGE: &str = "usage: keel <command> [path] [flags]
   build [path] [-o out]      compile to a native executable
   run [path] [args...]       compile and run
@@ -12,6 +14,8 @@ const USAGE: &str = "usage: keel <command> [path] [flags]
   audit [path] [--json]      list every unsafe block, extern fn and +unsafe function
   iface [path] [--check]     write x.kli interface files (--check: exit 1 if any is stale)
   emit-c [path] [--test]     print the generated C
+  app <command> [dir]        apps with a Rendrix front end: new, dev, run, build, package,
+                             check, setup, doctor (`keel app help`)
   version                    print the compiler version
 path is a .kl file or a project directory (sources in dir/src, or dir); default '.'";
 
@@ -34,6 +38,9 @@ fn parse_args() -> Args {
     if matches!(raw[0].as_str(), "-V" | "--version" | "version") {
         println!("keel {}", env!("CARGO_PKG_VERSION"));
         exit(0)
+    }
+    if raw[0] == "app" {
+        app::main(&raw[1..])
     }
     let mut a = Args { cmd: raw[0].clone(), pos: vec![], json: false, check: false, test: false, out: None };
     let mut i = 1;
@@ -260,6 +267,12 @@ fn main() {
             build(path, false, &driver::exe_path(&out));
         }
         "run" => {
+            // an app (a project with ui/rendrix.json) runs with its Rendrix front end
+            if std::path::Path::new(path).is_dir() && app::is_app(path) {
+                let mut rest = vec!["run".to_string()];
+                rest.extend(a.pos.iter().cloned());
+                app::main(&rest)
+            }
             let exe = temp_exe(path);
             build(path, false, &exe);
             run_exe(&exe, &a.pos[1..])

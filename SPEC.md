@@ -599,7 +599,7 @@ fn parse_port(s Str) i64 !Error {
   stem are an error (E505). A single file given to `keel run`/`keel build` is a one-module
   project whose module is `main`.
 * **No imports.** Other modules are referenced by path (`user.load(..)`, `user.User`);
-  the compiler finds them. Standard modules (`io fs net time json tcp http db os fmt math`) are
+  the compiler finds them. Standard modules (`io fs net time json tcp http db os fmt math ui`) are
   always in scope. A local variable shadows a module of the same name. A user module may not
   reuse a standard module name (E503).
 * **Visibility.** Every top-level name is public, except names starting with `_`, which are
@@ -1097,6 +1097,7 @@ fn Json.push(mut self, own v Json) +alloc
 fn Json.int(self) ?i64   fn Json.num(self) ?f64   fn Json.text(self) ?Str   fn Json.bool(self) ?bool
 // tcp (Conn and Listener are resources: no copy; closed when dropped)
 fn listen(port i64) Listener !Error +net
+fn listen_local(port i64) Listener !Error +net       // 127.0.0.1 only
 fn Listener.accept(mut self) Conn !Error +net
 fn connect(host Str, port i64) Conn !Error +net
 fn Conn.read(mut self, max i64) Str !Error +net     // "" at end of stream
@@ -1105,6 +1106,7 @@ fn Conn.write(mut self, data Str) !Error +net
 struct Req { method Str, path Str, query Map<Str, Str>, headers Map<Str, Str>, body Str }
 struct Resp { status i64, ctype Str, body Str }
 fn serve<S>(port i64, own st S, h fn(Req, S) Resp +io +fs +net +db +time) !Error +io +fs +net +db +time
+fn serve_local<S>(port i64, own st S, h fn(Req, S) Resp +io +fs +net +db +time) !Error +io +fs +net +db +time
 fn text(status i64, body Str) Resp
 fn json(status i64, body Str) Resp
 fn get(url Str) Resp !Error +net
@@ -1120,4 +1122,12 @@ fn Row.get(self, col Str) ?Val
 fn Row.int(self, col Str) i64      // panics if the column is missing or not an integer
 fn Row.real(self, col Str) f64
 fn Row.text(self, col Str) Str
+// ui (the backend of a Rendrix front end; see docs/apps.md)
+fn port() i64 +io                           // KEEL_PORT, else 7070
+fn url() Str +io                            // "http://127.0.0.1:<port>"
+fn serve<S>(own st S, h fn(Req, S) Resp +io +fs +net +db +time) !Error +io +fs +net +db +time
+                                            // http.serve_local(port(), st, h)
+fn ok(j Json) Resp                          // 200 with j as JSON
+fn error(status i64, msg Str) Resp          // {"error": msg}
+fn body(req Req) Json !Error                // the request body parsed as JSON
 ```

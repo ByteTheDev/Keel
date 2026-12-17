@@ -1,0 +1,14 @@
+{
+  "name": "{{name}}",
+  "version": "0.1.0",
+  "entry": "index.html",
+  "window": { "title": "{{name}}", "width": 560, "height": 640 },
+  "permissions": {
+    "network": true,
+    "fs_read": [],
+    "fs_write": [],
+    "notifications": false,
+    "shortcuts": false,
+    "tray": false
+  }
+}

@@ -1,0 +1,29 @@
+// The backend of a Rendrix front end. `keel app` builds the project's ui/ folder with Rendrix,
+// starts this program with KEEL_PORT set and opens the window; the front end calls the
+// handler over HTTP on 127.0.0.1 (ui/src/keel.ts).
+
+// The port the front end calls: KEEL_PORT, else 7070.
+fn port() i64 +io {
+  os.env("KEEL_PORT").or("7070").int().or(7070)
+}
+
+// The front end's address, such as http://127.0.0.1:7070.
+fn url() Str +io { "http://127.0.0.1:{port()}" }
+
+// Serves the front end: calls h for every request with a copy of st, on 127.0.0.1:port().
+fn serve<S>(own st S, h fn(Req, S) Resp +io +fs +net +db +time) !Error +io +fs +net +db +time {
+  http.serve_local(port(), own st, h)
+}
+
+// A JSON response with status 200.
+fn ok(j Json) Resp { http.json(200, json.encode(j)) }
+
+// A JSON error response: {"error": msg}.
+fn error(status i64, msg Str) Resp {
+  o := json.obj()
+  o.set("error", Text(msg.copy()))
+  http.json(status, json.encode(o))
+}
+
+// The request body parsed as JSON.
+fn body(req Req) Json !Error { json.parse(req.body) }
