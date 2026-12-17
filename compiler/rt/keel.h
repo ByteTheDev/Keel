@@ -40,6 +40,12 @@ typedef struct KStr {
   int64_t n;
 } KStr;
 
+// Binds an extern declaration to a C symbol. An asm label is used verbatim, so it
+// needs the platform's own symbol prefix ("_" on macOS, nothing on ELF and Win64).
+#define K_SYM_STR2(x) #x
+#define K_SYM_STR(x) K_SYM_STR2(x)
+#define K_SYM(name) __asm__(K_SYM_STR(__USER_LABEL_PREFIX__) name)
+
 #define K_STR(lit, len) ((KStr){NULL, (const uint8_t *)(lit), (len)})
 
 typedef struct KType KType;
