@@ -1,0 +1,573 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keel programming language</title>
+<meta name="claude:search" content="The home page of Keel, a memory-safe programming language that compiles through C to small native binaries and is designed for AI agents to write in few tokens. It shows a sailboat hull whose keel drops into a deep blue sea, side-by-side Keel and Rust code, token and binary-size bars, a bug-class safety matrix and install commands. A product landing page for a programming language.">
+<meta name="description" content="Keel is a native, memory-safe programming language built for AI agents: no GC, no null, no data races, and about a third fewer tokens than Rust or Go.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23000'/%3E%3Cg fill='none' stroke='%23fff' stroke-width='5'%3E%3Ccircle cx='32' cy='13' r='6'/%3E%3Cpath d='M32 19v34M21 24h22M13 34c3 12 11 19 19 19s16-7 19-19'/%3E%3C/g%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@112..125,700..900&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;
+--sky:#070c12;--ink:#f4f7f9;--mute:#a3b3c0;--line:#1d2934;
+--s1:#0f4c75;--s2:#0b3a5c;--s3:#082b45;--s4:#051d31;--s5:#03111e;
+--foam:#e8f2f8;--pale:#a9c7db;--red:#e5383b;--code:#03141f;
+--disp:"Archivo",system-ui,sans-serif;--mono:"JetBrains Mono",ui-monospace,Menlo,monospace}
+*{box-sizing:border-box;min-width:0}
+html{scroll-behavior:smooth;scroll-padding-top:72px}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}*{transition:none!important;animation:none!important}}
+body{margin:0;background:var(--sky);color:var(--ink);font:16px/1.6 Inter,system-ui,sans-serif;overflow-x:clip;-webkit-font-smoothing:antialiased}
+a{color:inherit}
+img,svg{max-width:100%}
+h1,h2,h3{font-family:var(--disp);font-stretch:118%;font-weight:800;line-height:1.05;margin:0;letter-spacing:-.01em}
+h1{font-size:clamp(36px,4.4vw,56px);font-weight:900}
+h2{font-size:clamp(30px,3.6vw,46px)}
+h3{font-size:20px;font-stretch:112%}
+p{margin:0}
+.wrap{max-width:1240px;margin:0 auto}
+.band{padding-block:clamp(56px,8vw,112px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+pre,.scroll{overflow-x:auto}
+code,pre{font-family:var(--mono);font-variant-ligatures:none}
+
+/* nav */
+nav{position:sticky;top:0;z-index:10;background:color-mix(in srgb,var(--sky) 86%,transparent);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
+nav .wrap{display:flex;align-items:center;gap:28px;height:64px;padding-inline:max(5vw,16px);max-width:calc(1240px + 10vw)}
+.brand{display:flex;align-items:center;gap:10px;text-decoration:none;font-family:var(--disp);font-stretch:125%;font-weight:900;font-size:22px}
+.brand svg{width:26px;height:26px}
+nav ul{display:flex;gap:24px;list-style:none;margin:0 0 0 auto;padding:0}
+nav ul a{text-decoration:none;color:var(--mute);font-size:15px;font-weight:500}
+nav ul a:hover{color:var(--ink)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:0 20px;border-radius:10px;font-weight:600;font-size:15px;text-decoration:none;border:1px solid transparent;cursor:pointer;font-family:inherit}
+.btn.dark{background:var(--ink);color:var(--sky)}
+.btn.ghost{border-color:var(--line);background:transparent;color:var(--ink)}
+.btn.red{background:var(--red);color:#fff}
+.btn svg{width:18px;height:18px}
+:focus-visible{outline:3px solid var(--red);outline-offset:2px}
+@media(max-width:860px){nav ul{display:none}nav .btn{margin-left:auto}}
+
+/* hero */
+.hero{padding-top:clamp(40px,5vw,72px);padding-bottom:0}
+.hero .wrap{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:56px;align-items:center}
+.hero p.lead{font-size:clamp(17px,1.5vw,20px);color:var(--mute);margin-top:22px;max-width:36em}
+.ver{display:inline-flex;gap:8px;align-items:center;font-size:14px;color:var(--mute);border:1px solid var(--line);border-radius:99px;padding:5px 12px 5px 6px;margin-bottom:22px;text-decoration:none}
+.ver b{background:var(--red);color:#fff;border-radius:99px;padding:1px 9px;font-weight:600;font-size:13px}
+.cta{display:flex;flex-wrap:wrap;gap:12px;margin-top:30px}
+.term{border:1px solid rgba(255,255,255,.09);background:var(--code);color:var(--foam);border-radius:14px;padding:18px 18px 16px;box-shadow:0 24px 60px -30px rgba(3,17,30,.55)}
+.term .top{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;font-size:13px;color:var(--pale)}
+.term pre{margin:0;font-size:14px;line-height:1.7}
+.term .p{color:var(--red)}
+.term .o{color:var(--pale)}
+.copy{background:rgba(255,255,255,.08);color:var(--foam);border:0;border-radius:8px;min-height:32px;padding:0 12px;font:500 13px Inter,sans-serif;cursor:pointer}
+.copy:hover{background:rgba(255,255,255,.16)}
+.chips{display:none;flex-wrap:wrap;gap:8px;margin-top:20px}
+.chips span{border:1px solid var(--line);border-radius:99px;padding:4px 12px;font-size:14px}
+@media(max-width:900px){.hero .wrap{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:640px){.chips{display:flex}.lbl{display:none}}
+
+/* sea illustration */
+.sea-art{display:block;width:100%;height:auto;min-height:300px;margin-top:-1px}
+.lbl text{font:600 21px Inter,sans-serif;fill:#fff}
+.lbl line{stroke:rgba(255,255,255,.55);stroke-width:1.5}
+.lbl circle{fill:#fff}
+
+/* deep sections */
+.deep{color:var(--foam)}
+.deep p{color:var(--pale)}
+.deep h2{color:#fff}
+.d1{background:var(--s1)}.d2{background:var(--s2)}.d3{background:var(--s3)}.d4{background:var(--s4)}.d5{background:var(--s5)}
+.head{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:24px 48px;align-items:end;margin-bottom:44px}
+.head p{font-size:17px;max-width:34em}
+@media(max-width:820px){.head{grid-template-columns:minmax(0,1fr)}}
+
+/* code compare */
+.pair{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px}
+@media(max-width:960px){.pair{grid-template-columns:minmax(0,1fr)}}
+.card{background:var(--code);border-radius:16px;overflow:hidden;border:1px solid rgba(255,255,255,.07)}
+.card .bar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 18px;border-bottom:1px solid rgba(255,255,255,.07);font-size:14px}
+.card .bar b{color:#fff;font-weight:600}
+.tok{font-family:var(--disp);font-stretch:112%;font-weight:800;font-size:20px;color:#fff}
+.tok small{font:500 13px Inter,sans-serif;color:var(--pale);margin-left:6px}
+.card.k .tok{color:var(--red)}
+.card pre{margin:0;padding:18px;font-size:13.5px;line-height:1.65;color:#d6e6f1}
+.kw{color:#ff8a8c;font-weight:600}.st{color:#8fd3ff}.nu{color:#ffd29c}.cm{color:#6f8ea4;font-style:italic}.ty{color:#b8f0e0}
+
+/* token bars */
+.big{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;margin-bottom:40px}
+.big div{border-top:2px solid rgba(255,255,255,.18);padding-top:16px}
+.big div:first-child{border-color:var(--red)}
+.big b{display:block;font-family:var(--disp);font-stretch:118%;font-weight:900;font-size:clamp(34px,5vw,60px);line-height:1;color:#fff}
+.big span{font-size:15px;color:var(--pale)}
+@media(max-width:560px){.big{grid-template-columns:minmax(0,1fr)}}
+.legend{display:flex;flex-wrap:wrap;gap:18px;font-size:14px;color:var(--pale);margin-bottom:14px}
+.legend i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:7px;vertical-align:-1px}
+.rows{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 48px}
+@media(max-width:820px){.rows{grid-template-columns:minmax(0,1fr)}}
+.row{display:grid;grid-template-columns:118px minmax(0,1fr) 46px;gap:12px;align-items:center;padding:6px 0;border-bottom:1px solid rgba(255,255,255,.06);font-size:14px}
+.row .n{color:var(--foam);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .r{font-family:var(--mono);font-size:13px;text-align:right;color:var(--pale)}
+.bars{display:grid;gap:2px}
+.bars i{display:block;height:5px;border-radius:3px}
+.cK{background:var(--red)}.cR{background:#9cc3dc}.cG{background:#4f86ab}
+
+/* safety */
+.mx{width:100%;border-collapse:collapse;font-size:15px}
+.mx th{font-weight:600;color:var(--pale);text-align:left;padding:10px 12px;font-size:14px;border-bottom:1px solid rgba(255,255,255,.14)}
+.mx td{padding:12px;border-bottom:1px solid rgba(255,255,255,.07);color:var(--foam);white-space:nowrap}
+.mx td:first-child{white-space:normal;font-weight:500}
+.sh{display:none}
+@media(max-width:600px){.mx{font-size:13px}.mx td,.mx th{padding:10px 6px}.lg{display:none}.sh{display:inline}.v{gap:5px}}
+.mx th.k,.mx td.k{background:rgba(229,56,59,.08)}
+.v{display:inline-flex;align-items:center;gap:8px}
+.v::before{content:"";width:12px;height:12px;border-radius:50%;flex:none}
+.v.c::before{background:#fff}
+.v.n::before{background:transparent;border:2px solid #fff}
+.v.r::before{background:linear-gradient(90deg,#fff 50%,transparent 50%);border:2px solid #fff}
+.v.m{color:#ff9a9c}.v.m::before{background:var(--red);border-radius:2px;transform:rotate(45deg);width:10px;height:10px}
+.tally{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;margin-top:36px}
+.tally>div{background:rgba(255,255,255,.04);border-radius:14px;padding:20px}
+.tally>div.k{background:rgba(229,56,59,.12)}
+.tally h3{color:#fff;margin-bottom:12px}
+.seg{display:flex;height:12px;border-radius:6px;overflow:hidden;background:rgba(255,255,255,.06);margin-bottom:10px}
+.seg i{display:block}
+.tally p{font-size:14px}
+@media(max-width:820px){.tally{grid-template-columns:minmax(0,1fr)}}
+
+/* perf */
+.perf{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:24px}
+@media(max-width:860px){.perf{grid-template-columns:minmax(0,1fr)}}
+.panel{background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.07);border-radius:16px;padding:26px}
+.panel h3{color:#fff;margin-bottom:6px}
+.panel>p{font-size:15px;margin-bottom:22px}
+.hb{display:grid;grid-template-columns:64px minmax(0,1fr);gap:14px;align-items:center;margin-bottom:14px}
+.hb span{font-weight:600;color:#fff}
+.hb div{display:flex;align-items:center;gap:10px}
+.hb i{display:block;height:26px;border-radius:6px;flex:none}
+.hb em{font-style:normal;font-family:var(--mono);font-size:14px;color:var(--foam);white-space:nowrap}
+.note{font-size:14px;margin-top:18px;border-top:1px solid rgba(255,255,255,.08);padding-top:14px}
+
+/* agent loop */
+.loop{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.1fr);gap:40px;align-items:start}
+@media(max-width:900px){.loop{grid-template-columns:minmax(0,1fr)}}
+.steps{list-style:none;margin:0;padding:0;display:grid;gap:4px}
+.steps li{display:grid;grid-template-columns:44px minmax(0,1fr);gap:16px;padding:16px 0;border-bottom:1px solid rgba(255,255,255,.08)}
+.steps li>span{width:44px;height:44px;border-radius:12px;background:rgba(255,255,255,.07);display:grid;place-items:center}
+.steps li>span svg{width:22px;height:22px;stroke:#fff;fill:none;stroke-width:2}
+.steps b{display:block;color:#fff;font-weight:600;margin-bottom:2px}
+.steps code{color:#fff;font-size:14px}
+.steps p{font-size:15px}
+.diag .card pre{font-size:13px}
+.res{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:20px}
+.res div{background:rgba(255,255,255,.04);border-radius:14px;padding:18px}
+.res b{font-family:var(--disp);font-stretch:118%;font-weight:900;font-size:34px;color:#fff;display:block;line-height:1.1}
+.res p{font-size:14px;margin-top:6px}
+
+/* tour */
+.tour{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px}
+@media(max-width:1000px){.tour{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:640px){.tour{grid-template-columns:minmax(0,1fr)}}
+.tour article{background:rgba(255,255,255,.035);border:1px solid rgba(255,255,255,.07);border-radius:16px;padding:22px;display:flex;flex-direction:column;gap:10px}
+.tour h3{color:#fff}
+.tour p{font-size:15px}
+.tour pre{margin:auto 0 0;background:var(--code);border-radius:10px;padding:14px;font-size:13px;line-height:1.6;color:#d6e6f1}
+
+/* install */
+.inst{display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,1.2fr);gap:48px;align-items:start}
+@media(max-width:900px){.inst{grid-template-columns:minmax(0,1fr)}}
+.tabs{display:flex;gap:6px;margin-bottom:12px;flex-wrap:wrap}
+.tabs button{min-height:44px;padding:0 18px;border-radius:10px;border:1px solid rgba(255,255,255,.14);background:transparent;color:var(--pale);font:600 15px Inter,sans-serif;cursor:pointer}
+.tabs button[aria-selected=true]{background:#fff;color:var(--s5);border-color:#fff}
+.inst .term{box-shadow:none;border:1px solid rgba(255,255,255,.08)}
+.inst .term pre{white-space:pre}
+.inst .small{font-size:14px;margin-top:14px}
+.inst .small code{color:#fff;white-space:nowrap}
+
+/* footer */
+footer{background:var(--s5);color:var(--pale);border-top:1px solid rgba(255,255,255,.07);padding:40px max(5vw,16px);font-size:14px}
+footer .wrap{display:flex;flex-wrap:wrap;gap:20px 40px;align-items:center}
+footer .brand{color:#fff;font-size:20px}
+footer ul{display:flex;flex-wrap:wrap;gap:8px 24px;list-style:none;margin:0;padding:0}
+footer a{text-decoration:none}footer a:hover{color:#fff}
+footer .lic{margin-left:auto}
+</style>
+</head>
+<body>
+
+<nav aria-label="Main">
+  <div class="wrap">
+    <a class="brand" href="#top" aria-label="Keel home">
+      <svg viewBox="0 0 64 64" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="5.5"><circle cx="32" cy="11" r="6"/><path d="M32 17v38M20 23h24M11 31c3 14 12 22 21 24 9-2 18-10 21-24"/></g></svg>
+      Keel
+    </a>
+    <ul>
+      <li><a href="#code">Code</a></li>
+      <li><a href="#tokens">Tokens</a></li>
+      <li><a href="#safety">Safety</a></li>
+      <li><a href="#speed">Speed</a></li>
+      <li><a href="#agents">For agents</a></li>
+      <li><a href="#install">Install</a></li>
+    </ul>
+    <a class="btn dark" href="https://github.com/ByteTheDev/Keel">
+      <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38v-1.33c-2.23.48-2.7-1.07-2.7-1.07-.36-.92-.89-1.17-.89-1.17-.73-.5.05-.49.05-.49.8.06 1.23.83 1.23.83.71 1.22 1.87.87 2.33.66.07-.52.28-.87.5-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48v2.2c0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+      GitHub
+    </a>
+  </div>
+</nav>
+
+<header class="band hero" id="top">
+  <div class="wrap">
+    <div>
+      <a class="ver" href="https://github.com/ByteTheDev/Keel/releases/latest"><b>v0.1.1</b> Windows installer, Linux and macOS</a>
+      <h1>A native language built for AI agents to write.</h1>
+      <p class="lead">Keel is memory safe like Rust and compiles through C to small native binaries. The same programs take about a third fewer tokens than Rust or Go, and every compiler error carries its own fix.</p>
+      <div class="chips"><span>No garbage collector</span><span>No null</span><span>No data races</span><span>Effects in every signature</span></div>
+      <div class="cta">
+        <a class="btn red" href="#install">Install Keel</a>
+        <a class="btn ghost" href="https://github.com/ByteTheDev/Keel/blob/main/AGENT_GUIDE.md">Read the agent guide</a>
+      </div>
+    </div>
+    <div class="term" aria-label="Example Keel program">
+      <div class="top"><span>dupes.kl</span><span>keel run dupes.kl &lt; notes.txt</span></div>
+      <pre data-lang="keel">seen := {}
+for w in input.words { seen[w.lower] += 1 }
+for w, n in seen { if n &gt; 1 { print(w, n) } }</pre>
+    </div>
+  </div>
+</header>
+
+<svg class="sea-art" viewBox="0 60 1600 540" preserveAspectRatio="xMidYMid slice" role="img" aria-label="A sailboat hull at the waterline with its keel reaching down into deep water, labelled with Keel's guarantees">
+  <defs>
+    <linearGradient id="g-water" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2a7fb3"/><stop offset="1" stop-color="#0f4c75"/></linearGradient>
+    <linearGradient id="g-top" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#d9e3ea"/></linearGradient>
+    <linearGradient id="g-bottom" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e5383b"/><stop offset="1" stop-color="#8f1c22"/></linearGradient>
+    <linearGradient id="g-fin" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#b0262b"/><stop offset=".55" stop-color="#e5383b"/><stop offset="1" stop-color="#7d171c"/></linearGradient>
+    <linearGradient id="g-ray" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".18"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
+    <clipPath id="g-under"><rect x="0" y="232" width="1600" height="368"/></clipPath>
+  </defs>
+  <g fill="#fff" opacity=".55"><circle cx="90" cy="90" r="1.5"/><circle cx="240" cy="140" r="1"/><circle cx="380" cy="80" r="1.2"/><circle cx="1300" cy="100" r="1.5"/><circle cx="1440" cy="170" r="1"/><circle cx="1530" cy="80" r="1.2"/><circle cx="640" cy="190" r="1"/><circle cx="1260" cy="200" r="1"/><circle cx="160" cy="200" r="1.2"/><circle cx="1100" cy="70" r="1"/></g>
+  <!-- water -->
+  <rect x="0" y="232" width="1600" height="368" fill="url(#g-water)"/>
+  <rect x="0" y="232" width="1600" height="8" fill="#5aa7d3" opacity=".6"/>
+  <g fill="url(#g-ray)">
+    <polygon points="180,240 260,240 120,600 -20,600"/>
+    <polygon points="420,240 470,240 420,600 300,600"/>
+    <polygon points="1260,240 1330,240 1520,600 1380,600"/>
+    <polygon points="1440,240 1480,240 1640,600 1570,600"/>
+  </g>
+  <g stroke="#ffffff" stroke-opacity=".35" stroke-width="2" fill="none" stroke-linecap="round">
+    <path d="M40 252c20-6 40-6 60 0M150 262c16-5 32-5 48 0M1320 256c20-6 40-6 60 0M1460 270c14-4 28-4 42 0M240 300c12-4 24-4 36 0"/>
+  </g>
+  <!-- shadow of hull in water -->
+  <ellipse cx="830" cy="560" rx="260" ry="16" fill="#03111e" opacity=".28"/>
+  <!-- rudder -->
+  <path d="M592 246 L606 246 L622 378 Q604 386 586 378 Z" fill="url(#g-fin)"/>
+  <!-- keel fin + bulb -->
+  <path d="M770 262 L900 262 L872 488 L800 488 Z" fill="url(#g-fin)"/>
+  <path d="M736 492 Q760 470 838 470 Q932 472 962 492 Q932 514 838 514 Q760 514 736 492 Z" fill="#9e2126"/>
+  <path d="M752 488 Q790 474 850 476 Q920 478 946 490 Q900 482 850 482 Q790 482 752 488 Z" fill="#ff7a7c" opacity=".55"/>
+  <!-- hull underwater (antifouling) -->
+  <path d="M520 232 L1150 232 Q1132 262 1060 274 Q900 290 760 284 Q620 278 560 258 Q532 248 520 232 Z" fill="url(#g-bottom)"/>
+  <!-- topsides -->
+  <path d="M500 150 L1210 132 Q1180 190 1150 232 L520 232 Q506 196 500 150 Z" fill="url(#g-top)"/>
+  <path d="M520 220 L1157 220 L1150 232 L520 232 Z" fill="#0b3a5c"/>
+  <path d="M500 150 L1210 132 L1208 140 L501 158 Z" fill="#e5383b"/>
+  <!-- cabin -->
+  <path d="M700 146 L960 140 Q990 140 1004 126 L1010 116 Q900 104 760 112 Q720 116 700 146 Z" fill="#ffffff"/>
+  <path d="M790 118 L840 116 L838 128 L788 130 Z M860 115 L910 114 L908 126 L858 127 Z" fill="#0b3a5c"/>
+  <!-- mast stub and rail -->
+  <rect x="868" y="40" width="8" height="72" fill="#c9d4dc"/>
+  <path d="M876 40 L1180 128" stroke="#c9d4dc" stroke-width="2"/>
+  <path d="M520 132 L1180 116" stroke="#c9d4dc" stroke-width="2" opacity=".6"/><path d="M560 132v16M700 128v16M840 125v16M980 121v16M1120 118v16" stroke="#c9d4dc" stroke-width="2" opacity=".6"/>
+  <!-- reflection band -->
+  <g clip-path="url(#g-under)" opacity=".2"><path d="M520 232 L1150 232 L1130 250 L540 250 Z" fill="#fff"/></g>
+  <!-- labels -->
+  <g class="lbl">
+    <line x1="880" y1="320" x2="1010" y2="320"/><circle cx="880" cy="320" r="5"/><text x="1022" y="327">No garbage collector</text>
+    <line x1="872" y1="400" x2="1080" y2="400"/><circle cx="872" cy="400" r="5"/><text x="1092" y="407">No data races</text>
+    <line x1="790" y1="360" x2="560" y2="360"/><circle cx="790" cy="360" r="5"/><text x="548" y="367" text-anchor="end">No null</text>
+    <line x1="742" y1="492" x2="560" y2="492"/><circle cx="742" cy="492" r="5"/><text x="548" y="499" text-anchor="end">Effects in every signature</text>
+  </g>
+</svg>
+
+<main>
+<section class="band deep d1" id="code">
+  <div class="wrap">
+    <div class="head">
+      <h2>Word counts in 125 tokens instead of 189.</h2>
+      <p>Word frequency, from the 30-task benchmark. Both versions produce identical output. Keel drops the imports, type annotations, ownership sigils and <code>main</code> that an agent would otherwise pay for on every line.</p>
+    </div>
+    <div class="pair">
+      <div class="card k">
+        <div class="bar"><b>Keel</b><span class="tok">125<small>tokens</small></span></div>
+<pre data-lang="keel">struct Entry { n int, w Str }
+
+text := input()
+counts := {}
+i := 0
+while i &lt; text.len {
+  j := i
+  while j &lt; text.len &amp;&amp; text[j].is_alpha { j++ }
+  if j &gt; i {
+    counts[text[i..j].lower]++
+    i = j
+  } else {
+    i++
+  }
+}
+es := []
+for w, n in counts { es.push(Entry(-n, w)) }
+es.sort
+for k in es.len.min(10) { print(-es[k].n, es[k].w) }</pre>
+      </div>
+      <div class="card">
+        <div class="bar"><b>Rust</b><span class="tok">189<small>tokens</small></span></div>
+<pre data-lang="rust">use std::collections::HashMap;
+use std::io::Read;
+
+fn main() {
+    let mut text = String::new();
+    std::io::stdin().read_to_string(&amp;mut text).unwrap();
+    let mut counts: HashMap&lt;String, i64&gt; = HashMap::new();
+    for w in text.split(|c: char| !c.is_ascii_alphabetic())
+        .filter(|w| !w.is_empty()) {
+        *counts.entry(w.to_ascii_lowercase()).or_insert(0) += 1;
+    }
+    let mut es: Vec&lt;(String, i64)&gt; = counts.into_iter().collect();
+    es.sort_by(|a, b| b.1.cmp(&amp;a.1).then(a.0.cmp(&amp;b.0)));
+    for (w, n) in es.iter().take(10) {
+        println!("{} {}", n, w);
+    }
+}</pre>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band deep d2" id="tokens">
+  <div class="wrap">
+    <div class="head">
+      <h2>Fewer tokens than Rust on all 30 tasks.</h2>
+      <p>Thirty realistic programs, from CSV reports to Dijkstra and worker pools, written in all three languages with the same algorithm and counted with the o200k tokenizer. Keel is smaller than Go on 29 of them; <code>nbody</code>, which is mostly float literals, is the exception.</p>
+    </div>
+    <div class="big">
+      <div><b>6,598</b><span>Keel tokens for all 30 solutions</span></div>
+      <div><b>0.68×</b><span>of Rust's 9,726</span></div>
+      <div><b>0.69×</b><span>of Go's 9,516</span></div>
+    </div>
+    <div class="legend"><span><i class="cK"></i>Keel</span><span><i class="cR"></i>Rust</span><span><i class="cG"></i>Go</span><span>Number on the right: Keel ÷ Rust</span></div>
+    <div class="rows" id="rows"></div>
+  </div>
+</section>
+
+<section class="band deep d3" id="safety">
+  <div class="wrap">
+    <div class="head">
+      <h2>Ten bug classes. Keel stops every one.</h2>
+      <p>Each bug was written once per language, and the program prints <code>BUG</code> if it gets through. Keel rejects five at compile time, makes two impossible to write and stops the last three at run time. Release Rust misses four; Go misses seven.</p>
+    </div>
+    <div class="scroll">
+      <table class="mx">
+        <thead><tr><th>Bug class</th><th class="k">Keel</th><th>Rust (-O)</th><th>Go</th></tr></thead>
+        <tbody id="mx"></tbody>
+      </table>
+    </div>
+    <div class="tally" id="tally"></div>
+  </div>
+</section>
+
+<section class="band deep d4" id="speed">
+  <div class="wrap">
+    <div class="head">
+      <h2>As fast as Go, with no garbage collector.</h2>
+      <p>Keel generates C and hands it to <code>cc -O2</code>. Over 14 timed tasks it matches Go and runs 1.7× slower than Rust, and its binaries are 30 to 55 times smaller than either.</p>
+    </div>
+    <div class="perf">
+      <div class="panel">
+        <h3>Run time</h3>
+        <p>Geometric mean over 14 tasks, relative to Rust. Shorter is faster.</p>
+        <div id="speedbars"></div>
+        <p class="note">The gap to Rust is mostly safety Rust skips in release builds: every integer add and multiply is overflow-checked, and every element write checks bounds and copy-on-write sharing.</p>
+      </div>
+      <div class="panel">
+        <h3>Binary size</h3>
+        <p>A typical benchmark program, statically linked.</p>
+        <div id="sizebars"></div>
+        <p class="note">Faster than Rust on <code>worker_pool</code> and within 5% on <code>levenshtein</code>; faster than Go on <code>wc</code>, <code>primes</code>, <code>rot13</code>, <code>base64</code> and <code>dijkstra</code>.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band deep d5" id="agents">
+  <div class="wrap">
+    <div class="loop">
+      <div>
+        <h2>Errors an agent can fix in one step.</h2>
+        <p style="margin-top:18px;font-size:17px">Keel has no training data, so it is designed to be learned from a guide of under 1,500 tokens and corrected by its own compiler. Every diagnostic says what went wrong, why, and the exact edit that fixes it.</p>
+        <ol class="steps">
+          <li><span><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h7"/></svg></span><div><b>Check</b><p><code>keel check --json</code> prints one line per diagnostic with a <code>fix</code>.</p></div></li>
+          <li><span><svg viewBox="0 0 24 24"><path d="m5 13 4 4L19 7"/></svg></span><div><b>Apply</b><p>Replace <code>fix.range</code> with <code>fix.edit</code>, literally.</p></div></li>
+          <li><span><svg viewBox="0 0 24 24"><path d="M9 3h6M10 3v6L4 19a2 2 0 0 0 2 3h12a2 2 0 0 0 2-3l-6-10V3"/></svg></span><div><b>Test</b><p><code>keel test</code> runs tests and <code>ensures</code> contracts next to the code.</p></div></li>
+          <li><span><svg viewBox="0 0 24 24"><path d="M4 7h16M7 12h10M10 17h4"/></svg></span><div><b>Format</b><p><code>keel fmt</code> gives the one canonical layout, so diffs stay small.</p></div></li>
+        </ol>
+      </div>
+      <div class="diag">
+        <div class="card">
+          <div class="bar"><b>keel check --json</b><span>src/user.kl</span></div>
+<pre>{<span class="st">"code"</span>:<span class="st">"E204"</span>,<span class="st">"file"</span>:<span class="st">"src/user.kl"</span>,<span class="st">"line"</span>:<span class="nu">12</span>,<span class="st">"col"</span>:<span class="nu">5</span>,
+ <span class="st">"msg"</span>:<span class="st">"moved 'row' used again"</span>,
+ <span class="st">"why"</span>:<span class="st">"'row' was moved at 11:24 (own row); a moved value cannot be used"</span>,
+ <span class="st">"fix"</span>:{<span class="st">"edit"</span>:<span class="st">"row.copy()"</span>,
+        <span class="st">"range"</span>:{<span class="st">"line"</span>:<span class="nu">11</span>,<span class="st">"col"</span>:<span class="nu">24</span>,<span class="st">"end_line"</span>:<span class="nu">11</span>,<span class="st">"end_col"</span>:<span class="nu">31</span>}}}</pre>
+        </div>
+        <div class="res">
+          <div><b>7 of 10</b><p>of Keel's first-attempt failures in the benchmark were diagnostics like this one, each fixed on the next try.</p></div>
+          <div><b>20 of 30</b><p>Keel tasks passed on the first attempt, against 28 for Rust and 29 for Go. All 30 pass in every language.</p></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band deep d5" id="tour" style="padding-top:0">
+  <div class="wrap">
+    <div class="head">
+      <h2>The whole language fits in one short guide.</h2>
+      <p>Ownership without lifetimes, errors without exceptions, and side effects you can read off a signature. Each idea is one or two rules.</p>
+    </div>
+    <div class="tour" id="tourgrid"></div>
+  </div>
+</section>
+
+<section class="band deep d5" id="install" style="border-top:1px solid rgba(255,255,255,.07)">
+  <div class="wrap inst">
+    <div>
+      <h2>Install in one line.</h2>
+      <p style="margin-top:18px;font-size:17px">The Windows installer needs no administrator rights and brings its own C compiler and SQLite. On Linux and macOS, Keel uses the C compiler you already have.</p>
+      <div class="cta">
+        <a class="btn red" href="https://github.com/ByteTheDev/Keel/releases/latest">Latest release</a>
+        <a class="btn ghost" style="color:#fff;border-color:rgba(255,255,255,.2)" href="https://github.com/ByteTheDev/Keel/blob/main/SPEC.md">Language spec</a>
+      </div>
+    </div>
+    <div>
+      <div class="tabs" role="tablist">
+        <button role="tab" id="t-unix" aria-selected="true">Linux and macOS</button>
+        <button role="tab" id="t-win" aria-selected="false">Windows</button>
+        <button role="tab" id="t-src" aria-selected="false">From source</button>
+      </div>
+      <div class="term">
+        <div class="top"><span id="shell">sh</span><button class="copy" id="copy-inst">Copy</button></div>
+        <pre id="inst"></pre>
+      </div>
+      <p class="small" id="instnote"></p>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <a class="brand" href="#top">
+      <svg viewBox="0 0 64 64" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="5.5"><circle cx="32" cy="11" r="6"/><path d="M32 17v38M20 23h24M11 31c3 14 12 22 21 24 9-2 18-10 21-24"/></g></svg>
+      Keel
+    </a>
+    <ul>
+      <li><a href="https://github.com/ByteTheDev/Keel/blob/main/AGENT_GUIDE.md">Agent guide</a></li>
+      <li><a href="https://github.com/ByteTheDev/Keel/blob/main/SPEC.md">Specification</a></li>
+      <li><a href="https://github.com/ByteTheDev/Keel/blob/main/BENCHMARK.md">Benchmark</a></li>
+      <li><a href="https://github.com/ByteTheDev/Keel/tree/main/examples">Examples</a></li>
+      <li><a href="https://github.com/ByteTheDev/Keel">GitHub</a></li>
+    </ul>
+    <span class="lic">Apache License 2.0</span>
+  </div>
+</footer>
+
+<script>
+{
+const esc = s => s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+
+/* syntax colouring */
+const KW = {
+  keel: 'fn struct enum trait type match if else while for in break continue return mut own view spawn unsafe reason extern test assert requires ensures true false self None Some Ok Err',
+  rust: 'use fn let mut for in if else match return true false struct impl pub as move'
+};
+const TY = /^(int|float|Str|Vec|Map|Chan|Tx|Lock|Task|Error|String|HashMap|i64|u64|u8|char|bool)$/;
+function hl(src, lang){
+  const kw = new Set(KW[lang].split(' '));
+  return src.replace(/("(?:\\.|[^"\\])*")|(\/\/.*)|\b(\d+(?:\.\d+)?)\b|\b([A-Za-z_]\w*)\b|([^"\/\w]+|\/)/g, (m, s, c, n, w) => {
+    if (s) return '<span class="st">' + esc(s) + '</span>';
+    if (c) return '<span class="cm">' + esc(c) + '</span>';
+    if (n) return '<span class="nu">' + n + '</span>';
+    if (w) return kw.has(w) ? '<span class="kw">' + w + '</span>' : TY.test(w) ? '<span class="ty">' + w + '</span>' : w;
+    return esc(m);
+  });
+}
+for (const p of document.querySelectorAll('pre[data-lang]')) p.innerHTML = hl(p.textContent, p.dataset.lang);
+
+/* token bars: [task, keel, rust, go] from BENCHMARK.md (o200k) */
+const T = [["word_freq",125,189,275],["csv_dept",152,248,283],["wc",17,135,132],["columns",118,236,205],["uniq_count",60,159,159],["primes",86,159,112],["collatz",118,182,139],["matmul",163,279,253],["nbody",1019,1176,1002],["binary_trees",193,288,237],["brackets",172,251,231],["rpn",198,262,344],["infix",484,622,702],["ledger",411,521,676],["kv_txn",179,265,287],["maze_bfs",330,560,414],["dijkstra",254,420,505],["topo_sort",257,307,381],["rot13",95,153,119],["rle",257,351,368],["base64",42,303,103],["hexdump",152,219,209],["roman",321,372,371],["parallel_sum",129,214,191],["worker_pool",269,457,370],["shared_counter",135,259,227],["file_report",143,242,272],["ini",188,286,295],["generic_stack",342,378,414],["levenshtein",189,233,240]];
+const max = 720; /* cap so nbody does not flatten the rest */
+const w = v => Math.min(100, v / max * 100).toFixed(1) + '%';
+document.getElementById('rows').innerHTML = T.map(([n,k,r,g]) =>
+  `<div class="row" title="${n}: Keel ${k}, Rust ${r}, Go ${g} tokens"><span class="n">${n}</span><span class="bars"><i class="cK" style="width:${w(k)}"></i><i class="cR" style="width:${w(r)}"></i><i class="cG" style="width:${w(g)}"></i></span><span class="r">${(k/r).toFixed(2)}</span></div>`).join('');
+
+/* safety matrix */
+const L = {c:'Compile time', n:'Cannot happen', r:'Run time', m:'Missed'};
+const SH = {c:'Compile', n:'Impossible', r:'Run', m:'Missed'};
+const S = [["Aliased mutation","n","c","m"],["Data race","c","c","m"],["Missing value (null)","c","c","r"],["Ignored error","c","m","m"],["Integer overflow","r","m","m"],["Out of bounds","r","r","r"],["Unhandled case","c","c","m"],["Hidden side effect","c","m","m"],["Lock-order inversion","r","m","m"],["Unclosed channel","n","n","r"]];
+document.getElementById('mx').innerHTML = S.map(([b,...v]) =>
+  `<tr><td>${b}</td>${v.map((x,i) => `<td${i ? '' : ' class="k"'}><span class="v ${x}"><span class="lg">${L[x]}</span><span class="sh">${SH[x]}</span></span></td>`).join('')}</tr>`).join('');
+const col = {c:'#ffffff', n:'#a9c7db', r:'#4f86ab', m:'#e5383b'};
+document.getElementById('tally').innerHTML = ['Keel','Rust','Go'].map((name, i) => {
+  const cnt = {c:0,n:0,r:0,m:0};
+  for (const row of S) cnt[row[i+1]]++;
+  const bar = ['c','n','r','m'].map(k => cnt[k] ? `<i style="width:${cnt[k]*10}%;background:${col[k]}"></i>` : '').join('');
+  const text = ['c','n','r','m'].filter(k => cnt[k]).map(k => `${cnt[k]} ${L[k].toLowerCase()}`).join(', ');
+  return `<div${i ? '' : ' class="k"'}><h3>${name}</h3><div class="seg">${bar}</div><p>${text}</p></div>`;
+}).join('');
+
+/* perf bars */
+const bars = (id, rows, top) => document.getElementById(id).innerHTML = rows.map(([n,v,label,c]) =>
+  `<div class="hb"><span>${n}</span><div><i style="width:${(v/top*78).toFixed(1)}%;background:${c}"></i><em>${label}</em></div></div>`).join('');
+bars('speedbars', [["Keel",1.70,"1.70×","#e5383b"],["Go",1.70,"1.70×","#4f86ab"],["Rust",1,"1.00×","#9cc3dc"]], 1.70);
+bars('sizebars', [["Keel",75,"75 KB","#e5383b"],["Go",2200,"2.2 MB","#4f86ab"],["Rust",4300,"4.3 MB","#9cc3dc"]], 4300);
+
+/* language tour */
+const tour = [
+  ["Ownership without lifetimes","Parameters are read borrows. Write <code>mut</code> to change a value and <code>own</code> to keep it. Plain data copies on write, so there are no references to track.","fn restock(mut v Vec&lt;Item&gt;, own it Item) {\n  v.push(it)\n}\nrestock(mut stock, Item(\"nut\", 2))"],
+  ["Effects in the signature","A function without <code>+io</code> cannot print, and one without <code>+net</code> cannot open a socket. The compiler checks every call.","fn save(p Str, s Str) +fs {\n  fs.write(p, s)?\n}"],
+  ["No null, no exceptions","<code>?T</code> is an option and <code>T !E</code> a result. <code>?</code> propagates, <code>??</code> supplies a default, and an ignored result does not compile.","fn parse_qty(s Str) int !Error {\n  n := s.int ?? return Invalid(\"qty\")\n  n\n}"],
+  ["Concurrency without races","<code>spawn</code> owns its arguments. Shared state lives behind a <code>Lock</code> or flows through channels, and lock-order inversions panic with both sites named.","total := Lock.new(0)\nt := spawn work(jobs.receiver, out.copy)\nview mut n in total { n += 1 }"],
+  ["Tests and contracts","Tests sit in <code>x.test.kl</code> beside the code. Contracts like <code>ensures</code> run under <code>keel test</code>.","test \"qty\" { assert parse_qty(\" 4\") == Ok(4) }\nparse_qty ensures result &gt;= 0"],
+  ["C when you need it","Call C through <code>extern</code>. Each <code>unsafe</code> block carries a reason, and <code>keel audit</code> lists every one.","extern \"c:z\" fn crc32(c u64, b []u8, n u32) u64 +unsafe\nunsafe { crc32(0, buf, n) } reason \"zlib\""]
+];
+document.getElementById('tourgrid').innerHTML = tour.map(([h,p,c]) =>
+  `<article><h3>${h}</h3><p>${p}</p><pre>${hl(c.replace(/&lt;/g,'<').replace(/&gt;/g,'>'), 'keel')}</pre></article>`).join('');
+
+/* install tabs */
+const I = {
+  unix: ["sh", "curl -fsSL https://raw.githubusercontent.com/ByteTheDev/Keel/main/installer/install.sh | sh\nkeel run hello.kl", "Needs a C compiler, and SQLite 3 for programs that use <code>db</code>. To uninstall, run the same script with <code>sh -s -- --uninstall</code>."],
+  win: ["PowerShell", "irm https://raw.githubusercontent.com/ByteTheDev/Keel/main/installer/install.ps1 | iex\nkeel run hello.kl", "Or run <code>keel-windows-x64-setup.exe</code> from the latest release. Uninstall from Settings, then Apps."],
+  src: ["sh", "git clone https://github.com/ByteTheDev/Keel\ncd Keel/compiler && cargo build --release\n./target/release/keel run ../examples/hello.kl ada", "Needs stable Rust, a C11 compiler and pthreads. <code>cargo test</code> runs the compiler's test suite."]
+};
+const tabs = [...document.querySelectorAll('[role=tab]')];
+function show(key){
+  for (const b of tabs) b.setAttribute('aria-selected', b.id === 't-' + key);
+  document.getElementById('shell').textContent = I[key][0];
+  document.getElementById('inst').textContent = I[key][1];
+  document.getElementById('instnote').innerHTML = I[key][2];
+}
+for (const b of tabs) b.addEventListener('click', () => show(b.id.slice(2)));
+show('unix');
+document.getElementById('copy-inst').addEventListener('click', async e => {
+  const btn = e.currentTarget;
+  try { await navigator.clipboard.writeText(document.getElementById('inst').textContent); btn.textContent = 'Copied'; }
+  catch { btn.textContent = 'Select and copy'; }
+  setTimeout(() => btn.textContent = 'Copy', 1600);
+});
+}
+</script>
+</body>
+</html>
