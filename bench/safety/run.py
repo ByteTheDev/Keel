@@ -4,12 +4,13 @@ stopped: at compile time, at run time, or not at all. Writes results.md next to 
 
 Each program prints `BUG` when the bad behavior went through unnoticed and `ok` when the
 program still behaved correctly."""
-import os, re, subprocess, sys
+import os, re, subprocess, sys, tempfile
 
+EXE = ".exe" if os.name == "nt" else ""
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
-KEEL = os.path.join(ROOT, "compiler", "target", "release", "keel")
-OUT = "/tmp/keel-safety"
+KEEL = os.path.join(ROOT, "compiler", "target", "release", "keel" + EXE)
+OUT = os.path.join(tempfile.gettempdir(), "keel-safety")
 
 
 def build(lang, src, exe):
@@ -36,7 +37,7 @@ def first_error(lang, log):
 
 def classify(lang, d):
     src = os.path.join(d, {"keel": "main.kl", "rust": "main.rs", "go": "main.go"}[lang])
-    exe = os.path.join(OUT, os.path.basename(d) + "-" + lang)
+    exe = os.path.join(OUT, os.path.basename(d) + "-" + lang + EXE)
     ok, log = build(lang, src, exe)
     if not ok:
         return "compile error", first_error(lang, log)
@@ -52,6 +53,7 @@ def classify(lang, d):
     err = r.stderr.strip().splitlines()
     if r.returncode != 0:
         msg = next((l for l in err if "panic" in l or "fatal" in l or "error" in l), err[0] if err else "")
+        msg = msg.replace(ROOT + os.sep, "").replace("\\", "/")
         return "runtime error", msg[:140] + warn
     if "BUG" in out:
         return "not detected", ("program ran on" + warn)
@@ -65,7 +67,7 @@ def main():
         d = os.path.join(HERE, name)
         if not os.path.isdir(d):
             continue
-        desc = open(os.path.join(d, "README.md")).read().strip().replace("\n", " ")
+        desc = open(os.path.join(d, "README.md"), encoding="utf-8").read().strip().replace("\n", " ")
         res = {l: classify(l, d) for l in ("keel", "rust", "go")}
         rows.append((name, desc, res))
         print(name, {l: r[0] for l, r in res.items()})
@@ -79,7 +81,7 @@ def main():
         L.append(f"* **{name[3:]}**: {desc}")
         for l in ("keel", "rust", "go"):
             L.append(f"  * {l}: {res[l][0]}: `{res[l][1]}`")
-    with open(os.path.join(HERE, "results.md"), "w") as fh:
+    with open(os.path.join(HERE, "results.md"), "w", encoding="utf-8", newline="\n") as fh:
         fh.write("\n".join(L) + "\n")
 
 

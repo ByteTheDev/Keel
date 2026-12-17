@@ -1,41 +1,38 @@
 struct Edge { to, w int }
 struct Item { d, v int }
 
-fn main() {
-  lines := input().lines()
-  n := lines[0].words()[0].int()!
-  adj := [[]; n]
-  for i in 1..lines.len() {
-    f := lines[i].words()
-    u := f[0].int()!
-    v := f[1].int()!
-    w := f[2].int()!
-    adj[u].push(Edge(v, w))
-    adj[v].push(Edge(u, w))
-  }
-  dist := [-1; n]
-  dist[0] = 0
-  heap := Heap.new()
-  heap.push(Item(0, 0))
-  while !heap.is_empty() {
-    it := heap.pop()!
-    if it.d > dist[it.v] { continue }
-    for e in adj[it.v] {
-      nd := it.d + e.w
-      if dist[e.to] == -1 || nd < dist[e.to] {
-        dist[e.to] = nd
-        heap.push(Item(nd, e.to))
-      }
-    }
-  }
-  total := 0
-  for d in dist {
-    if d == -1 {
-      print("INF")
-    } else {
-      print(d)
-      total += d
-    }
-  }
-  print("total {total}")
+lines := input.lines
+n := lines[0].words[0].int!
+adj := [[]; n]
+for i in 1..lines.len {
+  f := lines[i].words
+  u := f[0].int!
+  v := f[1].int!
+  w := f[2].int!
+  adj[u].push(Edge(v, w))
+  adj[v].push(Edge(u, w))
 }
+dist := [-1; n]
+dist[0] = 0
+heap := Heap.new()
+heap.push(Item(0, 0))
+while it := heap.pop {
+  if it.d > dist[it.v] { continue }
+  for e in adj[it.v] {
+    nd := it.d + e.w
+    if dist[e.to] == -1 || nd < dist[e.to] {
+      dist[e.to] = nd
+      heap.push(Item(nd, e.to))
+    }
+  }
+}
+total := 0
+for d in dist {
+  if d == -1 {
+    print("INF")
+  } else {
+    print(d)
+    total += d
+  }
+}
+print("total", total)

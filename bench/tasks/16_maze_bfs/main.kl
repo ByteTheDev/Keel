@@ -1,44 +1,41 @@
-fn main() {
-  grid := input().lines()
-  h := grid.len()
-  w := grid[0].len()
-  start := 0
-  goal := 0
-  for y in 0..h {
-    for x in 0..w {
-      if grid[y][x] == 'S' { start = y * w + x }
-      if grid[y][x] == 'E' { goal = y * w + x }
-    }
+grid := input.lines
+h := grid.len
+w := grid[0].len
+start := 0
+goal := 0
+for y in h {
+  for x in w {
+    if grid[y][x] == 'S' { start = y * w + x }
+    if grid[y][x] == 'E' { goal = y * w + x }
   }
-  parent := [-1; w * h]
-  parent[start] = start
-  queue := [start]
-  head := 0
-  dirs := [-w, w, -1, 1]
-  while head < queue.len() && parent[goal] == -1 {
-    cur := queue[head]
-    head += 1
-    for d in dirs {
-      if (d == -1 && cur % w == 0) || (d == 1 && cur % w == w - 1) { continue }
-      next := cur + d
-      if next < 0 || next >= w * h || grid[next / w][next % w] == '#' || parent[next] != -1 { continue }
-      parent[next] = cur
-      queue.push(next)
-    }
-  }
-  if parent[goal] == -1 {
-    print("no path")
-    return
-  }
-  out := []
-  for row in grid { out.push(row.bytes()) }
-  steps := 0
-  at := goal
-  while at != start {
-    if at != goal { out[at / w][at % w] = '*' }
-    at = parent[at]
-    steps += 1
-  }
-  print("steps {steps}")
-  for row in out { print(row[0..row.len()].text()!) }
 }
+parent := [-1; w * h]
+parent[start] = start
+queue := [start]
+head := 0
+while head < queue.len && parent[goal] == -1 {
+  cur := queue[head]
+  head++
+  for d in [-w, w, -1, 1] {
+    if (d == -1 && cur % w == 0) || (d == 1 && cur % w == w - 1) { continue }
+    next := cur + d
+    if next < 0 || next >= w * h || grid[next / w][next % w] == '#' || parent[next] != -1 { continue }
+    parent[next] = cur
+    queue.push(next)
+  }
+}
+if parent[goal] == -1 {
+  print("no path")
+  return
+}
+out := []
+for row in grid { out.push(row.bytes) }
+steps := 0
+at := goal
+while at != start {
+  if at != goal { out[at / w][at % w] = '*' }
+  at = parent[at]
+  steps++
+}
+print("steps", steps)
+for row in out { print(row.text!) }

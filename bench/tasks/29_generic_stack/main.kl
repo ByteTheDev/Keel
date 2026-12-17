@@ -1,39 +1,32 @@
 struct Stack<T> { items Vec<T> }
 
 fn Stack<T>.push(mut self, own x T) { self.items.push(own x) }
-fn Stack<T>.pop(mut self) ?T { self.items.pop() }
-fn Stack<T>.len(self) int { self.items.len() }
+fn Stack<T>.pop(mut self) ?T { self.items.pop }
+fn Stack<T>.len(self) int { self.items.len }
 
 fn max<T: Ord>(s Stack<T>) ?T {
-  if s.len() == 0 { return None }
-  best := s.items[0].copy()
-  for x in s.items { if x > best { best = x.copy() } }
+  if s.len == 0 { return None }
+  best := s.items[0].copy
+  for x in s.items { if x > best { best = x.copy } }
   best
 }
 
-fn show<T: Show>(v ?T) Str {
-  match v {
-    Some(x) => "{x}"
-    None => "empty"
-  }
-}
+fn show<T: Show>(v ?T) Str { if x := v { "{x}" } else { "empty" } }
 
-fn main() {
-  ints := Stack<int>([])
-  strs := Stack<Str>([])
-  for line in input().lines() {
-    f := line.split(" ")
-    if f.len() < 2 { continue }
-    if f[0] == "i" {
-      if f[1] == "push" { ints.push(f[2].int()!) }
-      if f[1] == "pop" { print(show(ints.pop())) }
-      if f[1] == "max" { print(show(max(ints))) }
-      if f[1] == "size" { print(ints.len()) }
-    } else {
-      if f[1] == "push" { strs.push(f[2].copy()) }
-      if f[1] == "pop" { print(show(strs.pop())) }
-      if f[1] == "max" { print(show(max(strs))) }
-      if f[1] == "size" { print(strs.len()) }
-    }
+ints := Stack<int>([])
+strs := Stack<Str>([])
+for line in input.lines {
+  f := line.split(" ")
+  if f.len < 2 { continue }
+  if f[0] == "i" {
+    if f[1] == "push" { ints.push(f[2].int!) }
+    if f[1] == "pop" { print(show(ints.pop)) }
+    if f[1] == "max" { print(show(max(ints))) }
+    if f[1] == "size" { print(ints.len) }
+  } else {
+    if f[1] == "push" { strs.push(f[2]) }
+    if f[1] == "pop" { print(show(strs.pop)) }
+    if f[1] == "max" { print(show(max(strs))) }
+    if f[1] == "size" { print(strs.len) }
   }
 }

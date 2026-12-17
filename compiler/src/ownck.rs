@@ -7,7 +7,7 @@ use crate::resolve::*;
 use crate::span::Span;
 use crate::typeck::{is_copy, Callee, ForKind, TypeInfo, ViewKind};
 use crate::types::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum RMode {
@@ -37,8 +37,15 @@ struct Root {
 
 #[derive(Clone, PartialEq, Debug)]
 enum Mv {
-    Moved(Span),
-    Maybe(Span),
+    Moved(Site),
+    Maybe(Site),
+}
+
+/// Where a value was moved. `copy`: the moving expression, if it can copy instead.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Site {
+    at: Span,
+    copy: Option<NodeId>,
 }
 
 #[derive(Clone, Debug)]
@@ -127,15 +134,64 @@ struct Oc<'a> {
     stmt_start: Span,
     /// parameter names of the callee whose arguments are being checked (empty: unknown)
     pnames: Vec<String>,
+    /// places that copy their value instead of moving it
+    copies: &'a mut HashSet<NodeId>,
 }
 
-pub fn check(p: &Program, info: &TypeInfo, diags: &mut Diags) {
-    for (fi, f) in p.files.iter().enumerate() {
-        for (ii, item) in f.items.iter().enumerate() {
-            let mut oc = Oc { p, info, diags: &mut *diags, roots: HashMap::new(), st: St::live(), freezes: vec![], loops: vec![], stmt_start: Span::default(), pnames: vec![] };
+/// Checks every body. Returns the places where a value is copied implicitly: plain (unmarked)
+/// uses that would move out of a borrow, a field or an element, or move a value that is used
+/// again. Values that hold handles or a type parameter never copy implicitly (`auto_copy`).
+pub fn check(p: &Program, info: &TypeInfo, diags: &mut Diags) -> HashSet<NodeId> {
+    let mut copies = HashSet::new();
+    for fi in 0..p.files.len() {
+        for ii in 0..p.files[fi].items.len() {
+            // A use after a move turns the move into a copy, which changes the state after it:
+            // repeat until nothing changes.
+            loop {
+                let n = copies.len();
+                let mut d = Diags::default();
+                check_item(p, info, &mut d, fi, ii, &mut copies);
+                if copies.len() == n {
+                    for x in d.list {
+                        diags.push(x);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    copies
+}
+
+/// Is an implicit copy of `t` cheap and free of side effects? Strings, collections and plain
+/// data share their storage until written. Channel ends, locks, tasks and connections are
+/// handles (a copied sender keeps its channel open), and a type parameter may stand for one.
+fn auto_copy(p: &Program, t: &Ty, seen: &mut Vec<Ty>) -> bool {
+    match t {
+        Ty::Str | Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Unit | Ty::Fn(_) => true,
+        Ty::Vec(a) | Ty::Set(a) | Ty::Opt(a) => auto_copy(p, a, seen),
+        Ty::Map(a, b) | Ty::Res(a, b) => auto_copy(p, a, seen) && auto_copy(p, b, seen),
+        Ty::Adt(id, args) => {
+            if seen.contains(t) {
+                return true;
+            }
+            seen.push(t.clone());
+            let a = p.adt(*id);
+            let mut ok = |x: &Ty| auto_copy(p, &subst_list(x, &a.params, args), seen);
+            a.fields().iter().all(|(_, x)| ok(x)) && a.variants().iter().all(|(_, xs)| xs.iter().all(&mut ok))
+        }
+        _ => false,
+    }
+}
+
+fn check_item(p: &Program, info: &TypeInfo, diags: &mut Diags, fi: usize, ii: usize, copies: &mut HashSet<NodeId>) {
+    {
+        {
+            let item = &p.files[fi].items[ii];
+            let mut oc = Oc { p, info, copies, diags: &mut *diags, roots: HashMap::new(), st: St::live(), freezes: vec![], loops: vec![], stmt_start: Span::default(), pnames: vec![] };
             match &item.kind {
                 ItemKind::Fn(fd) => {
-                    let Some(fid) = p.fns.iter().position(|d| d.loc == Some((fi, ii))) else { continue };
+                    let Some(fid) = p.fns.iter().position(|d| d.loc == Some((fi, ii))) else { return };
                     let def = p.func(fid as FnId).clone();
                     if let (Some(sid), Some(m), Some((_, oty))) = (def.self_id, def.self_mode, &def.owner) {
                         let mode = match m {
@@ -248,7 +304,13 @@ impl<'a> Oc<'a> {
             return;
         }
         if let Some(mv) = self.st.m.get(&pl.root).cloned() {
-            let (Mv::Moved(at) | Mv::Maybe(at)) = mv;
+            let (Mv::Moved(site) | Mv::Maybe(site)) = mv;
+            if let Some(id) = site.copy {
+                self.copies.insert(id);
+                self.st.m.remove(&pl.root);
+                return;
+            }
+            let at = site.at;
             let name = self.root_name(pl.root);
             let (l, c) = self.p.sm.file(at.file).line_col(at.lo);
             let maybe = matches!(mv, Mv::Maybe(_));
@@ -297,8 +359,24 @@ impl<'a> Oc<'a> {
         }
     }
 
-    fn move_place(&mut self, pl: &Place, e: &Expr, site: Span) {
+    fn auto(&self, e: &Expr) -> bool {
+        auto_copy(self.p, &self.ty(e), &mut vec![])
+    }
+
+    /// `explicit`: the program says `own`, so the value must move.
+    fn move_place(&mut self, pl: &Place, e: &Expr, site: Span, explicit: bool) {
         let Some(r) = self.roots.get(&pl.root).cloned() else { return };
+        let auto = !explicit && self.auto(e);
+        if auto {
+            let viewed = self.freezes.iter().any(|f| f.0 == pl.root);
+            if !pl.whole() || r.mode != RMode::Owned || viewed {
+                self.copies.insert(e.id);
+            }
+            if self.copies.contains(&e.id) {
+                self.read_place(pl, e.span);
+                return;
+            }
+        }
         if !pl.whole() {
             self.check_live(pl, e.span);
             let src = self.src(e.span);
@@ -310,7 +388,7 @@ impl<'a> Oc<'a> {
         match r.mode {
             RMode::Owned => {
                 if self.st.reach {
-                    self.st.m.insert(pl.root, Mv::Moved(site));
+                    self.st.m.insert(pl.root, Mv::Moved(Site { at: site, copy: auto.then_some(e.id) }));
                 }
             }
             _ => {
@@ -326,13 +404,17 @@ impl<'a> Oc<'a> {
 
     /// Uses an expression whose value is consumed (moved if it is a non-Copy place).
     fn consume(&mut self, e: &Expr, site: Span) {
+        self.consume_as(e, site, false)
+    }
+
+    fn consume_as(&mut self, e: &Expr, site: Span, explicit: bool) {
         let t = self.ty(e);
         if let Some(pl) = self.place(e) {
             self.place_parts(e);
             if self.copy_ty(&t) || t.is_err() {
                 self.read_place(&pl, e.span);
             } else {
-                self.move_place(&pl, e, site);
+                self.move_place(&pl, e, site, explicit);
             }
         } else {
             self.expr(e, Ctx::Move);
@@ -372,7 +454,7 @@ impl<'a> Oc<'a> {
                         self.expr(v, Ctx::Read);
                     }
                 } else if *own {
-                    self.consume(iter, iter.span);
+                    self.consume_as(iter, iter.span, true);
                 } else if let Some(pl) = self.place(iter) {
                     self.place_parts(iter);
                     self.read_place(&pl, iter.span);
@@ -582,7 +664,7 @@ impl<'a> Oc<'a> {
     fn match_expr(&mut self, own: bool, mutable: bool, scrut: &Expr, arms: &[Arm], ctx: Ctx) {
         let scrut_place = self.place(scrut);
         let (bind_mode, kind, frozen): (RMode, RKind, Option<(NodeId, bool)>) = if own {
-            self.consume(scrut, scrut.span);
+            self.consume_as(scrut, scrut.span, true);
             (RMode::Owned, RKind::Local, None)
         } else if mutable {
             match &scrut_place {
@@ -732,7 +814,7 @@ impl<'a> Oc<'a> {
             if spawn {
                 if a.mode == Mode::Mut || pm == Mode::Mut {
                     self.err(Diag::new("E211", a.expr.span, format!("spawn argument '{}' must be owned, not mut", src)));
-                } else if is_place && !copy && a.mode != Mode::Own {
+                } else if is_place && !copy && a.mode != Mode::Own && !self.auto(&a.expr) {
                     let pl = self.place(&a.expr).unwrap();
                     let owned_root = pl.whole() && self.roots.get(&pl.root).is_some_and(|r| r.mode == RMode::Owned);
                     let fix = if owned_root { format!("own {}", src) } else { format!("{}.copy()", src) };
@@ -763,7 +845,7 @@ impl<'a> Oc<'a> {
                 }
                 (Mode::Own, Mode::Own) => {}
                 (Mode::Own, Mode::Read) => {
-                    if is_place && !copy {
+                    if is_place && !copy && !self.auto(&a.expr) {
                         self.err(Diag::new("E206", a.expr.span, format!("missing 'own' for parameter {} of {}", pdesc(&pnames, i), name)).fix(format!("own {}", src), a.expr.span));
                     }
                 }
@@ -773,11 +855,11 @@ impl<'a> Oc<'a> {
             }
         }
         // exclusivity: places lent mut or moved must not overlap other non-Copy arguments
-        let mut uses: Vec<(Place, bool, Span, bool)> = vec![]; // (place, exclusive, span, copy)
+        let mut uses: Vec<(Place, bool, Span, bool, Option<NodeId>)> = vec![]; // (place, exclusive, span, copy, can copy)
         if let Some((r, m)) = recv {
             if let Some(pl) = self.place(r) {
                 let t = self.ty(r);
-                uses.push((pl, m != Mode::Read, r.span, self.copy_ty(&t)));
+                uses.push((pl, m != Mode::Read, r.span, self.copy_ty(&t), None));
             }
         }
         for (i, a) in args.iter().enumerate() {
@@ -786,7 +868,8 @@ impl<'a> Oc<'a> {
                 let t = self.ty(&a.expr);
                 let copy = self.copy_ty(&t);
                 let excl = !copy && (pm == Mode::Mut || (pm == Mode::Own && a.mode == Mode::Own));
-                uses.push((pl, excl || (pm == Mode::Mut), a.expr.span, copy));
+                let can_copy = pm == Mode::Own && a.mode == Mode::Read && self.auto(&a.expr);
+                uses.push((pl, excl || (pm == Mode::Mut), a.expr.span, copy, can_copy.then_some(a.expr.id)));
             }
         }
         for i in 0..uses.len() {
@@ -798,6 +881,10 @@ impl<'a> Oc<'a> {
                     continue;
                 }
                 if uses[i].0.overlaps(&uses[j].0) && (j > i || !uses[j].1) {
+                    if let Some(id) = uses[j].4 {
+                        self.copies.insert(id);
+                        continue;
+                    }
                     let name_i = self.src(uses[i].2);
                     let other = self.src(uses[j].2);
                     self.err(Diag::new("E207", uses[j].2, format!("'{}' is passed as mut or moved and also used in the same call", name_i)).fix(format!("{}.copy()", other), uses[j].2));
@@ -832,8 +919,8 @@ impl<'a> Oc<'a> {
                 None => a.expr.span,
             };
             if spawn {
-                if a.mode == Mode::Own || pm == Mode::Own {
-                    self.consume(&a.expr, site);
+                if a.mode == Mode::Own || pm == Mode::Own || self.auto(&a.expr) {
+                    self.consume_as(&a.expr, site, a.mode == Mode::Own);
                 } else {
                     self.expr(&a.expr, Ctx::Read);
                 }
@@ -848,7 +935,7 @@ impl<'a> Oc<'a> {
                     }
                     None => self.expr(&a.expr, Ctx::Read),
                 },
-                Mode::Own => self.consume(&a.expr, site),
+                Mode::Own => self.consume_as(&a.expr, site, a.mode == Mode::Own),
             }
         }
     }
@@ -904,7 +991,8 @@ mod tests {
     fn markers_match_parameter_modes() {
         let f = "fn m(mut v Vec<i64>) +alloc { v.push(1) }\nfn o(own v Vec<i64>) i64 { v.len() }\n";
         assert_eq!(check_src(&format!("{}fn main() {{\n  v := [1]\n  m(v)\n}}\n", f)).1, vec!["E203"]);
-        assert_eq!(check_src(&format!("{}fn main() {{\n  v := [1]\n  print(o(v))\n}}\n", f)).1, vec!["E206"]);
+        assert_eq!(check_src(&format!("{}fn main() {{\n  v := [1]\n  print(o(v), o(v))\n}}\n", f)).1, Vec::<&str>::new());
+        assert_eq!(check_src("fn o(own t Tx<i64>) {}\nfn main() {\n  t := Tx<i64>.new(1)\n  o(t)\n}\n").1, vec!["E206"]);
         assert_eq!(check_src(&format!("{}fn main() {{\n  v := [1]\n  print(o(mut v))\n}}\n", f)).1, vec!["E212"]);
         assert!(check_src(&format!("{}fn main() {{\n  v := [1]\n  m(mut v)\n  print(o(own v))\n}}\n", f)).1.is_empty());
         // temporaries need no marker
@@ -935,7 +1023,8 @@ mod tests {
     #[test]
     fn spawn_takes_owned_data() {
         let w = "fn work(v Vec<i64>) i64 { v.len() }\n";
-        assert_eq!(check_src(&format!("{}fn main() {{\n  v := [1]\n  t := spawn work(v)\n  print(t.join())\n}}\n", w)).1, vec!["E211"]);
+        assert_eq!(check_src(&format!("{}fn main() {{\n  v := [1]\n  t := spawn work(v)\n  print(t.join(), v)\n}}\n", w)).1, Vec::<&str>::new());
+        assert_eq!(check_src("fn w(t Tx<i64>) {}\nfn main() {\n  t := Tx<i64>.new(1)\n  h := spawn w(t)\n  h.join()\n}\n").1, vec!["E211"]);
         assert!(check_src(&format!("{}fn main() {{\n  v := [1]\n  t := spawn work(v.copy())\n  print(t.join())\n}}\n", w)).1.is_empty());
     }
 }

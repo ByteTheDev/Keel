@@ -1,29 +1,27 @@
 fn eval(line Str) int !Error {
   stack := []
-  for tok in line.words() {
-    if tok == "+" || tok == "-" || tok == "*" || tok == "/" {
-      b := stack.pop().ok_or(Invalid("stack underflow"))?
-      a := stack.pop().ok_or(Invalid("stack underflow"))?
+  for tok in line.words {
+    if tok in ["+", "-", "*", "/"] {
+      b := stack.pop ?? return Invalid("stack underflow")
+      a := stack.pop ?? return Invalid("stack underflow")
       if tok == "/" && b == 0 { return Invalid("division by zero") }
-      stack.push(match tok[0] {
-        '+' => a + b
-        '-' => a - b
-        '*' => a * b
+      stack.push(match tok {
+        "+" => a + b
+        "-" => a - b
+        "*" => a * b
         _ => a / b
       })
     } else {
-      stack.push(tok.int().ok_or(Invalid("bad token {tok}"))?)
+      stack.push(tok.int ?? return Invalid("bad token {tok}"))
     }
   }
-  if stack.len() != 1 { return Invalid("expected one value, found {stack.len()}") }
+  if stack.len != 1 { return Invalid("expected one value, found {stack.len}") }
   stack[0]
 }
 
-fn main() {
-  for line in input().lines() {
-    match eval(line) {
-      Ok(v) => print(v)
-      Err(e) => print("error: {e.msg()}")
-    }
+for line in input.lines {
+  match eval(line) {
+    Ok(v) => print(v)
+    Err(e) => print("error:", e.msg)
   }
 }

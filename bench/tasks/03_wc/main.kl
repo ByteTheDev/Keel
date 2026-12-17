@@ -1,6 +1,2 @@
-fn main() {
-  text := input()
-  lines := 0
-  for i in 0..text.len() { if text[i] == '\n' { lines += 1 } }
-  print("{lines} {text.words().len()} {text.len()}")
-}
+text := input()
+print(text.count("\n"), text.words.len, text.len)

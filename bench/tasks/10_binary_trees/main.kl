@@ -12,17 +12,15 @@ fn count(t Tree) int {
   }
 }
 
-fn main() {
-  max := input().trim().int()!
-  print("stretch {max + 1} nodes {count(make(max + 1))}")
-  long := make(max)
-  d := 4
-  while d <= max {
-    iters := 1 << (max - d + 4)
-    total := 0
-    for _ in 0..iters { total += count(make(d)) }
-    print("{iters} trees depth {d} nodes {total}")
-    d += 2
-  }
-  print("long-lived {max} nodes {count(long)}")
+max := input.int!
+print("stretch {max + 1} nodes {count(make(max + 1))}")
+long := make(max)
+d := 4
+while d <= max {
+  iters := 1 << (max - d + 4)
+  total := 0
+  for _ in iters { total += count(make(d)) }
+  print("{iters} trees depth {d} nodes {total}")
+  d += 2
 }
+print("long-lived {max} nodes {count(long)}")

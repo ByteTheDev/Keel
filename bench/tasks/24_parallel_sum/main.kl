@@ -4,13 +4,11 @@ fn part(lo, hi int) int {
   s
 }
 
-fn main() {
-  f := input().words()
-  n := f[0].int()!
-  k := f[1].int()!
-  tasks := []
-  for w in 0..k { tasks.push(spawn part(n * w / k, n * (w + 1) / k)) }
-  total := 0
-  for t in own tasks { total = (total + t.join()) % 1000000007 }
-  print(total)
-}
+f := input.words
+n := f[0].int!
+k := f[1].int!
+tasks := []
+for w in k { tasks.push(spawn part(n * w / k, n * (w + 1) / k)) }
+total := 0
+for t in own tasks { total = (total + t.join) % 1000000007 }
+print(total)

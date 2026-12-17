@@ -1,10 +1,10 @@
 fn amount(s Str) int !Error {
-  n := s.int().ok_or(Invalid("bad amount"))?
+  n := s.int ?? return Invalid("bad amount")
   if n <= 0 { return Invalid("bad amount") }
   n
 }
 
-fn need(acc Map<Str, int>, name Str) int !Error { acc.get(name).ok_or(Invalid("no account {name}")) }
+fn need(acc Map<Str, int>, name Str) int !Error { acc.get(name) ?? return Invalid("no account {name}") }
 
 fn take(mut acc Map<Str, int>, name Str, amt int) !Error {
   bal := need(acc, name)?
@@ -13,16 +13,16 @@ fn take(mut acc Map<Str, int>, name Str, amt int) !Error {
 }
 
 fn apply(mut acc Map<Str, int>, f Vec<Str>) !Error {
-  cmd := f[0].copy()
-  if cmd == "open" && f.len() == 2 {
-    if acc.contains(f[1]) { return Invalid("account {f[1]} exists") }
+  cmd := f[0]
+  if cmd == "open" && f.len == 2 {
+    if f[1] in acc { return Invalid("account {f[1]} exists") }
     acc[f[1]] = 0
-  } else if cmd == "deposit" && f.len() == 3 {
+  } else if cmd == "deposit" && f.len == 3 {
     amt := amount(f[2])?
     acc[f[1]] = need(acc, f[1])? + amt
-  } else if cmd == "withdraw" && f.len() == 3 {
+  } else if cmd == "withdraw" && f.len == 3 {
     take(mut acc, f[1], amount(f[2])?)?
-  } else if cmd == "transfer" && f.len() == 4 {
+  } else if cmd == "transfer" && f.len == 4 {
     amt := amount(f[3])?
     need(acc, f[1])?
     need(acc, f[2])?
@@ -33,18 +33,10 @@ fn apply(mut acc Map<Str, int>, f Vec<Str>) !Error {
   }
 }
 
-fn main() {
-  acc := Map.new()
-  lines := input().lines()
-  for i in 0..lines.len() {
-    f := lines[i].words()
-    if f.is_empty() { continue }
-    match apply(mut acc, f) {
-      Ok(_) => {}
-      Err(e) => print("line {i + 1}: {e.msg()}")
-    }
-  }
-  names := acc.keys()
-  names.sort()
-  for n in names { print("{n} {acc[n]}") }
+acc := {}
+for i, line in input.lines {
+  f := line.words
+  if f.is_empty { continue }
+  if e := apply(mut acc, f).err { print("line {i + 1}: {e.msg}") }
 }
+for n in acc.keys.sorted { print(n, acc[n]) }

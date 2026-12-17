@@ -1,10 +1,10 @@
 fn dist(a, b Str) int {
   prev := []
-  for j in 0..b.len() + 1 { prev.push(j) }
-  cur := [0; b.len() + 1]
-  for i in 1..a.len() + 1 {
+  for j in b.len + 1 { prev.push(j) }
+  cur := [0; b.len + 1]
+  for i in 1..a.len + 1 {
     cur[0] = i
-    for j in 1..b.len() + 1 {
+    for j in 1..b.len + 1 {
       cost := if a[i - 1] == b[j - 1] { 0 } else { 1 }
       cur[j] = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + cost)
     }
@@ -12,12 +12,10 @@ fn dist(a, b Str) int {
     prev = cur
     cur = tmp
   }
-  prev[b.len()]
+  prev[b.len]
 }
 
-fn main() {
-  for line in input().lines() {
-    sp := line.find(" ")!
-    print(dist(line[..sp], line[sp + 1..]))
-  }
+for line in input.lines {
+  sp := line.find(" ")!
+  print(dist(line[..sp], line[sp + 1..]))
 }

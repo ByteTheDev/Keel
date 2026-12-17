@@ -1,29 +1,22 @@
-fn main() {
-  db := Map<Str, Str>.new()
-  saved := []
-  for line in input().lines() {
-    f := line.split(" ")
-    cmd := f[0].copy()
-    if cmd == "SET" {
-      db[f[1]] = f[2].copy()
-    } else if cmd == "GET" {
-      print(db.get(f[1]).or("NULL"))
-    } else if cmd == "DEL" {
-      db.remove(f[1])
-    } else if cmd == "COUNT" {
+db := Map<Str, Str>.new()
+saved := []
+for line in input.lines {
+  f := line.split(" ")
+  match f[0] {
+    "SET" => db[f[1]] = f[2]
+    "GET" => print(db.get(f[1]) ?? "NULL")
+    "DEL" => db.remove(f[1])
+    "COUNT" => {
       n := 0
-      for _, v in db { if v == f[1] { n += 1 } }
+      for _, v in db { if v == f[1] { n++ } }
       print(n)
-    } else if cmd == "BEGIN" {
-      saved.push(db.copy())
-    } else if cmd == "ROLLBACK" {
-      match saved.pop() {
-        Some(old) => db = old
-        None => print("NO TRANSACTION")
-      }
-    } else if cmd == "COMMIT" {
-      if saved.is_empty() { print("NO TRANSACTION") }
-      saved.clear()
     }
+    "BEGIN" => saved.push(db)
+    "ROLLBACK" => if old := saved.pop { db = old } else { print("NO TRANSACTION") }
+    "COMMIT" => {
+      if saved.is_empty { print("NO TRANSACTION") }
+      saved.clear
+    }
+    _ => {}
   }
 }

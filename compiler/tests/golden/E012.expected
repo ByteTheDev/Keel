@@ -1,1 +1,1 @@
-E012 E012.kl:3:15 comparisons cannot be chained ('<' after '<') | fix: 0 < a && a < 2
+E012 E012.kl:3:15 comparisons only chain as a range like `a <= x < b` ('==' after '<') | fix: 0 < a && a == true

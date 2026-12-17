@@ -836,7 +836,7 @@ impl<'a> Lo<'a> {
             })
             .collect();
         let ps = if ps.is_empty() { "void".to_string() } else { ps.join(", ") };
-        self.protos.push(format!("extern {} {}({}) __asm__({});", ret, n, ps, c_str_lit(fd.name.as_bytes())));
+        self.protos.push(format!("extern {} {}({}) K_SYM({});", ret, n, ps, c_str_lit(fd.name.as_bytes())));
         self.externs.insert(fid, n.clone());
         n
     }
@@ -2019,6 +2019,9 @@ impl<'l, 'a> Fx<'l, 'a> {
             let pl = self.read_lv(e);
             let v = if self.is_copy(&t) {
                 V::P(pl)
+            } else if self.info.autocopies.contains(&e.id) {
+                let c = self.l.copy_lv(&t, &pl);
+                self.tmp_owned(&t, c)
             } else {
                 self.move_out(&t, &pl)
             };

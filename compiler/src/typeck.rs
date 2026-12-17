@@ -101,6 +101,12 @@ pub struct TypeInfo {
     /// For each ADT, for each variant (structs have one), which slots are stored in a
     /// copy-on-write heap cell because they recurse back to the type.
     pub boxed: Vec<Vec<Vec<bool>>>,
+    /// Expressions that are calls written without `()`; `desugar::finish` adds them.
+    pub autocalls: HashSet<NodeId>,
+    /// Integer `for` iterables: `for i in n` is `for i in 0..n`.
+    pub counts: HashSet<NodeId>,
+    /// Places whose value is copied where it would otherwise be moved (set by `ownck`).
+    pub autocopies: HashSet<NodeId>,
 }
 
 // ============================================================================ trait predicates
@@ -1097,9 +1103,18 @@ impl<'a> Checker<'a> {
             }
             return;
         }
-        let t = self.expr(iter, &Exp::Infer);
-        let t = self.res(&t);
-        let t = self.settle(t);
+        let t = self.receiver(iter);
+        if let (Ty::Int(_), false) = (&t, own) {
+            // `for i in n` counts from 0
+            self.info.counts.insert(iter.id);
+            self.info.fors.insert(a.id, ForKind::Range);
+            self.cx.locals.insert(a.id, t.clone());
+            if let Some(b) = b {
+                self.err(Diag::new("E401", b.name.span, "a range loop binds one variable"));
+                self.cx.locals.insert(b.id, Ty::Err);
+            }
+            return;
+        }
         let (kind, ta, tb): (Option<ForKind>, Ty, Option<Ty>) = match &t {
             Ty::Vec(e) => (Some(ForKind::Vec), (**e).clone(), Some((**e).clone())),
             Ty::Slice(e) => (Some(ForKind::Slice), (**e).clone(), Some((**e).clone())),
@@ -1175,6 +1190,18 @@ impl<'a> Checker<'a> {
             return;
         }
         let tt = self.expr(target, &Exp::Infer);
+        let mut base = target;
+        loop {
+            if self.info.autocalls.contains(&base.id) {
+                let src = self.src(base.span);
+                self.err(Diag::new("E418", target.span, format!("cannot assign to '{}': it is the result of a call", src)));
+                break;
+            }
+            match &base.kind {
+                ExprKind::Field(b, _) | ExprKind::Index(b, _) => base = b,
+                _ => break,
+            }
+        }
         if self.info.index.get(&target.id) == Some(&IndexKind::Str) {
             self.err(Diag::new("E418", target.span, "Str bytes cannot be assigned; build a new Str or use .bytes()"));
         }
@@ -1333,7 +1360,7 @@ impl<'a> Checker<'a> {
                 }
             }
             ExprKind::StructLit { module, name, args, fields } => self.struct_lit(e, module.as_ref(), name, args, fields, hint.as_ref()),
-            ExprKind::Field(base, f) => self.field(e, base, f),
+            ExprKind::Field(base, f) => self.field(e, base, f, hint.as_ref()),
             ExprKind::Call { callee, args } => self.call(e, callee, args, hint.as_ref()),
             ExprKind::MethodCall { recv, name, args } => self.method_call(e, recv, name, args, hint.as_ref()),
             ExprKind::Index(base, idx) => self.index(e, base, idx),
@@ -1967,7 +1994,40 @@ impl<'a> Checker<'a> {
         ty
     }
 
-    fn field(&mut self, e: &Expr, base: &Expr, f: &Ident) -> Ty {
+    /// Types the expression before a `.name` or an index. A function without parameters there is
+    /// called: `input.lines` is `input().lines()`.
+    fn receiver(&mut self, base: &Expr) -> Ty {
+        let t = self.expr(base, &Exp::Infer);
+        let t = self.res(&t);
+        if let (Ty::Fn(f), Some(ValRef::Fn { fid, .. })) = (&t, self.cx.values.get(&base.id).cloned()) {
+            if f.params.is_empty() {
+                self.cx.values.remove(&base.id);
+                let r = self.direct_call(base, fid, &[], None);
+                self.cx.ty.insert(base.id, r.clone());
+                self.info.autocalls.insert(base.id);
+                let r = self.res(&r);
+                return self.settle(r);
+            }
+        }
+        self.settle(t)
+    }
+
+    /// Does a value of type `t` have a method `name`? (Then `x.name` is a call.)
+    fn has_method(&self, t: &Ty, name: &str) -> bool {
+        if matches!(t, Ty::Err | Ty::Var(_)) {
+            return false;
+        }
+        if name == "copy" || name == "abs" && t.is_numeric() {
+            return true;
+        }
+        if let Ty::Param(pid) = t {
+            return self.p.params[*pid as usize].bounds.iter().any(|b| matches!(b, Bound::Trait(t) if self.p.trait_has_method(*t, name).is_some()));
+        }
+        let is_method = |k: TyKey| self.p.methods_for(k, name).iter().any(|f| self.p.func(*f).self_mode.is_some());
+        t.key().is_some_and(|k| is_method(k) || k == TyKey::Vec && is_method(TyKey::Slice))
+    }
+
+    fn field(&mut self, e: &Expr, base: &Expr, f: &Ident, hint: Option<&Ty>) -> Ty {
         // module member: math.pi
         if let ExprKind::Ident(_) = base.kind {
             if let Some(Res::Module(m)) = self.p.res.get(&base.id).cloned() {
@@ -1990,9 +2050,13 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        let bt = self.expr(base, &Exp::Infer);
-        let bt = self.res(&bt);
-        let bt = self.settle(bt);
+        let bt = self.receiver(base);
+        let is_field = matches!(&bt, Ty::Adt(id, _) if self.p.adt(*id).fields().iter().any(|(n, _)| *n == f.name));
+        if !is_field && self.has_method(&bt, &f.name) {
+            // `x.len` is `x.len()`
+            self.info.autocalls.insert(e.id);
+            return self.method_on(e, base, bt, f, &[], hint);
+        }
         match &bt {
             Ty::Adt(id, args) if !self.p.adt(*id).is_enum() => {
                 let a = self.p.adt(*id).clone();
@@ -2005,8 +2069,6 @@ impl<'a> Checker<'a> {
                         let mut d = Diag::new("E104", f.span, format!("type {} has no field '{}'", a.name, f.name));
                         if let Some(s) = closest(&f.name, a.fields().iter().map(|(n, _)| n.as_str())) {
                             d = d.fix(s, f.span);
-                        } else if bt.key().is_some_and(|k| !self.p.methods_for(k, &f.name).is_empty()) {
-                            d = d.fix(format!("{}()", f.name), f.span);
                         }
                         self.err(d);
                         Ty::Err
@@ -2021,9 +2083,16 @@ impl<'a> Checker<'a> {
             }
             other => {
                 let ts = self.tstr(other);
-                let mut d = Diag::new("E419", f.span, format!("{} has no fields", ts));
-                if other.key().is_some_and(|k| !self.p.methods_for(k, &f.name).is_empty() || (k == TyKey::Vec && !self.p.methods_for(TyKey::Slice, &f.name).is_empty())) {
-                    d = d.fix(format!("{}()", f.name), f.span);
+                let mut d = Diag::new("E419", f.span, format!("{} has no field or method '{}'", ts, f.name));
+                let mut names = other.key().map(|k| self.p.method_names(k)).unwrap_or_default();
+                if matches!(other, Ty::Vec(_)) {
+                    names.extend(self.p.method_names(TyKey::Slice));
+                }
+                names.retain(|n| !n.starts_with('_'));
+                if matches!(f.name.as_str(), "length" | "size" | "count") && names.iter().any(|n| n == "len") {
+                    d = d.fix("len", f.span);
+                } else if let Some(s) = closest(&f.name, names.iter().map(|s| s.as_str())) {
+                    d = d.fix(s, f.span);
                 }
                 self.err(d);
                 Ty::Err
@@ -2032,9 +2101,7 @@ impl<'a> Checker<'a> {
     }
 
     fn index(&mut self, e: &Expr, base: &Expr, idx: &Expr) -> Ty {
-        let bt = self.expr(base, &Exp::Infer);
-        let bt = self.res(&bt);
-        let bt = self.settle(bt);
+        let bt = self.receiver(base);
         if let ExprKind::Range(lo, hi) = &idx.kind {
             for x in [lo, hi].into_iter().flatten() {
                 self.expr(x, &Exp::Exact(I64));
@@ -2319,9 +2386,12 @@ impl<'a> Checker<'a> {
             self.cx.ty.insert(recv.id, ty.clone());
             return self.static_call(e, &ty, name, args, hint);
         }
-        let rt = self.expr(recv, &Exp::Infer);
-        let rt = self.res(&rt);
-        let rt = self.settle(rt);
+        let rt = self.receiver(recv);
+        self.method_on(e, recv, rt, name, args, hint)
+    }
+
+    /// A method call on a receiver whose type `rt` is known.
+    fn method_on(&mut self, e: &Expr, recv: &Expr, rt: Ty, name: &Ident, args: &[Arg], hint: Option<&Ty>) -> Ty {
         // intrinsics
         if name.name == "copy" && args.is_empty() {
             self.cx.copies.push((rt.clone(), e.span));
@@ -2330,6 +2400,16 @@ impl<'a> Checker<'a> {
                 Ty::Slice(t) => Ty::Vec(t.clone()),
                 _ => rt,
             };
+        }
+        // `s.contains(b)` with a byte: is it one of the bytes of s?
+        if let (Ty::Str, "contains", [a]) = (&rt, name.name.as_str(), args) {
+            let at = self.expr(&a.expr, &Exp::Infer);
+            if self.res(&at) == U8 {
+                if let Some(&fid) = self.p.methods_for(TyKey::Str, "_has").first() {
+                    self.cx.calls.insert(e.id, Callee::Fn { fid, targs: vec![], slice_recv: false });
+                    return Ty::Bool;
+                }
+            }
         }
         let numeric = rt.is_numeric() || self.cx.inf.kind(&rt).is_some_and(|k| k != VK::Any);
         if numeric && matches!(name.name.as_str(), "abs" | "min" | "max" | "pow" | "wrap_add" | "wrap_sub" | "wrap_mul") {
@@ -2689,12 +2769,13 @@ impl<'a> Checker<'a> {
             PatKind::Variant { enum_name, name, args } => {
                 let payload: Option<(usize, Vec<Ty>)> = match &rt {
                     Ty::Opt(inner) => match name.name.as_str() {
-                        "None" => Some((0, vec![])),
-                        "Some" => Some((1, vec![(**inner).clone()])),
+                        "None" | "$none" => Some((0, vec![])),
+                        "Some" | "$some" => Some((1, vec![(**inner).clone()])),
                         _ => None,
                     },
                     Ty::Res(a, b) => match name.name.as_str() {
-                        "Ok" => Some((0, vec![(**a).clone()])),
+                        "Ok" | "$some" => Some((0, vec![(**a).clone()])),
+                        "$none" => Some((1, vec![])),
                         "Err" => Some((1, vec![(**b).clone()])),
                         _ => None,
                     },
@@ -2708,6 +2789,14 @@ impl<'a> Checker<'a> {
                         a.variants().iter().position(|(n, _)| *n == name.name).map(|i| (i, a.variants()[i].1.iter().map(|x| subst_list(x, &a.params, targs)).collect()))
                     }
                     Ty::Err => {
+                        for a in args {
+                            self.pat(a, &Ty::Err);
+                        }
+                        return;
+                    }
+                    _ if name.name.starts_with('$') => {
+                        let ts = self.tstr(&rt);
+                        self.err(Diag::new("E401", p.span, format!("`??` and `:=` conditions need an option or result, found {}", ts)));
                         for a in args {
                             self.pat(a, &Ty::Err);
                         }
@@ -2979,7 +3068,7 @@ fn is_none_path(e: &Expr) -> bool {
     matches!(&e.kind, ExprKind::TypePath { module: None, name, variant: None, .. } if name.name == "None")
 }
 
-fn is_const_expr(e: &Expr) -> bool {
+pub(crate) fn is_const_expr(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Byte(_) | ExprKind::Bool(_) | ExprKind::Ident(_) => true,
         ExprKind::Str(parts) => parts.iter().all(|p| matches!(p, StrPart::Lit(_))),

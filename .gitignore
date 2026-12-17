@@ -15,3 +15,4 @@ target/
 /bench/tasks/26_shared_counter/perf.txt
 /bench/tasks/30_levenshtein/perf.txt
 __pycache__/
+/dist/
