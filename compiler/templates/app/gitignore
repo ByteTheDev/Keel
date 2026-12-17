@@ -1,0 +1,7 @@
+/dist/
+/{{name}}
+/{{name}}.exe
+/ui/dist/
+/ui/.rendrix/
+/ui/.keel/
+/ui/keel.json

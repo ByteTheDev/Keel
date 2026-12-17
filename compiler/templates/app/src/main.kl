@@ -1,0 +1,89 @@
+// The backend of {{name}}: native Keel code that the Rendrix front end in ui/ calls over HTTP
+// on 127.0.0.1. `keel app dev` starts it and opens the window.
+//   GET /api/todos           the list
+//   POST /api/todos          {"text": ".."} adds one
+//   POST /api/todos/<id>     toggles done
+//   DELETE /api/todos/<id>   removes one
+struct Todo { id i64, text Str, done bool }
+
+struct Store { todos Vec<Todo>, next i64 }
+
+fn handle(req Req, store Lock<Store>) Resp +io {
+  if req.path == "/api/todos" {
+    return match req.method {
+      "GET" => view s in store { ui.ok(todos_json(s.todos)) }
+      "POST" => add(req, store)
+      _ => ui.error(405, "method not allowed")
+    }
+  }
+  if req.path.starts_with("/api/todos/") {
+    id := req.path[11..].int() ?? return ui.error(400, "bad id")
+    return match req.method {
+      "POST" => view mut s in store {
+        if toggle(mut s, id) { ui.ok(todos_json(s.todos)) } else { ui.error(404, "no todo {id}") }
+      }
+      "DELETE" => view mut s in store {
+        if remove(mut s, id) { ui.ok(todos_json(s.todos)) } else { ui.error(404, "no todo {id}") }
+      }
+      _ => ui.error(405, "method not allowed")
+    }
+  }
+  ui.error(404, "no route {req.path}")
+}
+
+fn add(req Req, store Lock<Store>) Resp +io {
+  body := ui.body(req).ok() ?? return ui.error(400, "expected JSON")
+  raw := match body.get("text") {
+    Some(Text(t)) => t
+    _ => ""
+  }
+  text := clean(raw) ?? return ui.error(400, "text is empty")
+  view mut s in store {
+    s.todos.push(Todo(s.next, text, false))
+    s.next += 1
+    ui.ok(todos_json(s.todos))
+  }
+}
+
+// The trimmed text, or None when nothing is left.
+fn clean(text Str) ?Str {
+  t := text.trim()
+  if t.is_empty() { return None }
+  t
+}
+
+fn toggle(mut s Store, id i64) bool {
+  for i in s.todos.len() {
+    if s.todos[i].id == id {
+      s.todos[i].done = !s.todos[i].done
+      return true
+    }
+  }
+  false
+}
+
+fn remove(mut s Store, id i64) bool {
+  for i in s.todos.len() {
+    if s.todos[i].id == id {
+      s.todos.remove(i)
+      return true
+    }
+  }
+  false
+}
+
+fn todos_json(todos Vec<Todo>) Json {
+  arr := json.arr()
+  for t in todos {
+    o := json.obj()
+    o.set("id", Num(f64(t.id)))
+    o.set("text", Text(t.text.copy()))
+    o.set("done", Bool(t.done))
+    arr.push(o)
+  }
+  arr
+}
+
+store := Lock.new(Store([Todo(1, "Write the backend in Keel", true), Todo(2, "Build the UI with Rendrix", false)], 3))
+print("{{name}} backend on {ui.url()}")
+ui.serve(own store, handle)?
