@@ -1,0 +1,13 @@
+test "clean trims and rejects blank text" {
+  assert clean("  milk ") == Some("milk")
+  assert clean("   ") == None
+}
+
+test "toggle and remove find todos by id" {
+  s := Store([Todo(1, "a", false), Todo(2, "b", false)], 3)
+  assert toggle(mut s, 2)
+  assert s.todos[1].done
+  assert !toggle(mut s, 9)
+  assert remove(mut s, 1)
+  assert s.todos.len() == 1
+}

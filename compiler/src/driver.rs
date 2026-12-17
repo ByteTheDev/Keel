@@ -17,6 +17,7 @@ pub const STD_FILES: &[(&str, &str)] = &[
     ("tcp", include_str!("../std/tcp.kl")),
     ("http", include_str!("../std/http.kl")),
     ("db", include_str!("../std/db.kl")),
+    ("ui", include_str!("../std/ui.kl")),
 ];
 
 /// One user source file.
@@ -223,7 +224,8 @@ fn cflags() -> Vec<String> {
     v
 }
 
-fn run_cc(args: &[String]) -> Result<(), String> {
+/// Runs the C compiler with `args`; the error carries its output.
+pub fn run_cc(args: &[String]) -> Result<(), String> {
     let cc = c_compiler();
     let mut cmd = std::process::Command::new(&cc);
     // gcc on Windows loads DLLs and tools from its own directory

@@ -1,6 +1,7 @@
 // TCP sockets. Conn and Listener are resources: they cannot be copied and close when dropped.
 
 extern "rt" fn _listen(port i64, mut err i64) Listener +net
+extern "rt" fn _listen_local(port i64, mut err i64) Listener +net
 extern "rt" fn _connect(host Str, port i64, mut err i64) Conn +net
 extern "rt" fn Listener._accept(mut self, mut err i64) Conn +net
 extern "rt" fn Conn._read(mut self, max i64, mut err i64) Str +net
@@ -11,6 +12,14 @@ fn listen(port i64) Listener !Error +net {
   err := 0
   l := _listen(port, mut err)
   if err != 0 { return Err(_ioerr(err, "listen :{port}")) }
+  l
+}
+
+// Listens on a TCP port on 127.0.0.1 only: other machines cannot connect.
+fn listen_local(port i64) Listener !Error +net {
+  err := 0
+  l := _listen_local(port, mut err)
+  if err != 0 { return Err(_ioerr(err, "listen 127.0.0.1:{port}")) }
   l
 }
 
