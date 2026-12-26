@@ -6,7 +6,7 @@ use std::process::exit;
 mod app;
 
 const USAGE: &str = "usage: keel <command> [path] [flags]
-  build [path] [-o out]      compile to a native executable
+  build [path] [-o out] [--size]  compile to native code (--size favors smaller binaries)
   run [path] [args...]       compile and run
   test [path]                compile and run the tests in *.test.kl (with contracts)
   check [path] [--json]      report diagnostics only
@@ -26,6 +26,7 @@ struct Args {
     json: bool,
     check: bool,
     test: bool,
+    size: bool,
     out: Option<String>,
 }
 
@@ -42,7 +43,7 @@ fn parse_args() -> Args {
     if raw[0] == "app" {
         app::main(&raw[1..])
     }
-    let mut a = Args { cmd: raw[0].clone(), pos: vec![], json: false, check: false, test: false, out: None };
+    let mut a = Args { cmd: raw[0].clone(), pos: vec![], json: false, check: false, test: false, size: false, out: None };
     let mut i = 1;
     // `run` passes everything after the program path to the program unchanged
     if a.cmd == "run" {
@@ -62,6 +63,7 @@ fn parse_args() -> Args {
         match raw[i].as_str() {
             "--json" => a.json = true,
             "--check" => a.check = true,
+            "--size" if a.cmd == "build" => a.size = true,
             "--test" => a.test = true,
             "-o" => {
                 i += 1;
@@ -142,11 +144,17 @@ fn write_ifaces(c: &Checked, check: bool) -> Result<Vec<String>, String> {
     Ok(stale)
 }
 
-fn build(path: &str, tests: bool, out: &std::path::Path) {
+fn build(path: &str, args: &Args, out: &std::path::Path) {
+    let tests = args.cmd == "test";
     let c = front(path, tests, false, !tests);
     let (src, mut link) = driver::emit_c(&c, tests);
     link.c_files = driver::c_sources_for(path);
-    if let Err(e) = driver::compile_c(&src, &link, out) {
+    let result = if args.cmd == "run" {
+        driver::compile_run(path, &src, &link, out)
+    } else {
+        driver::compile_with_size(&src, &link, out, args.size)
+    };
+    if let Err(e) = result {
         eprintln!("error: {}", e);
         exit(3)
     }
@@ -161,9 +169,21 @@ fn program_name(path: &str) -> String {
 }
 
 fn temp_exe(path: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("keel-run-{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&dir);
-    driver::exe_path(&dir.join(program_name(path)).display().to_string())
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    for attempt in 0..100 {
+        let dir = std::env::temp_dir().join(format!("keel-run-{}-{}", std::process::id(), attempt));
+        match builder.create(&dir) {
+            Ok(()) => return driver::exe_path(&dir.join(program_name(path)).display().to_string()),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => fail_input(&format!("cannot create {}: {}", dir.display(), e)),
+        }
+    }
+    fail_input("cannot create temporary run directory")
 }
 
 fn run_exe(exe: &std::path::Path, args: &[String]) -> ! {
@@ -264,7 +284,7 @@ fn main() {
                     path.trim_end_matches(".kl").to_string()
                 }
             });
-            build(path, false, &driver::exe_path(&out));
+            build(path, &a, &driver::exe_path(&out));
         }
         "run" => {
             // an app (a project with ui/rendrix.json) runs with its Rendrix front end
@@ -274,12 +294,12 @@ fn main() {
                 app::main(&rest)
             }
             let exe = temp_exe(path);
-            build(path, false, &exe);
+            build(path, &a, &exe);
             run_exe(&exe, &a.pos[1..])
         }
         "test" => {
             let exe = temp_exe(path);
-            build(path, true, &exe);
+            build(path, &a, &exe);
             run_exe(&exe, &a.pos[1.min(a.pos.len())..])
         }
         "check" => {

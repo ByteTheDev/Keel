@@ -74,6 +74,7 @@ for programs that use `db`.
 ```sh
 cd compiler && cargo build --release
 ./target/release/keel run ../examples/hello.kl ada     # compile to native code and run
+./target/release/keel build ../examples/hello.kl --size -o hello  # favor a smaller executable
 ./target/release/keel run ../examples/todo add milk    # a project directory (src/*.kl)
 ./target/release/keel test ../examples/todo            # tests + contracts from *.test.kl
 ./target/release/keel check --json ../examples/wc.kl   # diagnostics only, as JSON lines
@@ -83,6 +84,17 @@ cd compiler && cargo build --release
 cargo test                                             # all compiler tests
 KEEL_SANITIZE=1 cargo test --test run                  # run tests under ASan + UBSan
 ```
+
+### Faster repeat runs and smaller builds
+
+`keel run` checks the source on every invocation and reuses the native executable when the
+generated C, runtime and toolchain match. Arguments, stdin and environment variables still
+reach the program on every run. Keel keeps one entry per program in `~/.keel/cache/run`
+or `$KEEL_CACHE/run`. Set `KEEL_NO_CACHE=1` to force recompilation. Programs with external
+C sources, C libraries or SQLite, and runs with sanitizers, bypass this executable cache.
+
+`keel build --size` uses `-Os` for the program and runtime and strips local symbols where
+supported. The default build uses `-O2`. Both retain bounds and arithmetic checks.
 
 ### Building on Windows
 

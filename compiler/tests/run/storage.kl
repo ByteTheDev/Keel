@@ -1,0 +1,64 @@
+enum Chain { Link(Chain), End }
+
+fn inc(mut v Vec<int>) {
+  for i in v.len { v[i] += i }
+}
+
+fn size(s Str) int {
+  n := 0
+  for i in s.len { if s[i] > 0 { n++ } }
+  n
+}
+
+fn set_child(mut c Chain) {
+  match mut c {
+    Link(child) => child = Link(End)
+    End => {}
+  }
+}
+
+fn main() {
+  xs := [1, 2, 3]
+  saved := xs
+  inc(mut xs)
+  assert saved == [1, 2, 3]
+  assert xs == [1, 3, 5]
+  empty := Vec<int>.new()
+  inc(mut empty)
+  assert empty.is_empty
+  copies := []
+  for i in xs.len {
+    copies.push(xs)
+    xs[i] += 1
+  }
+  assert copies == [[1, 3, 5], [2, 3, 5], [2, 4, 5]]
+  t := Link(End)
+  snap := t
+  set_child(mut t)
+  assert snap == Link(End)
+  assert t == Link(Link(End))
+  for n in 0..18 {
+    s := "a".repeat(n).upper
+    copy := s
+    s.push("B")
+    assert copy.len == n && copy == "A".repeat(n)
+    assert s == copy + "B" && s[n] == 'B'
+    assert size(s) == n + 1
+    assert s[..n] == copy
+    assert s[n..] == "B"
+    assert s.lower == "a".repeat(n) + "b"
+  }
+  assert "  -42 ".upper.int! == -42
+  assert "a b  c".upper.words == ["A", "B", "C"]
+  assert "x\r\ny\n".upper.lines == ["X", "Y"]
+  assert "é".repeat(4).bytes.len == 8
+  m := {}
+  for i in 64 { m[i] = "v{i}" }
+  for i in 48 { m.remove(i) }
+  for i in 64..1000 { m[i] = "v{i}" }
+  assert m.keys.first! == 48 && m.values.last! == "v999"
+  snapshot := m
+  m[48].push("!")
+  assert snapshot[48] == "v48" && m[48] == "v48!"
+  print("ok")
+}

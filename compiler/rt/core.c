@@ -58,7 +58,7 @@ _Noreturn void k_panicf(KLoc loc, const char *fmt, ...) {
   k_panic(buf, loc);
 }
 
-_Noreturn void rt_panic(KStr msg, KLoc loc) { k_panic_write((const char *)msg.p, msg.n, loc); for (;;) {} }
+_Noreturn void rt_panic(KStr msg, KLoc loc) { k_panic_write((const char *)k_str_data(&msg), msg.n, loc); for (;;) {} }
 
 void *k_alloc(int64_t n) {
   void *p = malloc(n > 0 ? (size_t)n : 1);
@@ -130,6 +130,20 @@ static inline void k_copy_elem(const KType *t, void *dst, const void *src) {
   else memcpy(dst, src, (size_t)t->size);
 }
 
+/* Repeat a bitwise-copyable pattern into an already size-checked allocation. */
+static void k_fill_bytes(uint8_t *dst, const void *src, int64_t size, int64_t n) {
+  if (size == 1) {
+    memset(dst, *(const uint8_t *)src, (size_t)n);
+    return;
+  }
+  memcpy(dst, src, (size_t)size);
+  for (int64_t filled = 1; filled < n;) {
+    int64_t take = filled < n - filled ? filled : n - filled;
+    memcpy(dst + filled * size, dst, (size_t)(take * size));
+    filled += take;
+  }
+}
+
 /* ------------------------------------------------------------------ strings */
 
 KStr k_str_with_cap(int64_t cap) {
@@ -138,28 +152,43 @@ KStr k_str_with_cap(int64_t cap) {
   atomic_init(&b->rc, 1);
   b->len = 0;
   b->cap = cap;
-  return (KStr){b, b->data, 0};
+  return (KStr){.b = b, .external = b->data};
+}
+
+/* Only for fresh values. No shared data or literals are writable. */
+static uint8_t *k_str_fresh_data(KStr *s) {
+  return s->external ? s->b->data : s->small;
+}
+
+static KStr k_str_uninit(int64_t n) {
+  if (n <= K_SMALL) return (KStr){.n = n};
+  KStr s = k_str_with_cap(n);
+  s.b->len = s.n = n;
+  return s;
 }
 
 static KStr k_str_from(const void *p, int64_t n) {
-  if (n == 0) return (KStr){0};
-  KStr s = k_str_with_cap(n);
-  memcpy(s.b->data, p, (size_t)n);
-  s.b->len = n;
-  s.n = n;
+  KStr s = k_str_uninit(n);
+  if (n) memcpy(k_str_fresh_data(&s), p, (size_t)n);
   return s;
+}
+
+/* A borrowed range of an inline value must itself be inline. */
+static KStr k_str_view(KStr s, int64_t start, int64_t n) {
+  if (!s.external) return k_str_from(s.small + start, n);
+  return (KStr){.b = s.b, .external = s.external + start, .n = n};
 }
 
 KStr k_str_from_c(const char *c) { return k_str_from(c, (int64_t)strlen(c)); }
 KStr k_str_from_c0(const char *c) { return c ? k_str_from_c(c) : (KStr){0}; }
 
-bool k_str_eq(KStr a, KStr b) { return a.n == b.n && (a.p == b.p || a.n == 0 || memcmp(a.p, b.p, (size_t)a.n) == 0); }
+bool k_str_eq(KStr a, KStr b) { return a.n == b.n && ((a.external && a.external == b.external) || a.n == 0 || memcmp(k_str_data(&a), k_str_data(&b), (size_t)a.n) == 0); }
 
-bool k_str_eq_lit(KStr s, const char *lit, int64_t n) { return s.n == n && (n == 0 || memcmp(s.p, lit, (size_t)n) == 0); }
+bool k_str_eq_lit(KStr s, const char *lit, int64_t n) { return s.n == n && (n == 0 || memcmp(k_str_data(&s), lit, (size_t)n) == 0); }
 
 int k_str_cmp(KStr a, KStr b) {
   int64_t n = a.n < b.n ? a.n : b.n;
-  int c = n ? memcmp(a.p, b.p, (size_t)n) : 0;
+  int c = n ? memcmp(k_str_data(&a), k_str_data(&b), (size_t)n) : 0;
   if (c) return c < 0 ? -1 : 1;
   return a.n < b.n ? -1 : a.n > b.n ? 1 : 0;
 }
@@ -167,7 +196,7 @@ int k_str_cmp(KStr a, KStr b) {
 uint64_t k_str_hash(KStr s) {
   uint64_t h = 0xcbf29ce484222325ULL;
   for (int64_t i = 0; i < s.n; i++) {
-    h ^= s.p[i];
+    h ^= k_str_data(&s)[i];
     h *= 0x100000001b3ULL;
   }
   return k_hash_u64(h);
@@ -175,17 +204,25 @@ uint64_t k_str_hash(KStr s) {
 
 void k_str_append(KStr *s, const void *p, int64_t n) {
   if (n == 0) return;
-  KStrB *b = s->b;
+  if (n <= K_SMALL - s->n) {
+    KStr t = {.n = s->n + n};
+    memcpy(t.small, k_str_data(s), (size_t)s->n);
+    memcpy(t.small + s->n, p, (size_t)n);
+    k_str_drop(*s);
+    *s = t;
+    return;
+  }
+  KStrB *b = k_str_buf(s);
   /* append in place when the buffer is ours and the string ends at its end */
-  if (b && atomic_load_explicit(&b->rc, memory_order_acquire) == 1 && s->p + s->n == b->data + b->len) {
+  if (b && atomic_load_explicit(&b->rc, memory_order_acquire) == 1 && s->external + s->n == b->data + b->len) {
     if (b->len + n > b->cap) {
-      int64_t off = s->p - b->data;
+      int64_t off = s->external - b->data;
       int64_t cap = b->cap * 2;
       if (cap < b->len + n) cap = b->len + n;
       b = k_realloc(b, (int64_t)sizeof(KStrB) + cap);
       b->cap = cap;
       s->b = b;
-      s->p = b->data + off;
+      s->external = b->data + off;
     }
     memcpy(b->data + b->len, p, (size_t)n);
     b->len += n;
@@ -194,7 +231,7 @@ void k_str_append(KStr *s, const void *p, int64_t n) {
   }
   int64_t cap = (s->n + n) * 2;
   KStr t = k_str_with_cap(cap);
-  if (s->n) memcpy(t.b->data, s->p, (size_t)s->n);
+  if (s->n) memcpy(t.b->data, k_str_data(s), (size_t)s->n);
   memcpy(t.b->data + s->n, p, (size_t)n);
   t.b->len = s->n + n;
   t.n = s->n + n;
@@ -204,38 +241,46 @@ void k_str_append(KStr *s, const void *p, int64_t n) {
 
 KStr k_str_concat(KStr a, KStr b) {
   if (a.n + b.n == 0) return (KStr){0};
-  KStr t = k_str_with_cap(a.n + b.n);
-  if (a.n) memcpy(t.b->data, a.p, (size_t)a.n);
-  if (b.n) memcpy(t.b->data + a.n, b.p, (size_t)b.n);
-  t.b->len = t.n = a.n + b.n;
+  KStr t = k_str_uninit(a.n + b.n);
+  if (a.n) memcpy(k_str_fresh_data(&t), k_str_data(&a), (size_t)a.n);
+  if (b.n) memcpy(k_str_fresh_data(&t) + a.n, k_str_data(&b), (size_t)b.n);
   return t;
 }
 
 KStr k_str_slice(KStr s, int64_t a, int64_t b, KLoc loc) {
   if (a < 0 || b < a || b > s.n) k_panicf(loc, "range %lld..%lld out of range for Str of length %lld", (long long)a, (long long)b, (long long)s.n);
-  KStr r = {s.b, s.p + a, b - a};
-  return k_str_copy(r);
+  return k_str_copy(k_str_view(s, a, b - a));
 }
 
 char *k_cstr(KStr s) {
   char *c = k_alloc(s.n + 1);
-  if (s.n) memcpy(c, s.p, (size_t)s.n);
+  if (s.n) memcpy(c, k_str_data(&s), (size_t)s.n);
   c[s.n] = 0;
   return c;
 }
 
 void k_show_lit(KStr *out, const char *s) { k_str_append(out, s, (int64_t)strlen(s)); }
 
+/* Write digits backwards. Unsigned negation also handles INT64_MIN. */
+static inline char *k_digits(char *end, uint64_t v, unsigned base, bool negative) {
+  do {
+    *--end = "0123456789abcdef"[v % base];
+    v /= base;
+  } while (v);
+  if (negative) *--end = '-';
+  return end;
+}
+
 void k_show_i64(KStr *out, int64_t v) {
-  char buf[32];
-  int n = snprintf(buf, sizeof buf, "%lld", (long long)v);
-  k_str_append(out, buf, n);
+  char buf[20], *end = buf + sizeof buf;
+  char *p = k_digits(end, v < 0 ? 0 - (uint64_t)v : (uint64_t)v, 10, v < 0);
+  k_str_append(out, p, end - p);
 }
 
 void k_show_u64(KStr *out, uint64_t v) {
-  char buf[32];
-  int n = snprintf(buf, sizeof buf, "%llu", (unsigned long long)v);
-  k_str_append(out, buf, n);
+  char buf[20], *end = buf + sizeof buf;
+  char *p = k_digits(end, v, 10, false);
+  k_str_append(out, p, end - p);
 }
 
 static int k_fmt_double(char *buf, size_t cap, double v) {
@@ -267,13 +312,13 @@ void k_show_bool(KStr *out, bool v) { k_show_lit(out, v ? "true" : "false"); }
 
 void k_show_str(KStr *out, KStr s, bool top) {
   if (top) {
-    k_str_append(out, s.p, s.n);
+    k_str_append(out, k_str_data(&s), s.n);
     return;
   }
   k_str_append(out, "\"", 1);
   int64_t start = 0;
   for (int64_t i = 0; i < s.n; i++) {
-    uint8_t c = s.p[i];
+    uint8_t c = k_str_data(&s)[i];
     const char *esc = NULL;
     char hex[8];
     switch (c) {
@@ -289,12 +334,12 @@ void k_show_str(KStr *out, KStr s, bool top) {
       }
     }
     if (esc) {
-      k_str_append(out, s.p + start, i - start);
+      k_str_append(out, k_str_data(&s) + start, i - start);
       k_show_lit(out, esc);
       start = i + 1;
     }
   }
-  k_str_append(out, s.p + start, s.n - start);
+  k_str_append(out, k_str_data(&s) + start, s.n - start);
   k_str_append(out, "\"", 1);
 }
 
@@ -303,7 +348,7 @@ void k_show_str(KStr *out, KStr s, bool top) {
 KBox *k_box_new(const void *val, int64_t size) {
   KBox *b = k_alloc((int64_t)sizeof(KBox) + size);
   atomic_init(&b->rc, 1);
-  memcpy(b->data, val, (size_t)size);
+  memcpy(b + 1, val, (size_t)size);
   return b;
 }
 
@@ -312,17 +357,17 @@ void *k_box_mut(KBox **bp, const KType *t) {
   if (!b) {
     b = k_alloc((int64_t)sizeof(KBox) + t->size);
     atomic_init(&b->rc, 1);
-    memset(b->data, 0, (size_t)t->size);
+    memset(b + 1, 0, (size_t)t->size);
     *bp = b;
-    return b->data;
+    return b + 1;
   }
-  if (atomic_load_explicit(&b->rc, memory_order_acquire) == 1) return b->data;
+  if (atomic_load_explicit(&b->rc, memory_order_acquire) == 1) return b + 1;
   KBox *n = k_alloc((int64_t)sizeof(KBox) + t->size);
   atomic_init(&n->rc, 1);
-  k_copy_elem(t, n->data, b->data);
+  k_copy_elem(t, n + 1, b + 1);
   k_box_drop(b, t);
   *bp = n;
-  return n->data;
+  return n + 1;
 }
 
 void k_box_take(KBox **bp, void *out, const KType *t) {
@@ -333,17 +378,19 @@ void k_box_take(KBox **bp, void *out, const KType *t) {
     return;
   }
   if (atomic_load_explicit(&b->rc, memory_order_acquire) == 1) {
-    memcpy(out, b->data, (size_t)t->size);
+    memcpy(out, b + 1, (size_t)t->size);
     free(b);
     return;
   }
-  k_copy_elem(t, out, b->data);
+  k_copy_elem(t, out, b + 1);
   k_box_drop(b, t);
 }
 
 void k_box_drop(KBox *b, const KType *t) {
-  if (b && k_rc_release(&b->rc)) {
-    k_drop_elem(t, b->data);
+  if (!b) return;
+  int64_t rc = atomic_load_explicit(&b->rc, memory_order_acquire);
+  if (rc == 1 || (rc > 1 && atomic_fetch_sub_explicit(&b->rc, 1, memory_order_acq_rel) == 1)) {
+    k_drop_elem(t, b + 1);
     free(b);
   }
 }
@@ -352,7 +399,9 @@ void k_box_drop(KBox *b, const KType *t) {
 
 static KVec k_vec_alloc(int64_t cap, int64_t size) {
   if (cap < 4) cap = 4;
-  KVec v = k_alloc((int64_t)sizeof(KVecB) + cap * (size ? size : 1));
+  if (!size) size = 1;
+  if (cap > (INT64_MAX - (int64_t)sizeof(KVecB)) / size) k_panic("vector too large", "");
+  KVec v = k_alloc((int64_t)sizeof(KVecB) + cap * size);
   atomic_init(&v->rc, 1);
   v->len = 0;
   v->cap = cap;
@@ -361,9 +410,30 @@ static KVec k_vec_alloc(int64_t cap, int64_t size) {
 
 KVec k_vec_new(int64_t cap, const KType *t) { return k_vec_alloc(cap, t->size); }
 
+KVec rt_Vec_fill(int64_t n, const void *x, const KType *T, KLoc l) {
+  (void)l;
+  if (n <= 0) return NULL;
+  KVec v = k_vec_alloc(n, T->size);
+  if (T->copy) {
+    for (int64_t i = 0; i < n; i++) T->copy(v->data + i * T->size, x);
+  } else {
+    k_fill_bytes(v->data, x, T->size, n);
+  }
+  v->len = n;
+  return v;
+}
+
+static void k_copy_range(uint8_t *dst, const uint8_t *src, int64_t n, const KType *t) {
+  if (t->copy) {
+    for (int64_t i = 0; i < n; i++) t->copy(dst + i * t->size, src + i * t->size);
+  } else if (n) {
+    memcpy(dst, src, (size_t)(n * t->size));
+  }
+}
+
 KVec k_vec_unique_slow(KVec v, const KType *t) {
   KVec n = k_vec_alloc(v->len, t->size);
-  for (int64_t i = 0; i < v->len; i++) k_copy_elem(t, n->data + i * t->size, v->data + i * t->size);
+  k_copy_range(n->data, v->data, v->len, t);
   n->len = v->len;
   k_vec_drop(v, t);
   return n;
@@ -434,7 +504,7 @@ KSlice k_slice_range(KSlice s, int64_t a, int64_t b, int64_t size, KLoc l) {
 KVec k_slice_to_vec(KSlice s, const KType *t) {
   if (s.n == 0) return NULL;
   KVec v = k_vec_alloc(s.n, t->size);
-  for (int64_t i = 0; i < s.n; i++) k_copy_elem(t, v->data + i * t->size, (uint8_t *)s.p + i * t->size);
+  k_copy_range(v->data, s.p, s.n, t);
   v->len = s.n;
   return v;
 }
@@ -507,7 +577,7 @@ void rt_Vec_truncate(KVec *self, int64_t n, const KType *T, KLoc l) {
   if (atomic_load_explicit(&(*self)->rc, memory_order_acquire) != 1) {
     KVec old = *self;
     KVec v = k_vec_alloc(n, T->size);
-    for (int64_t i = 0; i < n; i++) k_copy_elem(T, v->data + i * T->size, old->data + i * T->size);
+    k_copy_range(v->data, old->data, n, T);
     v->len = n;
     k_vec_drop(old, T);
     *self = v;
@@ -532,16 +602,10 @@ void rt_Vec_extend(KVec *self, KVec other, const KType *T, KLoc l) {
     memcpy(v->data + v->len * T->size, other->data, (size_t)(n * T->size));
     free(other);
   } else {
-    for (int64_t i = 0; i < n; i++) k_copy_elem(T, v->data + (v->len + i) * T->size, other->data + i * T->size);
+    k_copy_range(v->data + v->len * T->size, other->data, n, T);
     k_vec_drop(other, T);
   }
   v->len += n;
-}
-
-int64_t rt_Slice_len(KSlice self, const KType *T, KLoc l) {
-  (void)T;
-  (void)l;
-  return self.n;
 }
 
 void k_slice_swap_big(KSlice self, int64_t i, int64_t j, const KType *T) {
@@ -561,7 +625,19 @@ void k_slice_swap_big(KSlice self, int64_t i, int64_t j, const KType *T) {
 
 /* ------------------------------------------------------------------ Map / Set */
 
-#define K_ENT_HDR 16
+/* Keep the low hash bits for probing and reserve zero for removed entries.
+   Entry numbers use half-width storage until a table needs wider indices. */
+#define K_ENT_HDR 8
+static inline uint64_t k_live_hash(uint64_t h) { return h | (UINT64_C(1) << 63); }
+static inline size_t k_index_width(int64_t n) { return n <= UINT32_MAX ? sizeof(uint32_t) : sizeof(int64_t); }
+static inline int64_t k_index_get(KMap m, int64_t s) {
+  return m->nidx <= UINT32_MAX ? ((uint32_t *)m->idx)[s] : ((int64_t *)m->idx)[s];
+}
+static inline void k_index_set(KMap m, int64_t s, int64_t value) {
+  if (m->nidx <= UINT32_MAX) ((uint32_t *)m->idx)[s] = (uint32_t)value;
+  else ((int64_t *)m->idx)[s] = value;
+}
+
 static inline int64_t k_al(int64_t x, int64_t a) { return a > 1 ? (x + a - 1) / a * a : x; }
 static inline int64_t k_koff(void) { return K_ENT_HDR; }
 static inline int64_t k_voff(const KType *K, const KType *V) { return k_al(K_ENT_HDR + K->size, V->align); }
@@ -577,24 +653,28 @@ static KMap k_map_alloc(int64_t cap, const KType *K, const KType *V) {
   int64_t nidx = 8;
   while (nidx < cap * 2) nidx *= 2;
   m->nidx = nidx;
-  m->idx = calloc((size_t)nidx, sizeof(int64_t));
+  m->idx = calloc((size_t)nidx, k_index_width(nidx));
   m->ent = k_alloc(cap * k_esz(K, V));
   if (!m->idx) k_panic("out of memory", "");
   return m;
 }
 
 static void k_map_reindex(KMap m, int64_t nidx, const KType *K, const KType *V) {
-  free(m->idx);
-  m->nidx = nidx;
-  m->idx = calloc((size_t)nidx, sizeof(int64_t));
-  if (!m->idx) k_panic("out of memory", "");
+  if (m->nidx == nidx) {
+    memset(m->idx, 0, (size_t)nidx * k_index_width(nidx));
+  } else {
+    free(m->idx);
+    m->nidx = nidx;
+    m->idx = calloc((size_t)nidx, k_index_width(nidx));
+    if (!m->idx) k_panic("out of memory", "");
+  }
   for (int64_t i = 0; i < m->used; i++) {
     uint8_t *e = k_ent(m, i, K, V);
-    if (!*(uint64_t *)(e + 8)) continue;
+    if (!*(uint64_t *)e) continue;
     uint64_t h = *(uint64_t *)e;
     int64_t s = (int64_t)(h & (uint64_t)(nidx - 1));
-    while (m->idx[s]) s = (s + 1) & (nidx - 1);
-    m->idx[s] = i + 1;
+    while (k_index_get(m, s)) s = (s + 1) & (nidx - 1);
+    k_index_set(m, s, i + 1);
   }
 }
 
@@ -602,28 +682,31 @@ static void k_map_compact(KMap m, const KType *K, const KType *V) {
   int64_t esz = k_esz(K, V), j = 0;
   for (int64_t i = 0; i < m->used; i++) {
     uint8_t *e = m->ent + i * esz;
-    if (!*(uint64_t *)(e + 8)) continue;
+    if (!*(uint64_t *)e) continue;
     if (i != j) memcpy(m->ent + j * esz, e, (size_t)esz);
     j++;
   }
   m->used = j;
 }
 
-static int64_t k_map_slot(KMap m, const void *k, uint64_t h, const KType *K, const KType *V) {
+static int64_t k_map_slot(KMap m, const void *k, uint64_t h, const KType *K, const KType *V, int64_t *empty) {
   if (!m) return -1;
   int64_t s = (int64_t)(h & (uint64_t)(m->nidx - 1));
   for (;;) {
-    int64_t e = m->idx[s];
-    if (!e) return -1;
+    int64_t e = k_index_get(m, s);
+    if (!e) {
+      if (empty) *empty = s;
+      return -1;
+    }
     uint8_t *p = k_ent(m, e - 1, K, V);
-    if (*(uint64_t *)(p + 8) && *(uint64_t *)p == h && K->eq(p + k_koff(), k)) return e - 1;
+    if (*(uint64_t *)p == k_live_hash(h) && K->eq(p + k_koff(), k)) return e - 1;
     s = (s + 1) & (m->nidx - 1);
   }
 }
 
 void *k_map_find(KMap m, const void *k, const KType *K, const KType *V) {
   if (!m || m->len == 0) return NULL;
-  int64_t i = k_map_slot(m, k, K->hash(k), K, V);
+  int64_t i = k_map_slot(m, k, K->hash(k), K, V, NULL);
   return i < 0 ? NULL : k_ent(m, i, K, V) + k_voff(K, V);
 }
 
@@ -645,7 +728,7 @@ static void k_map_unique(KMap *mp, const KType *K, const KType *V) {
   int64_t esz = k_esz(K, V), voff = k_voff(K, V);
   for (int64_t i = 0; i < m->used; i++) {
     uint8_t *e = m->ent + i * esz;
-    if (!*(uint64_t *)(e + 8)) continue;
+    if (!*(uint64_t *)e) continue;
     uint8_t *d = n->ent + n->used * esz;
     memcpy(d, e, K_ENT_HDR);
     k_copy_elem(K, d + k_koff(), e + k_koff());
@@ -659,23 +742,26 @@ static void k_map_unique(KMap *mp, const KType *K, const KType *V) {
 }
 
 void *k_map_at_mut(KMap *m, const void *k, const KType *K, const KType *V, KLoc l) {
-  k_map_at(*m, k, K, V, l);
+  void *value = k_map_at(*m, k, K, V, l);
+  if (atomic_load_explicit(&(*m)->rc, memory_order_acquire) == 1) return value;
   k_map_unique(m, K, V);
   return k_map_find(*m, k, K, V);
 }
 
 void *k_map_entry(KMap *mp, const void *k, const KType *K, const KType *V) {
   uint64_t h = K->hash(k);
+  int64_t slot = -1;
   if (*mp) {
     k_map_unique(mp, K, V);
-    int64_t i = k_map_slot(*mp, k, h, K, V);
+    int64_t i = k_map_slot(*mp, k, h, K, V, &slot);
     if (i >= 0) return k_ent(*mp, i, K, V) + k_voff(K, V);
   } else {
     *mp = k_map_alloc(4, K, V);
   }
   KMap m = *mp;
   if (m->used == m->cap) {
-    if (m->len < m->used / 2) {
+    slot = -1;
+    if (m->len <= m->used / 2) {
       k_map_compact(m, K, V);
     } else {
       m->cap *= 2;
@@ -687,13 +773,14 @@ void *k_map_entry(KMap *mp, const void *k, const KType *K, const KType *V) {
   }
   int64_t i = m->used++;
   uint8_t *e = k_ent(m, i, K, V);
-  *(uint64_t *)e = h;
-  *(uint64_t *)(e + 8) = 1;
+  *(uint64_t *)e = k_live_hash(h);
   k_copy_elem(K, e + k_koff(), k);
   memset(e + k_voff(K, V), 0, (size_t)V->size);
-  int64_t s = (int64_t)(h & (uint64_t)(m->nidx - 1));
-  while (m->idx[s]) s = (s + 1) & (m->nidx - 1);
-  m->idx[s] = i + 1;
+  if (slot < 0) {
+    slot = (int64_t)(h & (uint64_t)(m->nidx - 1));
+    while (k_index_get(m, slot)) slot = (slot + 1) & (m->nidx - 1);
+  }
+  k_index_set(m, slot, i + 1);
   m->len++;
   return e + k_voff(K, V);
 }
@@ -701,7 +788,7 @@ void *k_map_entry(KMap *mp, const void *k, const KType *K, const KType *V) {
 int64_t k_map_next(KMap m, int64_t i, const KType *K, const KType *V) {
   if (!m) return -1;
   for (; i < m->used; i++)
-    if (*(uint64_t *)(k_ent(m, i, K, V) + 8)) return i;
+    if (*(uint64_t *)k_ent(m, i, K, V)) return i;
   return -1;
 }
 
@@ -713,7 +800,7 @@ void k_map_drop(KMap m, const KType *K, const KType *V) {
   int64_t esz = k_esz(K, V), voff = k_voff(K, V);
   for (int64_t i = 0; i < m->used; i++) {
     uint8_t *e = m->ent + i * esz;
-    if (!*(uint64_t *)(e + 8)) continue;
+    if (!*(uint64_t *)e) continue;
     k_drop_elem(K, e + k_koff());
     k_drop_elem(V, e + voff);
   }
@@ -759,7 +846,7 @@ void k_map_show(KStr *out, KMap m, const KType *K, const KType *V, bool set) {
 
 static void k_map_remove_at(KMap m, int64_t i, const KType *K, const KType *V, void *vout) {
   uint8_t *e = k_ent(m, i, K, V);
-  *(uint64_t *)(e + 8) = 0;
+  *(uint64_t *)e = 0;
   k_drop_elem(K, e + k_koff());
   if (vout) memcpy(vout, e + k_voff(K, V), (size_t)V->size);
   else k_drop_elem(V, e + k_voff(K, V));
@@ -771,10 +858,6 @@ KMap rt_Map_new(const KType *K, const KType *V, KLoc l) {
   (void)K; (void)V; (void)l;
   return NULL;
 }
-int64_t rt_Map_len(KMap self, const KType *K, const KType *V, KLoc l) {
-  (void)K; (void)V; (void)l;
-  return k_map_len(self);
-}
 bool rt_Map_contains(KMap self, const void *k, const KType *K, const KType *V, KLoc l) {
   (void)l;
   return k_map_find(self, k, K, V) != NULL;
@@ -785,27 +868,27 @@ void rt_Map_remove(void *out, KMap *self, const void *k, const KType *K, const K
   memset(out, 0, (size_t)(off + V->size));
   if (!k_map_find(*self, k, K, V)) return;
   k_map_unique(self, K, V);
-  int64_t i = k_map_slot(*self, k, K->hash(k), K, V);
+  int64_t i = k_map_slot(*self, k, K->hash(k), K, V, NULL);
   *(bool *)out = true;
   k_map_remove_at(*self, i, K, V, (uint8_t *)out + off);
 }
 KVec rt_Map_keys(KMap self, const KType *K, const KType *V, KLoc l) {
   (void)l;
-  KVec v = NULL;
+  if (!k_map_len(self)) return NULL;
+  KVec v = k_vec_new(self->len, K);
   for (int64_t i = k_map_next(self, 0, K, V); i >= 0; i = k_map_next(self, i + 1, K, V)) {
-    uint8_t tmp[K->size > 0 ? K->size : 1];
-    k_copy_elem(K, tmp, k_map_key(self, i, K, V));
-    k_vec_push(&v, tmp, K);
+    k_copy_elem(K, v->data + v->len * K->size, k_map_key(self, i, K, V));
+    v->len++;
   }
   return v;
 }
 KVec rt_Map_values(KMap self, const KType *K, const KType *V, KLoc l) {
   (void)l;
-  KVec v = NULL;
+  if (!k_map_len(self)) return NULL;
+  KVec v = k_vec_new(self->len, V);
   for (int64_t i = k_map_next(self, 0, K, V); i >= 0; i = k_map_next(self, i + 1, K, V)) {
-    uint8_t tmp[V->size > 0 ? V->size : 1];
-    k_copy_elem(V, tmp, k_map_val(self, i, K, V));
-    k_vec_push(&v, tmp, V);
+    k_copy_elem(V, v->data + v->len * V->size, k_map_val(self, i, K, V));
+    v->len++;
   }
   return v;
 }
@@ -817,10 +900,6 @@ void rt_Map_clear(KMap *self, const KType *K, const KType *V, KLoc l) {
 KMap rt_Set_new(const KType *T, KLoc l) {
   (void)T; (void)l;
   return NULL;
-}
-int64_t rt_Set_len(KMap self, const KType *T, KLoc l) {
-  (void)T; (void)l;
-  return k_map_len(self);
 }
 bool rt_Set_insert(KMap *self, void *x, const KType *T, KLoc l) {
   (void)l;
@@ -837,18 +916,13 @@ bool rt_Set_remove(KMap *self, const void *x, const KType *T, KLoc l) {
   (void)l;
   if (!k_map_find(*self, x, T, &k_type_unit0)) return false;
   k_map_unique(self, T, &k_type_unit0);
-  int64_t i = k_map_slot(*self, x, T->hash(x), T, &k_type_unit0);
+  int64_t i = k_map_slot(*self, x, T->hash(x), T, &k_type_unit0, NULL);
   k_map_remove_at(*self, i, T, &k_type_unit0, NULL);
   return true;
 }
 KVec rt_Set_items(KMap self, const KType *T, KLoc l) { return rt_Map_keys(self, T, &k_type_unit0, l); }
 
 /* ------------------------------------------------------------------ Str functions */
-
-int64_t rt_Str_len(KStr self, KLoc l) {
-  (void)l;
-  return self.n;
-}
 
 static int64_t k_find(const uint8_t *h, int64_t hn, const uint8_t *n, int64_t nn) {
   if (nn == 0) return 0;
@@ -872,27 +946,32 @@ static int64_t k_find(const uint8_t *h, int64_t hn, const uint8_t *n, int64_t nn
 
 int64_t rt__str_find(KStr s, KStr sub, KLoc l) {
   (void)l;
-  return k_find(s.p, s.n, sub.p, sub.n);
+  return k_find(k_str_data(&s), s.n, k_str_data(&sub), sub.n);
 }
 int64_t rt_Str_count(KStr self, KStr sub, KLoc l) {
   if (sub.n == 0) k_panic("count of an empty string", l);
+  if (sub.n > self.n) return 0;
   int64_t c = 0, i = 0;
-  for (int64_t k; (k = k_find(self.p + i, self.n - i, sub.p, sub.n)) >= 0; i += k + sub.n) c++;
+  if (sub.n == 1) {
+    for (; i < self.n; i++) c += k_str_data(&self)[i] == k_str_data(&sub)[0];
+    return c;
+  }
+  for (int64_t k; (k = k_find(k_str_data(&self) + i, self.n - i, k_str_data(&sub), sub.n)) >= 0; i += k + sub.n) c++;
   return c;
 }
 bool rt_Str_starts_with(KStr self, KStr p, KLoc l) {
   (void)l;
-  return p.n <= self.n && (p.n == 0 || memcmp(self.p, p.p, (size_t)p.n) == 0);
+  return p.n <= self.n && (p.n == 0 || memcmp(k_str_data(&self), k_str_data(&p), (size_t)p.n) == 0);
 }
 bool rt_Str_ends_with(KStr self, KStr p, KLoc l) {
   (void)l;
-  return p.n <= self.n && (p.n == 0 || memcmp(self.p + self.n - p.n, p.p, (size_t)p.n) == 0);
+  return p.n <= self.n && (p.n == 0 || memcmp(k_str_data(&self) + self.n - p.n, k_str_data(&p), (size_t)p.n) == 0);
 }
-static bool k_space(uint8_t c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 11 || c == 12; }
+static bool k_space(uint8_t c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
 KStr rt_Str_trim(KStr self, KLoc l) {
   int64_t a = 0, b = self.n;
-  while (a < b && k_space(self.p[a])) a++;
-  while (b > a && k_space(self.p[b - 1])) b--;
+  while (a < b && k_space(k_str_data(&self)[a])) a++;
+  while (b > a && k_space(k_str_data(&self)[b - 1])) b--;
   return k_str_slice(self, a, b, l);
 }
 
@@ -909,7 +988,7 @@ KVec rt_Str_split(KStr self, KStr sep, KLoc l) {
   }
   int64_t start = 0;
   for (;;) {
-    int64_t i = k_find(self.p + start, self.n - start, sep.p, sep.n);
+    int64_t i = k_find(k_str_data(&self) + start, self.n - start, k_str_data(&sep), sep.n);
     int64_t end = i < 0 ? self.n : start + i;
     KStr part = k_str_slice(self, start, end, l);
     k_vec_push(&v, &part, &k_type_str_rt);
@@ -919,33 +998,95 @@ KVec rt_Str_split(KStr self, KStr sep, KLoc l) {
   return v;
 }
 
-KVec rt_Str_lines(KStr self, KLoc l) {
+/* Offsets, rather than pointers into a by-value KStr, keep inline text valid. */
+static bool k_line_span(const uint8_t *p, int64_t n, int64_t *pos, int64_t *start, int64_t *end) {
+  if (*pos >= n) return false;
+  *start = *pos;
+  const uint8_t *nl = memchr(p + *start, '\n', (size_t)(n - *start));
+  *end = nl ? nl - p : n;
+  *pos = nl ? *end + 1 : n;
+  if (*end > *start && p[*end - 1] == '\r') (*end)--;
+  return true;
+}
+
+static bool k_word_span(const uint8_t *p, int64_t n, int64_t *pos, int64_t *start, int64_t *end) {
+  int64_t i = *pos;
+  while (i < n && k_space(p[i])) i++;
+  if (i == n) return false;
+  *start = i++;
+  while (i < n && !k_space(p[i])) i++;
+  *pos = *end = i;
+  return true;
+}
+
+bool k_next_line(KStr self, int64_t *pos, KStr *part) {
+  int64_t start, end;
+  if (!k_line_span(k_str_data(&self), self.n, pos, &start, &end)) return false;
+  *part = k_str_view(self, start, end - start);
+  return true;
+}
+
+bool k_next_word(KStr self, int64_t *pos, KStr *part) {
+  int64_t start, end;
+  if (!k_word_span(k_str_data(&self), self.n, pos, &start, &end)) return false;
+  *part = k_str_view(self, start, end - start);
+  return true;
+}
+
+int64_t k_count_words(KStr self) {
+  if (!self.n) return 0;
+  const uint8_t *p = k_str_data(&self);
+  int64_t count = !k_space(p[0]);
+  /* Adjacent pairs are independent, so the C compiler can vectorize this. */
+  for (int64_t i = 1; i < self.n; i++) count += k_space(p[i - 1]) & !k_space(p[i]);
+  return count;
+}
+
+int64_t k_count_lines(KStr self) {
+  if (!self.n) return 0;
+  return rt_Str_count(self, K_STR("\n", 1), "") + (k_str_data(&self)[self.n - 1] != '\n');
+}
+
+static KVec k_collect_parts(KStr self, bool lines) {
   KVec v = NULL;
-  int64_t start = 0;
-  while (start < self.n) {
-    int64_t end = start;
-    while (end < self.n && self.p[end] != '\n') end++;
-    int64_t e2 = end;
-    if (e2 > start && self.p[e2 - 1] == '\r') e2--;
-    KStr part = k_str_slice(self, start, e2, l);
-    k_vec_push(&v, &part, &k_type_str_rt);
-    start = end + 1;
+  int64_t pos = 0, start, end;
+  const uint8_t *p = k_str_data(&self);
+  while (lines ? k_line_span(p, self.n, &pos, &start, &end)
+               : k_word_span(p, self.n, &pos, &start, &end)) {
+    if (!v || v->len == v->cap) k_vec_reserve(&v, 1, &k_type_str_rt);
+    KStr *part = &((KStr *)v->data)[v->len++];
+    *part = k_str_view(self, start, end - start);
   }
+  /* All external views share the same buffer. Retain them in one operation. */
+  KStrB *buf = k_str_buf(&self);
+  if (v && buf) atomic_fetch_add_explicit(&buf->rc, v->len, memory_order_relaxed);
   return v;
+}
+
+KVec rt_Str_lines(KStr self, KLoc l) {
+  (void)l;
+  return k_collect_parts(self, true);
+}
+
+KVec rt_Str_words(KStr self, KLoc l) {
+  (void)l;
+  return k_collect_parts(self, false);
 }
 
 KStr rt_Str_upper(KStr self, KLoc l) {
   (void)l;
-  KStr r = k_str_from(self.p, self.n);
+  KStr r = k_str_from(k_str_data(&self), self.n);
+  uint8_t *bytes = k_str_fresh_data(&r);
   for (int64_t i = 0; i < r.n; i++)
-    if (r.b->data[i] >= 'a' && r.b->data[i] <= 'z') r.b->data[i] -= 32;
+    if (bytes[i] >= 'a' && bytes[i] <= 'z') bytes[i] -= 32;
   return r;
 }
 KStr rt_Str_lower(KStr self, KLoc l) {
   (void)l;
-  KStr r = k_str_from(self.p, self.n);
+  KStr r = k_str_from(k_str_data(&self), self.n);
+  uint8_t *bytes = k_str_fresh_data(&r);
   for (int64_t i = 0; i < r.n; i++)
-    if (r.b->data[i] >= 'A' && r.b->data[i] <= 'Z') r.b->data[i] += 32;
+    if (bytes[i] >= 'A' && bytes[i] <= 'Z') bytes[i] += 32;
   return r;
 }
 KStr rt_Str_replace(KStr self, KStr from, KStr to, KLoc l) {
@@ -953,44 +1094,50 @@ KStr rt_Str_replace(KStr self, KStr from, KStr to, KLoc l) {
   KStr r = {0};
   int64_t start = 0;
   for (;;) {
-    int64_t i = k_find(self.p + start, self.n - start, from.p, from.n);
+    int64_t i = k_find(k_str_data(&self) + start, self.n - start, k_str_data(&from), from.n);
     if (i < 0) break;
-    k_str_append(&r, self.p + start, i);
-    k_str_append(&r, to.p, to.n);
+    k_str_append(&r, k_str_data(&self) + start, i);
+    k_str_append(&r, k_str_data(&to), to.n);
     start += i + from.n;
   }
   if (start == 0) return k_str_copy(self);
-  k_str_append(&r, self.p + start, self.n - start);
+  k_str_append(&r, k_str_data(&self) + start, self.n - start);
   (void)l;
   return r;
 }
 KStr rt_Str_repeat(KStr self, int64_t n, KLoc l) {
   if (n < 0) k_panic("repeat count is negative", l);
-  KStr r = {0};
-  for (int64_t i = 0; i < n; i++) k_str_append(&r, self.p, self.n);
+  if (!n || !self.n) return (KStr){0};
+  if (n == 1) return k_str_copy(self);
+  if (n > (INT64_MAX - (int64_t)sizeof(KStrB)) / self.n) k_panic("string too large", l);
+  KStr r = k_str_uninit(self.n * n);
+  k_fill_bytes(k_str_fresh_data(&r), k_str_data(&self), self.n, n);
   return r;
 }
 /* Spaces and newlines around a number are ignored, as in input().int(). */
-static KStr k_trim_num(KStr s) {
-  while (s.n > 0 && k_space(s.p[s.n - 1])) s.n--;
-  while (s.n > 0 && k_space(s.p[0])) s.p++, s.n--;
-  return s;
+static const uint8_t *k_trim_num(const KStr *s, int64_t *n) {
+  const uint8_t *p = k_str_data(s);
+  *n = s->n;
+  while (*n && k_space(p[*n - 1])) (*n)--;
+  while (*n && k_space(*p)) { p++; (*n)--; }
+  return p;
 }
 
 int64_t rt__str_int(KStr s, bool *ok, KLoc l) {
   (void)l;
   *ok = false;
-  s = k_trim_num(s);
-  int64_t i = 0, n = s.n;
+  int64_t n;
+  const uint8_t *p = k_trim_num(&s, &n);
+  int64_t i = 0;
   bool neg = false;
-  if (i < n && (s.p[i] == '-' || s.p[i] == '+')) {
-    neg = s.p[i] == '-';
+  if (i < n && (p[i] == '-' || p[i] == '+')) {
+    neg = p[i] == '-';
     i++;
   }
   if (i == n) return 0;
   uint64_t v = 0;
   for (; i < n; i++) {
-    uint8_t c = s.p[i];
+    uint8_t c = p[i];
     if (c == '_' && i > 0 && i + 1 < n) continue;
     if (c < '0' || c > '9') return 0;
     if (v > (UINT64_MAX - 9) / 10) return 0;
@@ -1008,15 +1155,16 @@ int64_t rt__str_int(KStr s, bool *ok, KLoc l) {
 double rt__str_float(KStr s, bool *ok, KLoc l) {
   (void)l;
   *ok = false;
-  s = k_trim_num(s);
-  if (s.n == 0 || s.n > 400) return 0;
+  int64_t n;
+  const uint8_t *p = k_trim_num(&s, &n);
+  if (n == 0 || n > 400) return 0;
   char buf[402];
-  memcpy(buf, s.p, (size_t)s.n);
-  buf[s.n] = 0;
+  memcpy(buf, p, (size_t)n);
+  buf[n] = 0;
   if (k_space((uint8_t)buf[0])) return 0;
   char *end;
   double v = strtod(buf, &end);
-  if (end != buf + s.n) return 0;
+  if (end != buf + n) return 0;
   *ok = true;
   return v;
 }
@@ -1025,7 +1173,7 @@ KVec rt_Str_bytes(KStr self, KLoc l) {
   (void)l;
   if (self.n == 0) return NULL;
   KVec v = k_vec_new(self.n, &k_type_u8_rt);
-  memcpy(v->data, self.p, (size_t)self.n);
+  memcpy(v->data, k_str_data(&self), (size_t)self.n);
   v->len = self.n;
   return v;
 }
@@ -1403,10 +1551,37 @@ void rt__out(int64_t fd, KStr s, KLoc l) {
   (void)l;
   FILE *f = fd == 2 ? stderr : stdout;
   if (fd == 2) fflush(stdout);
-  fwrite(s.p, 1, (size_t)s.n, f);
+  fwrite(k_str_data(&s), 1, (size_t)s.n, f);
 #ifdef _WIN32
   /* the Windows C library has no line buffering */
   if (fd != 2 && k_tty_out) fflush(stdout);
+#endif
+}
+
+/* Keep each line atomic with respect to other writers, without building a second
+   heap string just to append a newline. */
+void k_print_str(int64_t fd, KStr s) {
+  uint8_t buf[256];
+  if (s.n < (int64_t)sizeof buf) {
+    if (s.n) memcpy(buf, k_str_data(&s), (size_t)s.n);
+    buf[s.n] = '\n';
+    rt__out(fd, K_STR(buf, s.n + 1), "");
+    return;
+  }
+  FILE *f = fd == 2 ? stderr : stdout;
+  if (fd == 2) fflush(stdout);
+#ifdef _WIN32
+  _lock_file(f);
+#else
+  flockfile(f);
+#endif
+  fwrite(k_str_data(&s), 1, (size_t)s.n, f);
+  fputc('\n', f);
+#ifdef _WIN32
+  _unlock_file(f);
+  if (fd != 2 && k_tty_out) fflush(stdout);
+#else
+  funlockfile(f);
 #endif
 }
 
@@ -1441,7 +1616,7 @@ KStr rt_io__read_line(bool *ok, KLoc l) {
     uint8_t b = (uint8_t)c;
     k_str_append(&s, &b, 1);
   }
-  if (s.n > 0 && s.p[s.n - 1] == '\r') s.n--;
+  if (s.n > 0 && k_str_data(&s)[s.n - 1] == '\r') s.n--;
   return s;
 }
 
@@ -1549,7 +1724,7 @@ static KStr k_read_file(KStr path, int64_t *err) {
 KStr rt_fs__read(KStr path, int64_t *err, KLoc l) {
   (void)l;
   KStr s = k_read_file(path, err);
-  if (!*err && !k_utf8_valid(s.p, s.n)) {
+  if (!*err && !k_utf8_valid(k_str_data(&s), s.n)) {
     k_str_drop(s);
     *err = EILSEQ;
     return (KStr){0};
@@ -1572,7 +1747,7 @@ static void k_write_file(KStr path, const void *p, int64_t n, const char *mode, 
 
 void rt_fs__write(KStr path, KStr data, bool append, int64_t *err, KLoc l) {
   (void)l;
-  k_write_file(path, data.p, data.n, append ? "ab" : "wb", err);
+  k_write_file(path, k_str_data(&data), data.n, append ? "ab" : "wb", err);
 }
 
 KVec rt_fs__read_bytes(KStr path, int64_t *err, KLoc l) {
@@ -1581,7 +1756,7 @@ KVec rt_fs__read_bytes(KStr path, int64_t *err, KLoc l) {
   KVec v = NULL;
   if (!*err && s.n) {
     v = k_vec_new(s.n, &k_type_u8_rt);
-    memcpy(v->data, s.p, (size_t)s.n);
+    memcpy(v->data, k_str_data(&s), (size_t)s.n);
     v->len = s.n;
   }
   k_str_drop(s);
@@ -1691,9 +1866,9 @@ KStr rt_fmt_fixed(double x, int64_t digits, KLoc l) {
 
 KStr rt_fmt_hex(int64_t n, KLoc l) {
   (void)l;
-  char buf[32];
-  int k = n < 0 ? snprintf(buf, sizeof buf, "-%llx", (unsigned long long)(0 - (uint64_t)n)) : snprintf(buf, sizeof buf, "%llx", (unsigned long long)n);
-  return k_str_from(buf, k);
+  char buf[17], *end = buf + sizeof buf;
+  char *p = k_digits(end, n < 0 ? 0 - (uint64_t)n : (uint64_t)n, 16, n < 0);
+  return k_str_from(p, end - p);
 }
 
 double rt_math_sqrt(double x, KLoc l) { (void)l; return sqrt(x); }

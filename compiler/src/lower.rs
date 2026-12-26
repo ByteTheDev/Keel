@@ -118,6 +118,7 @@ pub struct Lo<'a> {
     extra: Vec<String>,
     nspawn: usize,
     uses_db: bool,
+    uses_net: bool,
     links: Vec<String>,
 }
 
@@ -149,6 +150,7 @@ impl<'a> Lo<'a> {
             extra: vec![],
             nspawn: 0,
             uses_db: false,
+            uses_net: false,
             links: vec![],
         }
     }
@@ -232,8 +234,10 @@ impl<'a> Lo<'a> {
             Ty::Lock(_) => "KLock".into(),
             Ty::Chan(_) | Ty::Tx(_) => "KChan".into(),
             Ty::Task(_) => "KTask".into(),
-            Ty::Opaque(Opq::Conn) => "KConn".into(),
-            Ty::Opaque(Opq::Listener) => "KListener".into(),
+            Ty::Opaque(Opq::Conn | Opq::Listener) => {
+                self.uses_net = true;
+                if matches!(t, Ty::Opaque(Opq::Conn)) { "KConn".into() } else { "KListener".into() }
+            }
             Ty::Opaque(Opq::Db) => {
                 self.uses_db = true;
                 "KDb".into()
@@ -787,6 +791,9 @@ impl<'a> Lo<'a> {
                 if n.starts_with("rt_db_") || n.starts_with("rt_Db_") {
                     self.uses_db = true;
                 }
+                if fd.module == "tcp" {
+                    self.uses_net = true;
+                }
                 return n;
             }
             Some(_) => return self.extern_c(fid),
@@ -981,6 +988,8 @@ struct Fx<'l, 'a> {
     locals: HashMap<NodeId, Local>,
     names: HashMap<String, u32>,
     loops: Vec<usize>,
+    indexed: Option<(NodeId, NodeId)>,
+    read_strings: Vec<(NodeId, Option<String>)>,
     next_id: u32,
     ret_ty: Ty,
     ret_lv: Option<String>,
@@ -994,7 +1003,7 @@ fn is_ctrl(e: &Expr) -> bool {
 impl<'l, 'a> Fx<'l, 'a> {
     fn new(l: &'l mut Lo<'a>, sub: HashMap<ParamId, Ty>, in_std: bool) -> Fx<'l, 'a> {
         let (p, info) = (l.p, l.info);
-        Fx { l, p, info, sub, in_std, code: vec![], scopes: vec![], locals: HashMap::new(), names: HashMap::new(), loops: vec![], next_id: 1, ret_ty: Ty::Unit, ret_lv: None, self_id: None }
+        Fx { l, p, info, sub, in_std, code: vec![], scopes: vec![], locals: HashMap::new(), names: HashMap::new(), loops: vec![], indexed: None, read_strings: vec![], next_id: 1, ret_ty: Ty::Unit, ret_lv: None, self_id: None }
     }
 
     // ------------------------------------------------------------------ small helpers
@@ -1258,6 +1267,13 @@ impl<'l, 'a> Fx<'l, 'a> {
         let mut params = vec![];
         self.push_scope(SK::Func);
         self.declare_params(fd, &mut params);
+        // A read parameter is borrowed in place for the entire call. For ones
+        // that are indexed, resolve inline vs external storage once on entry.
+        for pd in &fd.params {
+            if pd.mode == Mode::Read && self.subst(&pd.ty) == Ty::Str {
+                self.read_strings.push((pd.id, None));
+            }
+        }
         let has_ret = cret != "void";
         if has_ret {
             self.ret_lv = Some("ret".into());
@@ -1271,6 +1287,11 @@ impl<'l, 'a> Fx<'l, 'a> {
         if has_ret {
             let z = self.zero(&ret);
             out.push(St::Decl { ty: cret.clone(), name: "ret".into(), init: z });
+        }
+        for (id, view) in &self.read_strings {
+            if let Some(name) = view {
+                out.push(St::Decl { ty: "KStrView".into(), name: name.clone(), init: format!("k_str_bytes(&{})", self.local_lv(*id)) });
+            }
         }
         out.push(St::Block(inner));
         if has_ret {
@@ -1565,12 +1586,80 @@ impl<'l, 'a> Fx<'l, 'a> {
         self.emit(St::Loop(inner));
     }
 
+    // Only fuse calls resolved to the standard Str methods. A user type can have
+    // methods with these names and arbitrary side effects.
+    fn str_parts<'e>(&self, e: &'e Expr) -> Option<(&'e Expr, &'static str)> {
+        let ExprKind::MethodCall { recv, .. } = &e.kind else { return None };
+        let Callee::Fn { fid, .. } = self.info.calls.get(&e.id)? else { return None };
+        let fd = self.p.func(*fid);
+        if !fd.is_std || fd.owner_name.as_deref() != Some("Str") {
+            return None;
+        }
+        match fd.name.as_str() {
+            "words" => Some((recv, "word")),
+            "lines" => Some((recv, "line")),
+            "bytes" => Some((recv, "byte")),
+            _ => None,
+        }
+    }
+
+    // Only scalar operations can appear in a proven loop. In particular no calls,
+    // moves, copies of the container, resizing, or assignments to its index.
+    fn scalar_expr(&self, e: &Expr) -> bool {
+        if !matches!(self.ty(e), Ty::Int(_) | Ty::Float(_) | Ty::Bool) {
+            return false;
+        }
+        match &e.kind {
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Byte(_) | ExprKind::Bool(_) => true,
+            ExprKind::Ident(_) => self.local_of(e).is_some(),
+            ExprKind::Unary(_, x) => self.scalar_expr(x),
+            ExprKind::Binary(_, x, y) => self.scalar_expr(x) && self.scalar_expr(y),
+            ExprKind::Index(b, i) => self.local_of(b).is_some()
+                && matches!(self.ty(b), Ty::Vec(_) | Ty::Slice(_) | Ty::Str) && self.scalar_expr(i),
+            _ => false,
+        }
+    }
+
+    /// Prove that 0..xs.len stays in bounds, and whether the loop writes xs[i].
+    fn indexed_loop(&self, index: NodeId, lo: &Expr, hi: &Expr, body: &Block) -> Option<(NodeId, bool)> {
+        if !matches!(lo.kind, ExprKind::Int(0)) || body.tail.is_some() { return None; }
+        let ExprKind::MethodCall { recv, .. } = &hi.kind else { return None };
+        let Callee::Fn { fid, .. } = self.info.calls.get(&hi.id)? else { return None };
+        let fd = self.p.func(*fid);
+        if !fd.is_std || fd.name != "len" || !matches!(fd.owner_name.as_deref(), Some("Slice" | "Str")) {
+            return None;
+        }
+        let base = self.local_of(recv)?;
+        if !matches!(self.local_ty(base), Ty::Vec(_) | Ty::Slice(_) | Ty::Str) { return None; }
+        let mut writes = false;
+        for stmt in &body.stmts {
+            match &stmt.kind {
+                StmtKind::Let { init, .. } if self.scalar_expr(init) => {}
+                StmtKind::Assign { target, value, .. } if self.scalar_expr(value) && self.scalar_expr(target) => {
+                    if let ExprKind::Index(b, i) = &target.kind {
+                        if self.local_of(b)? != base || self.local_of(i)? != index { return None; }
+                        writes = true;
+                    } else if self.local_of(target)? == index {
+                        return None;
+                    }
+                }
+                _ => return None,
+            }
+        }
+        Some((base, writes))
+    }
+
+    fn proven_index(&self, base: &Expr, index: &Expr) -> bool {
+        self.indexed.is_some_and(|(b, i)| self.local_of(base) == Some(b) && self.local_of(index) == Some(i))
+    }
+
     fn for_loop(&mut self, a: &Binder, b: Option<&Binder>, own: bool, iter: &Expr, body: &Block) {
         let kind = self.info.fors.get(&a.id).copied().unwrap_or(ForKind::Range);
         let saved = self.sub_code();
         self.push_scope(SK::Block);
-        match kind {
-            ForKind::Range => {
+        let parts = if own { None } else { self.str_parts(iter) };
+        match (kind, parts) {
+            (ForKind::Range, _) => {
                 let ExprKind::Range(Some(lo), Some(hi)) = &iter.kind else { panic!("internal: range loop") };
                 let t = self.local_ty(a.id);
                 let mut done = vec![];
@@ -1588,10 +1677,47 @@ impl<'l, 'a> Fx<'l, 'a> {
                 let c = self.cty(&t);
                 let i = self.fresh(&format!("{}_", a.name.name));
                 self.locals.insert(a.id, Local { c: i.clone(), ptr: false });
+                let saved_index = self.indexed;
+                if let Some((base, writes)) = self.indexed_loop(a.id, lo, hi, body) {
+                    if writes {
+                        if let Ty::Vec(elem) = self.local_ty(base) {
+                            let desc = self.desc(&elem);
+                            let lv = self.local_lv(base);
+                            let unique = St::Do(format!("k_vec_unique(&{}, {});", lv, desc));
+                            self.emit(St::If(format!("{} > 0", hi_n), vec![unique], vec![]));
+                        }
+                    }
+                    self.indexed = Some((base, a.id));
+                }
                 let body_code = self.loop_body(body, &[]);
+                self.indexed = saved_index;
                 self.emit(St::For { init: format!("{} {} = {}", c, i, lo_s), cond: format!("{} < {}", i, hi_n), step: format!("{}++", i), body: body_code });
             }
-            ForKind::Vec | ForKind::Slice => {
+            (ForKind::Vec, Some((src, part))) => {
+                // The body can replace or mutate the original string. Hold a snapshot
+                // for the whole loop and borrow each part from that snapshot.
+                let v = self.ex(src, &Mo::Ref);
+                let snapshot = self.tmp_owned(&Ty::Str, format!("k_str_copy({})", self.val(&v)));
+                let s = self.val(&snapshot);
+                let i = self.fresh("i");
+                let mut pre = vec![];
+                if b.is_some() {
+                    pre.push((a.id, a.name.name.clone(), I64, i.clone(), false, false));
+                }
+                let el = b.unwrap_or(a);
+                let cond = if part == "byte" {
+                    pre.push((el.id, el.name.name.clone(), U8, format!("k_str_data(&{})[{}]", s, i), false, false));
+                    format!("{} < {}.n", i, s)
+                } else {
+                    let pos = self.tmp(&I64, "0".into());
+                    let item = self.tmp(&Ty::Str, "{0}".into());
+                    pre.push((el.id, el.name.name.clone(), Ty::Str, format!("&{}", item), true, false));
+                    format!("k_next_{}({}, &{}, &{})", part, s, pos, item)
+                };
+                let body = self.loop_body(body, &pre);
+                self.emit(St::For { init: format!("int64_t {} = 0", i), cond, step: format!("{}++", i), body });
+            }
+            (ForKind::Vec | ForKind::Slice, _) => {
                 let elem = match self.ty(iter) {
                     Ty::Vec(e) | Ty::Slice(e) => *e,
                     _ => Ty::Unit,
@@ -1643,7 +1769,7 @@ impl<'l, 'a> Fx<'l, 'a> {
                 let body_code = self.loop_body_with(body, &pre, zero_after);
                 self.emit(St::For { init: format!("int64_t {} = 0", i), cond: format!("{} < {}.n", i, sn), step: format!("{}++", i), body: body_code });
             }
-            ForKind::Map | ForKind::Set => {
+            (ForKind::Map | ForKind::Set, _) => {
                 let (kt, vt) = match self.ty(iter) {
                     Ty::Map(k, v) => (*k, Some(*v)),
                     Ty::Set(k) => (*k, None),
@@ -1684,7 +1810,7 @@ impl<'l, 'a> Fx<'l, 'a> {
                     body: body_code,
                 });
             }
-            ForKind::Chan => {
+            (ForKind::Chan, _) => {
                 let et = match self.ty(iter) {
                     Ty::Chan(e) => *e,
                     _ => Ty::Unit,
@@ -1908,11 +2034,17 @@ impl<'l, 'a> Fx<'l, 'a> {
                     Ty::Vec(et) => {
                         let ix = self.index_val(i);
                         let c = self.cty(&et);
+                        if self.proven_index(b, i) {
+                            return format!("(({} *)({})->data)[{}]", c, base, ix);
+                        }
                         format!("(*({} *)k_vec_at({}, {}, sizeof({}), {}))", c, base, ix, c, loc)
                     }
                     Ty::Slice(et) => {
                         let ix = self.index_val(i);
                         let c = self.cty(&et);
+                        if self.proven_index(b, i) {
+                            return format!("(({} *)({}).p)[{}]", c, base, ix);
+                        }
                         format!("(*({} *)k_slice_at({}, {}, sizeof({}), {}))", c, base, ix, c, loc)
                     }
                     Ty::Map(kt, vt) => {
@@ -1968,12 +2100,18 @@ impl<'l, 'a> Fx<'l, 'a> {
                         let base = self.write_lv(b);
                         let c = self.cty(&et);
                         let d = self.desc(&et);
+                        if self.proven_index(b, i) {
+                            return format!("(({} *)({})->data)[{}]", c, base, ix);
+                        }
                         format!("(*({} *)k_vec_at_mut(&{}, {}, {}, {}))", c, base, ix, d, loc)
                     }
                     Ty::Slice(et) => {
                         let ix = self.index_val(i);
                         let base = self.read_lv(b);
                         let c = self.cty(&et);
+                        if self.proven_index(b, i) {
+                            return format!("(({} *)({}).p)[{}]", c, base, ix);
+                        }
                         format!("(*({} *)k_slice_at({}, {}, sizeof({}), {}))", c, base, ix, c, loc)
                     }
                     Ty::Map(kt, vt) => {
@@ -2279,6 +2417,29 @@ impl<'l, 'a> Fx<'l, 'a> {
 
     // ------------------------------------------------------------------ construction
 
+    /// An empty variant has no owned fields. Store one immutable box per type
+    /// and tag, and let the normal copy-on-write path detach it on mutation.
+    fn box_value(&mut self, ty: &Ty, value: String) -> String {
+        let n = self.tmp(ty, value);
+        let c = self.cty(ty);
+        let mut expr = format!("k_box_new(&{}, sizeof({}))", n, c);
+        if let Ty::Adt(id, _) = ty {
+            if let AdtKind::Enum(variants) = &self.p.adt(*id).kind {
+                for (tag, (_, fields)) in variants.iter().enumerate() {
+                    if !fields.is_empty() { continue; }
+                    let leaf = format!("k_leaf_{}_{}", self.l.tid(ty), tag);
+                    if self.l.used.insert(leaf.clone()) {
+                        self.l.extra.push(format!(
+                            "static const struct {{ KBox header; {c} value; }} {leaf} = {{.header = {{.rc = -1}}, .value = {{.tag = {tag}}}}};"
+                        ));
+                    }
+                    expr = format!("({n}.tag == {tag} ? (KBox *)&{leaf}.header : {expr})");
+                }
+            }
+        }
+        expr
+    }
+
     fn struct_lit(&mut self, e: &Expr, t: &Ty, fields: &[(Ident, Expr)]) -> V {
         let sh = self.l.shape(t);
         let Shape::Struct { slots, .. } = sh else { return V::U };
@@ -2303,9 +2464,7 @@ impl<'l, 'a> Fx<'l, 'a> {
                 val = self.zero(&s.ty);
             }
             if s.boxed {
-                let n = self.tmp(&s.ty, val);
-                let c = self.cty(&s.ty);
-                val = format!("k_box_new(&{}, sizeof({}))", n, c);
+                val = self.box_value(&s.ty, val);
             }
             inits.push(format!(".{} = {}", s.path, val));
         }
@@ -2337,9 +2496,7 @@ impl<'l, 'a> Fx<'l, 'a> {
             let v = payload.get(j).cloned().unwrap_or(V::U);
             let mut val = if matches!(v, V::U) { self.zero(&s.ty) } else { self.val(&v) };
             if s.boxed {
-                let n = self.tmp(&s.ty, val);
-                let ct = self.cty(&s.ty);
-                val = format!("k_box_new(&{}, sizeof({}))", n, ct);
+                val = self.box_value(&s.ty, val);
             }
             inits.push(format!(".{} = {}", s.path, val));
         }
@@ -2533,7 +2690,17 @@ impl<'l, 'a> Fx<'l, 'a> {
                 let bv = self.ex(b, &Mo::Ref);
                 let ix = self.index_val(i);
                 let s = self.val(&bv);
-                let n = self.tmp(&U8, format!("k_str_at({}, {}, {})", s, ix, loc));
+                let local = self.local_of(b);
+                let view = match self.read_strings.iter_mut().find(|(id, _)| Some(*id) == local) {
+                    Some((id, name)) => name.get_or_insert_with(|| format!("strview{}", id)).clone(),
+                    None => format!("k_str_bytes(&{})", s),
+                };
+                let access = if self.proven_index(b, i) {
+                    format!("{}.data[{}]", view, ix)
+                } else {
+                    format!("k_str_at({}, {}, {})", view, ix, loc)
+                };
+                let n = self.tmp(&U8, access);
                 V::R(n, 0)
             }
             Some(IndexKind::StrRange) | Some(IndexKind::VecRange) | Some(IndexKind::SliceRange) => {
@@ -2978,8 +3145,22 @@ impl<'l, 'a> Fx<'l, 'a> {
     }
 
     fn call_fn(&mut self, e: &Expr, fid: FnId, targs: Vec<Ty>, recv: Option<&Expr>, args: &[Arg]) -> V {
-        let fd = self.p.func(fid).clone();
+        let fd = self.p.func(fid);
         let recv = if fd.self_mode.is_some() { recv } else { None };
+        if fd.is_std && fd.module == PRELUDE && fd.owner.is_none() && targs == [Ty::Str] && matches!(fd.name.as_str(), "print" | "log") {
+            let stream = if fd.name == "log" { 2 } else { 1 };
+            let v = self.ex(&args[0].expr, &Mo::Ref);
+            self.emit_do(format!("k_print_str({}, {});", stream, self.val(&v)));
+            return V::U;
+        }
+        if fd.is_std && fd.owner_name.as_deref() == Some("Slice") && fd.name == "len" {
+            if let Some((src, part)) = recv.and_then(|r| self.str_parts(r)) {
+                let v = self.ex(src, &Mo::Ref);
+                let s = self.val(&v);
+                let count = if part == "byte" { format!("({}).n", s) } else { format!("k_count_{}s({})", part, s) };
+                return V::R(self.tmp(&I64, count), 0);
+            }
+        }
         let mut params: Vec<(Mode, Ty)> = vec![];
         let mut decl: Vec<Ty> = vec![];
         if let (Some(m), Some((_, oty))) = (fd.self_mode, &fd.owner) {
@@ -2994,7 +3175,7 @@ impl<'l, 'a> Fx<'l, 'a> {
         let name = self.l.inst(fid, targs.clone());
         let loc = self.loc(e.span);
         match fd.abi.as_deref() {
-            Some("rt") => self.call_rt(&fd, &name, &params, &decl, &targs, recv, args, &ret, &loc),
+            Some("rt") => self.call_rt(fd, &name, &params, &decl, &targs, recv, args, &ret, &loc),
             Some(_) => self.call_c(&name, &params, args, &ret),
             None => {
                 let (mut cargs, owned) = self.user_args(&params, recv, args);
@@ -3664,8 +3845,7 @@ pub fn lower(p: &Program, info: &TypeInfo, opts: Options) -> Module {
     let mut l = Lo::new(p, info, opts);
     let mut module = Module::default();
     if opts.tests {
-        let tests: Vec<TestRef> = p.tests.clone();
-        for (i, t) in tests.iter().enumerate() {
+        for (i, t) in p.tests.iter().enumerate() {
             let f = p.sm.file(p.files[t.loc.0].file);
             if f.is_std {
                 continue;
@@ -3675,7 +3855,7 @@ pub fn lower(p: &Program, info: &TypeInfo, opts: Options) -> Module {
             module.tests.push((t.name.clone(), name));
         }
     } else if let Some(ValDef::Fn(fid)) = p.modules.get("main").and_then(|s| s.values.get("main")).copied() {
-        let fd = p.func(fid).clone();
+        let fd = p.func(fid);
         let name = l.inst(fid, vec![]);
         module.main = Some(match &fd.err {
             Some(e) => {
@@ -3708,12 +3888,12 @@ pub fn lower(p: &Program, info: &TypeInfo, opts: Options) -> Module {
         break;
     }
     // types: forward declarations, function pointer types, then definitions in dependency order
-    let structs = l.structs.clone();
+    let structs = std::mem::take(&mut l.structs);
     for t in &structs {
-        let n = l.cnames[t].clone();
+        let n = &l.cnames[t];
         module.types.push(format!("typedef struct {} {};", n, n));
     }
-    module.types.extend(l.fntys.clone());
+    module.types.append(&mut l.fntys);
     let mut done: HashSet<Ty> = HashSet::new();
     let mut defs = vec![];
     fn visit(l: &mut Lo, t: &Ty, done: &mut HashSet<Ty>, defs: &mut Vec<String>) {
@@ -3729,12 +3909,13 @@ pub fn lower(p: &Program, info: &TypeInfo, opts: Options) -> Module {
         visit(&mut l, t, &mut done, &mut defs);
     }
     module.types.extend(defs);
-    module.protos = l.protos.clone();
-    module.glue = l.glue.clone();
-    module.fns = std::mem::take(&mut l.fns);
-    module.extra = l.extra.clone();
+    module.protos = l.protos;
+    module.glue = l.glue;
+    module.fns = l.fns;
+    module.extra = l.extra;
     module.uses_db = l.uses_db;
-    module.links = l.links.clone();
+    module.uses_net = l.uses_net;
+    module.links = l.links;
     module
 }
 
@@ -3761,6 +3942,23 @@ mod tests {
             off += line.len();
         }
         panic!("no definition of {} in\n{}", fname, c)
+    }
+
+    #[test]
+    fn direct_string_iteration_and_counts_skip_vectors() {
+        let c = c_of(r#"
+fn main() {
+  s := input()
+  print(s.words.len, s.lines.len, s.bytes.len)
+  for word in s.words { print(word) }
+  for line in s.lines { print(line) }
+  for byte in s.bytes { print(byte) }
+}
+"#, None);
+        let b = body_of(&c, "f_main");
+        for call in ["rt_Str_words(", "rt_Str_lines(", "rt_Str_bytes("] {
+            assert!(!b.contains(call), "{}", b);
+        }
     }
 
     #[test]

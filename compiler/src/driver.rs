@@ -35,13 +35,36 @@ impl Input {
     }
 }
 
+/// Keel has no imports. Scan identifiers conservatively, including interpolations.
+/// A mention in a comment can load an extra module but cannot hide a dependency.
+fn standard_modules(inputs: &[Input]) -> std::collections::HashSet<&str> {
+    let mut needed = std::collections::HashSet::from(["prelude", "io", "math"]);
+    for inp in inputs {
+        for name in inp.src.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
+            match name {
+                "Conn" | "Listener" => { needed.insert("tcp"); }
+                "Db" => { needed.insert("db"); }
+                "os" | "fs" | "time" | "fmt" | "json" | "tcp" | "http" | "db" | "ui" => { needed.insert(name); }
+                _ => {}
+            }
+        }
+    }
+    // Dependencies of the embedded sources, in reverse topological order.
+    if needed.contains("ui") { needed.extend(["os", "http", "json"]); }
+    if needed.contains("http") { needed.insert("tcp"); }
+    if needed.contains("json") { needed.insert("fmt"); }
+    needed
+}
+
 /// Parses the standard library and the inputs and resolves names.
 pub fn load(inputs: &[Input], diags: &mut Diags) -> Program {
     let mut sm = SourceMap::default();
     let ids = IdGen::new();
     let mut files = vec![];
     let mut comments = vec![];
+    let needed = standard_modules(inputs);
     for (m, src) in STD_FILES {
+        if !needed.contains(m) { continue; }
         let fid = sm.add(SourceFile::new(&format!("<std>/{}.kl", m), src.to_string(), m, false, true));
         let r = parse_file(src, fid, m, true, &ids, diags);
         files.push(r.file);
@@ -129,6 +152,8 @@ pub fn require_main(c: &Checked, diags: &mut Diags) {
 pub struct Link {
     /// SQLite (the program uses `db`)
     pub db: bool,
+    /// TCP sockets, including those used through HTTP and UI
+    pub net: bool,
     /// `-l` libraries from `extern "c:lib"` declarations
     pub libs: Vec<String>,
     /// the program's own C sources (see `c_sources_for`)
@@ -138,7 +163,7 @@ pub struct Link {
 /// Lowers a checked program and prints it as C. `tests` builds the test runner instead of main.
 pub fn emit_c(c: &Checked, tests: bool) -> (String, Link) {
     let m = crate::lower::lower(&c.program, &c.info, crate::lower::Options { tests });
-    (crate::cgen::emit(&m), Link { db: m.uses_db, libs: m.links.clone(), c_files: vec![] })
+    (crate::cgen::emit(&m), Link { db: m.uses_db, net: m.uses_net, libs: m.links, c_files: vec![] })
 }
 
 /// C sources compiled into a program: every `.c` file under a project's source root, or the
@@ -160,8 +185,7 @@ pub fn c_sources_for(path: &str) -> Vec<String> {
     }
 }
 
-fn fnv(s: &[u8]) -> u64 {
-    let mut h: u64 = 0xcbf29ce484222325;
+fn fnv(mut h: u64, s: &[u8]) -> u64 {
     for b in s {
         h ^= *b as u64;
         h = h.wrapping_mul(0x100000001b3);
@@ -208,8 +232,13 @@ const CFLAGS: &[&str] = &["-std=c11", "-O2", "-fno-strict-aliasing", "-fwrapv"];
 
 /// C flags; `KEEL_SANITIZE=1` adds AddressSanitizer and UBSan, `KEEL_SANITIZE=thread`
 /// ThreadSanitizer (runtime included).
-fn cflags() -> Vec<String> {
+fn cflags(size: bool) -> Vec<String> {
     let mut v: Vec<String> = CFLAGS.iter().map(|s| s.to_string()).collect();
+    // Let the linker discard individual unused functions and data from the cached runtime.
+    // Mach-O already records the boundaries of individual symbols.
+    if cfg!(any(target_os = "linux", windows)) {
+        v.extend(["-ffunction-sections".into(), "-fdata-sections".into()]);
+    }
     let san = std::env::var("KEEL_SANITIZE").unwrap_or_default();
     let extra: &[&str] = match san.as_str() {
         "1" | "address" => &["-fsanitize=address,undefined", "-fno-sanitize-recover=undefined"],
@@ -220,6 +249,9 @@ fn cflags() -> Vec<String> {
         v.retain(|f| f != "-O2");
         v.extend(["-O1", "-g", "-fno-omit-frame-pointer"].iter().map(|s| s.to_string()));
         v.extend(extra.iter().map(|s| s.to_string()));
+    } else if size {
+        v.retain(|f| f != "-O2");
+        v.push("-Os".into());
     }
     v
 }
@@ -245,32 +277,35 @@ pub fn run_cc(args: &[String]) -> Result<(), String> {
 }
 
 /// Compiles the runtime once per runtime version into a cache directory; returns the directory.
-fn runtime_dir() -> Result<std::path::PathBuf, String> {
-    let mut all = Vec::new();
+fn runtime_key(size: bool) -> u64 {
+    let mut hash = 0xcbf29ce484222325;
     for (n, s) in RT_FILES {
-        all.extend_from_slice(n.as_bytes());
-        all.extend_from_slice(s.as_bytes());
+        hash = fnv(hash, n.as_bytes());
+        hash = fnv(hash, s.as_bytes());
     }
-    all.extend_from_slice(c_compiler().as_bytes());
-    for f in cflags() {
-        all.extend_from_slice(f.as_bytes());
+    hash = fnv(hash, c_compiler().as_bytes());
+    for f in cflags(size) {
+        hash = fnv(hash, f.as_bytes());
     }
+    hash
+}
+
+fn runtime_dir(size: bool) -> Result<std::path::PathBuf, String> {
+    let hash = runtime_key(size);
     let base = std::env::var("KEEL_CACHE").map(std::path::PathBuf::from).unwrap_or_else(|_| std::env::temp_dir().join("keel-cache"));
-    let dir = base.join(format!("rt-{:016x}", fnv(&all)));
+    let dir = base.join(format!("rt-{:016x}", hash));
     if dir.join("done").exists() {
         return Ok(dir);
     }
     // Unique per call: threads of one process (e.g. parallel tests) must not share it.
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp = base.join(format!("rt-tmp-{}-{}-{:016x}", std::process::id(), seq, fnv(&all)));
+    let tmp = base.join(format!("rt-tmp-{}-{}-{:016x}", std::process::id(), seq, hash));
     std::fs::create_dir_all(&tmp).map_err(|e| format!("cannot create {}: {}", tmp.display(), e))?;
     for (n, s) in RT_FILES {
         std::fs::write(tmp.join(n), s).map_err(|e| e.to_string())?;
     }
-    for n in ["core", "net"] {
-        compile_rt(&tmp, n)?;
-    }
+    compile_rt(&tmp, "core", size)?;
     std::fs::write(tmp.join("done"), "").map_err(|e| e.to_string())?;
     if std::fs::rename(&tmp, &dir).is_err() {
         // Another process won the race; use its copy.
@@ -279,10 +314,10 @@ fn runtime_dir() -> Result<std::path::PathBuf, String> {
     Ok(dir)
 }
 
-fn compile_rt(dir: &std::path::Path, name: &str) -> Result<(), String> {
+fn compile_rt(dir: &std::path::Path, name: &str, size: bool) -> Result<(), String> {
     // write under a unique name, then rename: another process may be doing the same
     let tmp = dir.join(format!("{}-{}-{:?}.o", name, std::process::id(), std::thread::current().id()).replace(['(', ')'], ""));
-    let mut args = cflags();
+    let mut args = cflags(size);
     args.extend(["-c".into(), dir.join(format!("{}.c", name)).display().to_string(), "-o".into(), tmp.display().to_string()]);
     run_cc(&args)?;
     let o = dir.join(format!("{}.o", name));
@@ -297,10 +332,26 @@ fn compile_rt(dir: &std::path::Path, name: &str) -> Result<(), String> {
 
 /// Compiles generated C into an executable at `out`.
 pub fn compile_c(src: &str, link: &Link, out: &std::path::Path) -> Result<(), String> {
-    let rt = runtime_dir()?;
+    compile_with_size(src, link, out, false)
+}
+
+pub fn compile_with_size(src: &str, link: &Link, out: &std::path::Path, size: bool) -> Result<(), String> {
+    let rt = runtime_dir(size)?;
     let cfile = out.with_extension("c");
     std::fs::write(&cfile, src).map_err(|e| format!("cannot write {}: {}", cfile.display(), e))?;
-    let mut args = cflags();
+    let mut args = cflags(size);
+    if cfg!(target_vendor = "apple") {
+        args.push("-Wl,-dead_strip".into());
+    } else if cfg!(any(target_os = "linux", windows)) {
+        args.push("-Wl,--gc-sections".into());
+    }
+    if size && std::env::var_os("KEEL_SANITIZE").is_none() {
+        if cfg!(target_vendor = "apple") {
+            args.push("-Wl,-x".into());
+        } else if cfg!(target_os = "linux") {
+            args.push("-s".into());
+        }
+    }
     if std::env::var("KEEL_CWARN").is_err() {
         args.push("-w".into());
     }
@@ -308,13 +359,16 @@ pub fn compile_c(src: &str, link: &Link, out: &std::path::Path) -> Result<(), St
     args.push(cfile.display().to_string());
     args.extend(link.c_files.iter().cloned());
     args.push(rt.join("core.o").display().to_string());
-    args.push(rt.join("net.o").display().to_string());
-    if link.db {
-        // only programs that use `db` need SQLite's headers
-        if !rt.join("db.o").exists() {
-            compile_rt(&rt, "db")?;
+    // User C code and libraries can reference the network runtime directly.
+    let net = link.net || !link.c_files.is_empty() || !link.libs.is_empty();
+    for (name, needed) in [("net", net), ("db", link.db)] {
+        if needed {
+            let obj = rt.join(format!("{}.o", name));
+            if !obj.exists() {
+                compile_rt(&rt, name, size)?;
+            }
+            args.push(obj.display().to_string());
         }
-        args.push(rt.join("db.o").display().to_string());
     }
     args.extend(["-o".into(), out.display().to_string()]);
     args.extend(link.libs.iter().map(|l| format!("-l{}", l)));
@@ -334,6 +388,99 @@ pub fn compile_c(src: &str, link: &Link, out: &std::path::Path) -> Result<(), St
         let _ = std::fs::remove_file(&cfile);
     }
     r
+}
+
+/// One replaceable entry per program. The exact generated C and the toolchain
+/// identity are checked alongside the executable checksum.
+struct RunCache {
+    file: std::path::PathBuf,
+    key: Vec<u8>,
+}
+
+impl RunCache {
+    fn new(path: &str, src: &str, link: &Link) -> Option<Self> {
+        use std::{env, path::PathBuf};
+        // External headers, libraries and instrumented builds have extra inputs.
+        if !link.c_files.is_empty() || !link.libs.is_empty() || link.db || src.contains("K_SYM(")
+            || ["KEEL_NO_CACHE", "KEEL_KEEP_C", "KEEL_CWARN", "KEEL_SANITIZE"]
+                .iter().any(|name| env::var_os(name).is_some()) {
+            return None;
+        }
+        let root = env::var_os("KEEL_CACHE").map(PathBuf::from)
+            .or_else(|| env::home_dir().map(|p| p.join(".keel/cache")))?;
+        let dir = root.join("run");
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.recursive(true).create(&dir).ok()?;
+        let program = std::fs::canonicalize(path).ok()?;
+        let id = fnv(0xcbf29ce484222325, program.as_os_str().as_encoded_bytes());
+        let file = dir.join(format!("{id:016x}.bin"));
+        let cc = PathBuf::from(c_compiler());
+        let cc = if cc.components().count() > 1 { cc } else {
+            let mut name = cc;
+            if cfg!(windows) && name.extension().is_none() { name.set_extension("exe"); }
+            env::split_paths(&env::var_os("PATH")?).map(|d| d.join(&name)).find(|p| p.is_file())?
+        };
+        let mut key = format!("keel-run-v2 {:?} {} {} {}\n", program, runtime_key(false), link.net, src.len()).into_bytes();
+        for tool in [env::current_exe().ok()?, cc.canonicalize().ok()?] {
+            let meta = tool.metadata().ok()?;
+            key.extend(format!("{:?} {} {:?}\n", tool, meta.len(), meta.modified().ok()?).bytes());
+        }
+        for name in ["PATH", "CPATH", "C_INCLUDE_PATH", "LIBRARY_PATH", "SDKROOT", "MACOSX_DEPLOYMENT_TARGET", "DEVELOPER_DIR"] {
+            key.extend(format!("{:?}\n", env::var_os(name)).bytes());
+        }
+        key.extend_from_slice(src.as_bytes());
+        Some(Self { file, key })
+    }
+
+    fn restore(&self, out: &std::path::Path) -> std::io::Result<bool> {
+        use std::fs;
+        let meta = fs::read(self.file.with_extension("key"))?;
+        let Some(hash) = meta.strip_prefix(self.key.as_slice()) else { return Ok(false) };
+        // Keep argv[0] and the usual temporary run directory. A hard link avoids
+        // rewriting (and on macOS revalidating) the machine code on each run.
+        if fs::hard_link(&self.file, out).is_err() {
+            fs::copy(&self.file, out)?;
+        }
+        // Validate the actual file we linked: a concurrent rebuild can replace
+        // either cache file between the metadata read and the link.
+        if fs::read(out).is_ok_and(|bytes| !bytes.is_empty() && hash == fnv(0xcbf29ce484222325, &bytes).to_le_bytes()) {
+            return Ok(true);
+        }
+        fs::remove_file(out)?;
+        Ok(false)
+    }
+
+    fn store(mut self, out: &std::path::Path) -> std::io::Result<()> {
+        use std::fs;
+        self.key.extend(fnv(0xcbf29ce484222325, &fs::read(out)?).to_le_bytes());
+        let tmp = self.file.with_extension(format!("{}.tmp", std::process::id()));
+        let publish = || -> std::io::Result<()> {
+            if fs::hard_link(out, &tmp).is_err() { fs::copy(out, &tmp)?; }
+            fs::rename(&tmp, &self.file)?;
+            fs::write(&tmp, self.key)?;
+            fs::rename(&tmp, self.file.with_extension("key"))
+        };
+        let result = publish();
+        if result.is_err() { let _ = fs::remove_file(tmp); }
+        result
+    }
+}
+
+/// Cache native code only. Source diagnostics, interface updates, arguments,
+/// working directory, stdin and process environment remain live on every run.
+pub fn compile_run(path: &str, src: &str, link: &Link, out: &std::path::Path) -> Result<(), String> {
+    let cache = RunCache::new(path, src, link);
+    if let Some(entry) = &cache {
+        if entry.restore(out).unwrap_or(false) { return Ok(()); }
+    }
+    compile_c(src, link, out)?;
+    if let Some(entry) = cache { let _ = entry.store(out); }
+    Ok(())
 }
 
 /// The inputs for a program path: a single `x.kl` file (module `main`, plus its sibling
@@ -461,6 +608,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn network_runtime_follows_reachable_code() {
+        let (c, codes) = check_src("fn unused() +net { tcp.listen(0).unwrap() }\nprint(1)\n");
+        assert!(codes.is_empty(), "{:?}", codes);
+        assert!(!emit_c(&c, false).1.net);
+        let (c, codes) = check_src("fn main() { listener := tcp.listen(0).unwrap() }\n");
+        assert!(codes.is_empty(), "{:?}", codes);
+        assert!(emit_c(&c, false).1.net);
+    }
+
+    #[test]
     fn syntax_errors_stop_checking() {
         // a type error after a syntax error is not reported
         let (_, codes) = check_src("fn main() {\n  x := 1 $ 2\n  y := true + 1\n}\n");
@@ -491,7 +648,9 @@ mod tests {
 
     #[test]
     fn std_sources_check_cleanly() {
-        let (_, codes) = check_src("fn main() { }\n");
+        let names = STD_MODULES.join(" ");
+        let (c, codes) = check_src(&format!("// {}\nfn main() {{ }}\n", names));
+        assert_eq!(c.program.sm.files.len(), STD_FILES.len() + 1);
         assert!(codes.is_empty(), "{:?}", codes);
     }
 }

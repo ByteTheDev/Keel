@@ -215,7 +215,7 @@ void rt_Conn__write(KConn *self, KStr data, int64_t *err, KLoc l) {
   }
   int64_t off = 0;
   while (off < data.n) {
-    ssize_t n = send((KSocket)(self->fd1 - 1), (const char *)data.p + off, data.n - off > INT_MAX ? INT_MAX : (int)(data.n - off), MSG_NOSIGNAL);
+    ssize_t n = send((KSocket)(self->fd1 - 1), (const char *)k_str_data(&data) + off, data.n - off > INT_MAX ? INT_MAX : (int)(data.n - off), MSG_NOSIGNAL);
     if (n < 0) {
       if (K_ERROR() == K_INTR) continue;
       *err = K_ERROR();
