@@ -653,8 +653,8 @@ Agents are expected to read `.kli` files instead of sources.
 
 | Command | Does |
 |---|---|
-| `keel build [path] [-o out]` | compile to a native executable (needs an entry point, §10) |
-| `keel run [path] [args...]` | build into a temporary directory and run |
+| `keel build [path] [-o out] [--size]` | compile to a native executable (needs an entry point, §10). `--size` favors smaller binaries |
+| `keel run [path] [args...]` | check, reuse or build native code, and run in a temporary executable location |
 | `keel test [path]` | build every `test` block and contract, run them, print `ok`/`FAIL` lines |
 | `keel check [path] [--json]` | all diagnostics, one per line (`--json`: one JSON object per line) |
 | `keel fmt [paths...] [--check]` | format in place; `--check` lists unformatted files and exits 1 |

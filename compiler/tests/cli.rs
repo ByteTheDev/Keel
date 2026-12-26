@@ -198,3 +198,67 @@ fn ui_serve_answers_json_on_loopback() {
     let _ = child.kill();
     let _ = child.wait();
 }
+
+#[test]
+fn size_build_uses_separate_runtime_and_preserves_checks() {
+    let d = scratch("size");
+    let f = d.join("main.kl");
+    write(&f, "print(42)\nxs := [1, 2]\nprint(xs[2])\n");
+    for size in [false, true] {
+        let exe = d.join(if size { "compact" } else { "normal" });
+        let mut cmd = keel();
+        cmd.arg("build").arg(&f).arg("-o").arg(&exe).env("KEEL_CACHE", &d).env_remove("KEEL_SANITIZE");
+        if size { cmd.arg("--size"); }
+        let (status, _, err) = run(&mut cmd);
+        assert_eq!(status, 0, "{err}");
+        let (status, out, err) = run(&mut Command::new(exe));
+        assert_eq!(status, 101, "{err}");
+        assert_eq!(out, "42\n");
+        assert!(err.contains("index 2 out of range"));
+    }
+    assert_eq!(std::fs::read_dir(&d).unwrap().flatten().filter(|e| e.path().join("core.o").is_file()).count(), 2);
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn run_reuses_native_code_and_invalidates_on_changes() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = scratch("cached-run");
+    let src = d.join("src/main.kl");
+    let helper = d.join("src/helper.kl");
+    let wrapper = d.join("cc");
+    let calls = d.join("calls");
+    write(&src, "print(helper.value(), os.args[1])\n");
+    write(&helper, "fn value() int { 1 }\n");
+    write(&wrapper, "#!/bin/sh\necho cc >> \"$CALLS\"\nexec \"$REAL_CC\" \"$@\"\n");
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let execute = |arg: &str| {
+        let mut cmd = keel();
+        cmd.arg("run").arg(&d).arg(arg).env("KEEL_CACHE", d.join("cache"))
+            .env("KEEL_CC", &wrapper).env("REAL_CC", keel::driver::c_compiler()).env("CALLS", &calls)
+            .env_remove("KEEL_NO_CACHE").env_remove("KEEL_KEEP_C").env_remove("KEEL_SANITIZE").env_remove("KEEL_CWARN");
+        let (status, out, err) = run(&mut cmd);
+        assert_eq!(status, 0, "{err}");
+        out
+    };
+    let count = || std::fs::read_to_string(&calls).unwrap().lines().count();
+    assert_eq!(execute("one"), "1 one\n");
+    let cold = count();
+    assert_eq!(execute("two"), "1 two\n");
+    assert_eq!(count(), cold);
+    write(&helper, "fn value() int { 2 }\n");
+    assert_eq!(execute("three"), "2 three\n");
+    assert_eq!(count(), cold + 1);
+    let bin = std::fs::read_dir(d.join("cache/run")).unwrap().flatten().map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|e| e == "bin")).unwrap();
+    write(&bin, "truncated");
+    assert_eq!(execute("four"), "2 four\n");
+    assert_eq!(count(), cold + 2);
+    write(&d.join("src/helper.c"), "int helper_c(void) { return 1; }\n");
+    assert_eq!(execute("five"), "2 five\n");
+    let with_c = count();
+    assert_eq!(execute("six"), "2 six\n");
+    assert!(count() > with_c);
+    std::fs::remove_dir_all(d).unwrap();
+}

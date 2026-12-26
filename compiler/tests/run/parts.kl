@@ -1,0 +1,53 @@
+// Direct iteration must agree with collecting a Vec, even when the source changes.
+struct Custom { value Str }
+fn Custom.words(self) Vec<Str> { [self.value] }
+
+fn first(s Str) Str {
+  for w in s.words { return w }
+  ""
+}
+
+fn source(mut calls int) Str {
+  calls++
+  "one two three".upper
+}
+
+fn main() {
+  for text in ["", " ", "\n", "\n\n", "\r\n", "a\r\nb\n\nc\r", "  hé\tllo\x0b\x0c!  "] {
+    bytes := text.bytes
+    assert text.bytes.len == bytes.len
+    for i, b in text.bytes { assert b == bytes[i] }
+    words := text.words
+    lines := text.lines
+    assert text.words.len == words.len
+    assert text.lines().len() == lines.len
+    for i, w in text.words { assert w == words[i] }
+    for i, line in text.lines { assert line == lines[i] }
+  }
+  assert "  hé\tllo\x0b\x0c!  ".words == ["hé", "llo", "!"]
+  assert "a\r\nb\n\nc\r".lines == ["a", "b", "", "c"]
+  custom := Custom("two words")
+  assert custom.words.len == 1
+  for item in custom.words { assert item == "two words" }
+  calls := 0
+  assert source(mut calls).words.len == 3
+  saved := []
+  for i, word in source(mut calls).words {
+    if i == 1 { continue }
+    saved.push(word)
+  }
+  assert calls == 2
+  assert saved == ["ONE", "THREE"]
+  assert first("new word".upper) == "NEW"
+  text := "a\nb\nc".upper
+  kept := []
+  for i, line in text.lines {
+    text = "changed"
+    kept.push(line)
+    if i == 1 { break }
+  }
+  assert kept == ["A", "B"]
+  assert text == "changed"
+  for w in own "a b".upper.words { assert w.len == 1 }
+  print("ok")
+}

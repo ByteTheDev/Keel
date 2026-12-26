@@ -100,3 +100,52 @@ fn check_10k_lines_under_a_second() {
     eprintln!("checked {} lines in {:.3}s", lines, t.as_secs_f64());
     assert!(t.as_secs_f64() < budget, "checking {} lines took {:.3}s", lines, t.as_secs_f64());
 }
+
+/// Structural checks run on every CI host, independent of CPU speed and load.
+fn generated(src: &str) -> String {
+    let mut d = Diags::default();
+    let c = check(&[Input::new("perf.kl", src, "main", false)], &mut d);
+    assert!(!d.has_errors(), "{:?}", d.sorted().iter().map(|e| e.render(&c.program.sm)).collect::<Vec<_>>());
+    keel::driver::emit_c(&c, false).0
+}
+
+#[test]
+fn scalar_loop_checks_uniqueness_once() {
+    let c = generated("xs := [1, 2, 3]\nfor i in xs.len { xs[i] += xs[i] + i }\nprint(xs)\n");
+    assert_eq!(c.matches("k_vec_unique(").count(), 1, "{c}");
+    assert!(c.find("k_vec_unique(").unwrap() < c.find("for (int64_t").unwrap());
+    assert!(!c.contains("k_vec_at_mut(") && !c.contains("k_vec_at("), "{c}");
+    assert!(c.contains("k_add_i64("), "arithmetic must still be checked");
+}
+
+#[test]
+fn unsafe_to_hoist_keeps_checks() {
+    for body in ["xs.truncate(1)\nxs[i] += 1", "backup := xs\nxs[i] += 1", "xs[i + 1] += 1"] {
+        let c = generated(&format!("xs := [1, 2, 3]\nfor i in xs.len {{\n{body}\n}}\n"));
+        assert!(c.contains("k_vec_at_mut("), "{c}");
+    }
+}
+
+#[test]
+fn recursive_leaf_has_one_static_box() {
+    let c = generated("enum Tree { Leaf, Node(Tree, Tree) }\nprint(Node(Leaf, Leaf))\n");
+    assert_eq!(c.matches("static const struct { KBox header;").count(), 1, "{c}");
+}
+
+#[test]
+fn small_program_parses_only_required_standard_modules() {
+    let mut d = Diags::default();
+    let c = check(&[Input::new("hello.kl", "print(42)\n", "main", false)], &mut d);
+    assert!(!d.has_errors());
+    let modules: Vec<_> = c.program.sm.files.iter().filter(|f| f.is_std).map(|f| f.module.as_str()).collect();
+    assert_eq!(modules, ["prelude", "io", "math"]);
+}
+
+#[test]
+fn read_only_string_parameter_resolves_storage_once() {
+    let c = generated("fn same(s Str, i int) bool { s[i] == s[i+1] }\nprint(same(\"aa\", 0))\n");
+    assert_eq!(c.matches("k_str_bytes(").count(), 1, "{c}");
+    assert_eq!(c.matches("k_str_at(").count(), 2, "keep both bounds checks");
+    let c = generated("fn change(mut s Str) +io { print(s[0])\ns.push(\"longer text\")\nprint(s[1]) }\ns := \"a\"\nchange(mut s)\n");
+    assert_eq!(c.matches("k_str_bytes(").count(), 2, "a mutation can change storage");
+}

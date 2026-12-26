@@ -1,5 +1,5 @@
 /* Keel runtime: the C side of the language. Generated programs include this header and link
- * core.c (+ net.c, + db.c when the program uses the db module).
+ * core.c (plus net.c and db.c as needed).
  *
  * Conventions
  *  - Every value has a valid all-zero representation (empty string/vec/map, None, variant 0 with
@@ -33,12 +33,21 @@ typedef struct KStrB {
   uint8_t data[];
 } KStrB;
 
-/* A string is a (shared) byte range; b == NULL for literals and the empty string. */
+/* A null external pointer selects inline storage, including the zero value.
+   Inline data moves with the value: never retain a pointer into a temporary. */
+#define K_SMALL 8
 typedef struct KStr {
-  KStrB *b;
-  const uint8_t *p;
+  union { KStrB *b; uint8_t small[K_SMALL]; };
+  const uint8_t *external; /* literals have an external pointer but no buffer */
   int64_t n;
 } KStr;
+
+static inline const uint8_t *k_str_data(const KStr *s) {
+  return s->external ? s->external : s->small;
+}
+static inline KStrB *k_str_buf(const KStr *s) {
+  return s->external ? s->b : NULL;
+}
 
 // Binds an extern declaration to a C symbol. An asm label is used verbatim, so it
 // needs the platform's own symbol prefix ("_" on macOS, nothing on ELF and Win64).
@@ -46,7 +55,7 @@ typedef struct KStr {
 #define K_SYM_STR(x) K_SYM_STR2(x)
 #define K_SYM(name) __asm__(K_SYM_STR(__USER_LABEL_PREFIX__) name)
 
-#define K_STR(lit, len) ((KStr){NULL, (const uint8_t *)(lit), (len)})
+#define K_STR(lit, len) ((KStr){.external = (const uint8_t *)(lit), .n = (len)})
 
 typedef struct KType KType;
 struct KType {
@@ -85,10 +94,10 @@ static inline bool k_rc_release(_Atomic int64_t *rc) {
 }
 
 static inline void k_str_drop(KStr s) {
-  if (s.b && k_rc_release(&s.b->rc)) free(s.b);
+  if (s.external && s.b && k_rc_release(&s.b->rc)) free(s.b);
 }
 static inline KStr k_str_copy(KStr s) {
-  if (s.b) atomic_fetch_add_explicit(&s.b->rc, 1, memory_order_relaxed);
+  if (s.external && s.b) atomic_fetch_add_explicit(&s.b->rc, 1, memory_order_relaxed);
   return s;
 }
 bool k_str_eq(KStr a, KStr b);
@@ -96,12 +105,15 @@ int k_str_cmp(KStr a, KStr b);
 uint64_t k_str_hash(KStr s);
 bool k_str_eq_lit(KStr s, const char *lit, int64_t n);
 void k_str_append(KStr *s, const void *p, int64_t n);
-static inline void k_str_append_str(KStr *s, KStr t) { k_str_append(s, t.p, t.n); }
+static inline void k_str_append_str(KStr *s, KStr t) { k_str_append(s, k_str_data(&t), t.n); }
 KStr k_str_concat(KStr a, KStr b);
 KStr k_str_slice(KStr s, int64_t a, int64_t b, KLoc loc);
-static inline uint8_t k_str_at(KStr s, int64_t i, KLoc loc) {
+/* Valid only while the borrowed string remains in place and unchanged. */
+typedef struct { const uint8_t *data; int64_t n; } KStrView;
+static inline KStrView k_str_bytes(const KStr *s) { return (KStrView){k_str_data(s), s->n}; }
+static inline uint8_t k_str_at(KStrView s, int64_t i, KLoc loc) {
   if ((uint64_t)i >= (uint64_t)s.n) k_panicf(loc, "index %lld out of range for Str of length %lld", (long long)i, (long long)s.n);
-  return s.p[i];
+  return s.data[i];
 }
 char *k_cstr(KStr s); /* malloc'd NUL-terminated copy, for C FFI */
 KStr k_str_from_c(const char *c);
@@ -197,22 +209,22 @@ static inline double k_f2i_chk(double v, double lo, double hi, KLoc l) {
 
 /* ------------------------------------------------------------------ boxes (recursive fields) */
 
+/* Payload follows the header. A negative count marks a static, immutable
+   payloadless variant shared by all occurrences of that leaf. */
 typedef struct KBox {
   _Atomic int64_t rc;
-  int64_t pad_;
-  uint8_t data[];
 } KBox;
 
 KBox *k_box_new(const void *val, int64_t size); /* moves val in */
 static inline void *k_box_get(KBox *b, KLoc l) {
   if (!b) k_panic("internal: empty box", l);
-  return b->data;
+  return b + 1;
 }
 void *k_box_mut(KBox **b, const KType *t);
 void k_box_drop(KBox *b, const KType *t);
 void k_box_take(KBox **b, void *out, const KType *t); /* move out: steal if unique, else copy */
 static inline KBox *k_box_copy(KBox *b) {
-  if (b) atomic_fetch_add_explicit(&b->rc, 1, memory_order_relaxed);
+  if (b && atomic_load_explicit(&b->rc, memory_order_relaxed) >= 0) atomic_fetch_add_explicit(&b->rc, 1, memory_order_relaxed);
   return b;
 }
 
@@ -283,8 +295,8 @@ typedef struct KMapB {
   int64_t used; /* entries used, including removed ones */
   int64_t cap;  /* entry capacity */
   int64_t nidx; /* index slots, power of two */
-  int64_t *idx; /* entry index + 1, 0 = empty */
-  uint8_t *ent; /* entries: {uint64_t hash; uint64_t alive; K; V} */
+  void *idx;    /* entry index + 1, 0 = empty; 32 or 64 bits */
+  uint8_t *ent; /* entries: {uint64_t hash; K; V}, zero hash = removed */
 } KMapB;
 typedef KMapB *KMap;
 
@@ -334,8 +346,12 @@ void k_db_drop(KDb d);
 /* ------------------------------------------------------------------ runtime functions (std) */
 
 void rt__out(int64_t fd, KStr s, KLoc l);
+void k_print_str(int64_t fd, KStr s);
 KStr rt__strerror(int64_t code, KLoc l);
-int64_t rt_Str_len(KStr self, KLoc l);
+static inline int64_t rt_Str_len(KStr self, KLoc l) {
+  (void)l;
+  return self.n;
+}
 int64_t rt__str_find(KStr s, KStr sub, KLoc l);
 int64_t rt_Str_count(KStr self, KStr sub, KLoc l);
 bool rt_Str_starts_with(KStr self, KStr p, KLoc l);
@@ -343,6 +359,12 @@ bool rt_Str_ends_with(KStr self, KStr p, KLoc l);
 KStr rt_Str_trim(KStr self, KLoc l);
 KVec rt_Str_split(KStr self, KStr sep, KLoc l);
 KVec rt_Str_lines(KStr self, KLoc l);
+KVec rt_Str_words(KStr self, KLoc l);
+/* The iterator returns a borrowed slice of self, valid while self is held. */
+bool k_next_word(KStr self, int64_t *pos, KStr *part);
+bool k_next_line(KStr self, int64_t *pos, KStr *part);
+int64_t k_count_words(KStr self);
+int64_t k_count_lines(KStr self);
 KStr rt_Str_upper(KStr self, KLoc l);
 KStr rt_Str_lower(KStr self, KLoc l);
 KStr rt_Str_replace(KStr self, KStr from, KStr to, KLoc l);
@@ -353,8 +375,13 @@ KVec rt_Str_bytes(KStr self, KLoc l);
 void k_str_append(KStr *s, const void *p, int64_t n);
 /* append fast path: the buffer is ours, the string ends at its end and there is room */
 static inline bool k_str_append_fast(KStr *s, const void *p, int64_t n) {
-  KStrB *b = s->b;
-  if (b && b->len + n <= b->cap && s->p + s->n == b->data + b->len &&
+  if (!s->external && n <= K_SMALL - s->n) {
+    if (n) memcpy(s->small + s->n, p, (size_t)n);
+    s->n += n;
+    return true;
+  }
+  KStrB *b = k_str_buf(s);
+  if (b && b->len + n <= b->cap && s->external + s->n == b->data + b->len &&
       atomic_load_explicit(&b->rc, memory_order_acquire) == 1) {
     memcpy(b->data + b->len, p, (size_t)n);
     b->len += n;
@@ -365,13 +392,14 @@ static inline bool k_str_append_fast(KStr *s, const void *p, int64_t n) {
 }
 static inline void rt_Str_push(KStr *self, KStr s, KLoc l) {
   (void)l;
-  if (!k_str_append_fast(self, s.p, s.n)) k_str_append(self, s.p, s.n);
+  if (!k_str_append_fast(self, k_str_data(&s), s.n)) k_str_append(self, k_str_data(&s), s.n);
 }
 static inline void rt_Str_push_byte(KStr *self, uint8_t b, KLoc l) {
   (void)l;
   if (!k_str_append_fast(self, &b, 1)) k_str_append(self, &b, 1);
 }
 
+KVec rt_Vec_fill(int64_t n, const void *x, const KType *T, KLoc l);
 KVec k_vec_push_slow(KVec v, const void *elem, const KType *t);
 /* push: the common case (unique buffer with spare capacity) stays inline */
 static inline void rt_Vec_push(KVec *self, void *x, const KType *T, KLoc l) {
@@ -390,7 +418,11 @@ void rt_Vec_remove(void *out, KVec *self, int64_t i, const KType *T, KLoc l);
 void rt_Vec_clear(KVec *self, const KType *T, KLoc l);
 void rt_Vec_truncate(KVec *self, int64_t n, const KType *T, KLoc l);
 void rt_Vec_extend(KVec *self, KVec other, const KType *T, KLoc l);
-int64_t rt_Slice_len(KSlice self, const KType *T, KLoc l);
+static inline int64_t rt_Slice_len(KSlice self, const KType *T, KLoc l) {
+  (void)T;
+  (void)l;
+  return self.n;
+}
 void k_slice_swap_big(KSlice self, int64_t i, int64_t j, const KType *T);
 static inline void rt_Slice_swap(KSlice self, int64_t i, int64_t j, const KType *T, KLoc l) {
   k_idx(i, self.n, l);
@@ -409,14 +441,20 @@ static inline void rt_Slice_swap(KSlice self, int64_t i, int64_t j, const KType 
 KStr rt__utf8(KSlice b, bool *ok, KLoc l);
 
 KMap rt_Map_new(const KType *K, const KType *V, KLoc l);
-int64_t rt_Map_len(KMap self, const KType *K, const KType *V, KLoc l);
+static inline int64_t rt_Map_len(KMap self, const KType *K, const KType *V, KLoc l) {
+  (void)K; (void)V; (void)l;
+  return k_map_len(self);
+}
 bool rt_Map_contains(KMap self, const void *k, const KType *K, const KType *V, KLoc l);
 void rt_Map_remove(void *out, KMap *self, const void *k, const KType *K, const KType *V, KLoc l);
 KVec rt_Map_keys(KMap self, const KType *K, const KType *V, KLoc l);
 KVec rt_Map_values(KMap self, const KType *K, const KType *V, KLoc l);
 void rt_Map_clear(KMap *self, const KType *K, const KType *V, KLoc l);
 KMap rt_Set_new(const KType *T, KLoc l);
-int64_t rt_Set_len(KMap self, const KType *T, KLoc l);
+static inline int64_t rt_Set_len(KMap self, const KType *T, KLoc l) {
+  (void)T; (void)l;
+  return k_map_len(self);
+}
 bool rt_Set_insert(KMap *self, void *x, const KType *T, KLoc l);
 bool rt_Set_contains(KMap self, const void *x, const KType *T, KLoc l);
 bool rt_Set_remove(KMap *self, const void *x, const KType *T, KLoc l);

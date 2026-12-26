@@ -47,7 +47,7 @@ bool rt_Db__prepare(KDb *self, KStr sql, KStr *err, KLoc l) {
     sqlite3_finalize(d->st);
     d->st = NULL;
   }
-  if (sqlite3_prepare_v2(d->db, (const char *)sql.p, (int)sql.n, &d->st, NULL) != SQLITE_OK) {
+  if (sqlite3_prepare_v2(d->db, (const char *)k_str_data(&sql), (int)sql.n, &d->st, NULL) != SQLITE_OK) {
     k_str_drop(*err);
     *err = k_err(d->db);
     d->st = NULL;
@@ -65,7 +65,7 @@ void rt_Db__bind_null(KDb *self, int64_t i, KLoc l) { sqlite3_bind_null(k_st(*se
 void rt_Db__bind_int(KDb *self, int64_t i, int64_t v, KLoc l) { sqlite3_bind_int64(k_st(*self, l), (int)i, v); }
 void rt_Db__bind_real(KDb *self, int64_t i, double v, KLoc l) { sqlite3_bind_double(k_st(*self, l), (int)i, v); }
 void rt_Db__bind_text(KDb *self, int64_t i, KStr v, KLoc l) {
-  sqlite3_bind_text(k_st(*self, l), (int)i, v.n ? (const char *)v.p : "", (int)v.n, SQLITE_TRANSIENT);
+  sqlite3_bind_text(k_st(*self, l), (int)i, v.n ? (const char *)k_str_data(&v) : "", (int)v.n, SQLITE_TRANSIENT);
 }
 
 int64_t rt_Db__step(KDb *self, KStr *err, KLoc l) {
