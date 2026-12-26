@@ -1423,10 +1423,18 @@ function desktopEvent(kind, id, detail) {
 // ----- window / navigator / location ----------------------------------------------------------
 
 const mediaLists = new Set();
+// Lists with a `change` listener stay alive without a reference from the page, as in browsers.
+const heardMedia = new Set();
 class MediaQueryList extends EventTarget {
   constructor(q) { super(); this.media = q; this._m = N('media_matches', q); }
   get matches() { return this._m; }
   addListener(f) { this.addEventListener('change', f); } removeListener(f) { this.removeEventListener('change', f); }
+  addEventListener(...a) { super.addEventListener(...a); this._keep(); }
+  removeEventListener(...a) { super.removeEventListener(...a); this._keep(); }
+  _keep() {
+    const l = stateOf(this, true).listeners.get('change');
+    if (l && l.length) heardMedia.add(this); else heardMedia.delete(this);
+  }
 }
 const matchMedia = q => { const m = new MediaQueryList(String(q)); mediaLists.add(new WeakRef(m)); return m; };
 
