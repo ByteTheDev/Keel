@@ -90,6 +90,7 @@ whose names contain that text.
 | Platform | State |
 |---|---|
 | Windows x64, NVIDIA RTX 3060, Vulkan | Tests, examples and benchmarks run on hardware |
+| macOS, Apple M6, Metal | Tests, walkthroughs and benchmarks run on hardware; a sample of windows was looked at on a 2x display |
 | Other GPUs on Windows, macOS, Linux | Not run on hardware. CI builds and tests them; GPU tests skip without an adapter |
 | Android, iOS | Not run on a device; CI only compiles them |
 | Web target | Compile-checked. Canvas 2D is drawn in software; no `navigator.gpu` or `gfx` |

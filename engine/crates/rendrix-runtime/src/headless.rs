@@ -296,7 +296,7 @@ impl Headless {
         rendrix_js::canvas_ops::flush_uploads(&engine, &mut self.renderer);
         let mut text = engine.text_borrow();
         self.renderer.render(engine.display_list(), &mut text, &view, (w, h), self.scale);
-        let _ = self.renderer.device().poll(wgpu::PollType::Wait);
+        rendrix_gfx::context::wait_for_gpu(self.renderer.device(), || false);
         t.elapsed()
     }
 

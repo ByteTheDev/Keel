@@ -79,7 +79,7 @@ impl SysState {
             ipc_rx,
             ipc_stops: HashMap::new(),
             instance_lock: None,
-            last_cpu_sample: read_linux_cpu_totals(),
+            last_cpu_sample: read_cpu_totals(),
             monitors_json: "[]".to_string(),
             theme: detect_theme(),
             deep_links,
@@ -181,7 +181,7 @@ fn detect_theme() -> String {
     "unknown".into()
 }
 
-fn read_linux_cpu_totals() -> Option<(u64, u64)> {
+fn read_cpu_totals() -> Option<(u64, u64)> {
     #[cfg(target_os = "linux")]
     {
         let text = fs::read_to_string("/proc/stat").ok()?;
@@ -193,19 +193,29 @@ fn read_linux_cpu_totals() -> Option<(u64, u64)> {
             return Some((idle, total));
         }
     }
+    #[cfg(target_os = "macos")]
+    return crate::sys_macos::cpu_ticks();
+    #[cfg(not(target_os = "macos"))]
     None
 }
 
+fn uptime_seconds() -> Option<f64> {
+    #[cfg(target_os = "macos")]
+    return crate::sys_macos::uptime_seconds();
+    #[cfg(not(target_os = "macos"))]
+    fs::read_to_string("/proc/uptime").ok().and_then(|t| t.split_whitespace().next()?.parse::<f64>().ok())
+}
+
 fn os_info(theme: &str) -> Value {
-    let uptime = fs::read_to_string("/proc/uptime")
-        .ok()
-        .and_then(|t| t.split_whitespace().next()?.parse::<f64>().ok());
+    let uptime = uptime_seconds();
     let hostname = fs::read_to_string("/etc/hostname")
         .ok()
         .map(|s| s.trim().to_string())
         .or_else(|| std::env::var("HOSTNAME").ok())
         .or_else(|| std::env::var("COMPUTERNAME").ok());
     let kernel = fs::read_to_string("/proc/sys/kernel/osrelease").ok().map(|s| s.trim().to_string());
+    #[cfg(target_os = "macos")]
+    let (hostname, kernel) = (crate::sys_macos::hostname().or(hostname), crate::sys_macos::kernel_version().or(kernel));
     let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).ok();
     let endian = if cfg!(target_endian = "little") { "LE" } else { "BE" };
     json!({
@@ -226,7 +236,12 @@ fn os_info(theme: &str) -> Value {
 
 fn cpu_info(state: &mut SysState) -> Value {
     let cores = thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+    #[cfg(target_os = "macos")]
+    let model = crate::sys_macos::cpu_model();
+    #[cfg(not(target_os = "macos"))]
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut model: Option<String> = None;
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut mhz: Option<f64> = None;
     #[cfg(target_os = "linux")]
     if let Ok(text) = fs::read_to_string("/proc/cpuinfo") {
@@ -243,7 +258,9 @@ fn cpu_info(state: &mut SysState) -> Value {
     let load_avg: Option<Vec<f64>> = fs::read_to_string("/proc/loadavg")
         .ok()
         .map(|t| t.split_whitespace().take(3).filter_map(|x| x.parse().ok()).collect());
-    let utilization = match (state.last_cpu_sample, read_linux_cpu_totals()) {
+    #[cfg(target_os = "macos")]
+    let load_avg = crate::sys_macos::load_average().or(load_avg);
+    let utilization = match (state.last_cpu_sample, read_cpu_totals()) {
         (Some((p_idle, p_total)), Some((c_idle, c_total))) if c_total > p_total => {
             state.last_cpu_sample = Some((c_idle, c_total));
             let dt = (c_total - p_total) as f64;
@@ -265,6 +282,30 @@ fn cpu_info(state: &mut SysState) -> Value {
 }
 
 fn memory_info() -> Value {
+    #[cfg(target_os = "macos")]
+    let crate::sys_macos::Memory { total, free, available: avail, swap_total, swap_free, rss } = crate::sys_macos::memory();
+    #[cfg(not(target_os = "macos"))]
+    let (total, free, avail, swap_total, swap_free, rss) = proc_memory();
+    let used = match (total, avail.or(free)) {
+        (Some(t), Some(a)) => Some(t.saturating_sub(a)),
+        _ => None,
+    };
+    json!({
+        "totalBytes": total,
+        "freeBytes": free,
+        "availableBytes": avail,
+        "usedBytes": used,
+        "swapTotalBytes": swap_total,
+        "swapFreeBytes": swap_free,
+        "processRssBytes": rss,
+    })
+}
+
+/// Total, free, available, swap total, swap free and resident bytes, from `/proc`.
+#[cfg(not(target_os = "macos"))]
+#[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+#[allow(clippy::type_complexity)]
+fn proc_memory() -> (Option<u64>, Option<u64>, Option<u64>, Option<u64>, Option<u64>, Option<u64>) {
     let mut total: Option<u64> = None;
     let mut free: Option<u64> = None;
     let mut avail: Option<u64> = None;
@@ -292,22 +333,14 @@ fn memory_info() -> Value {
             }
         }
     }
-    let used = match (total, avail.or(free)) {
-        (Some(t), Some(a)) => Some(t.saturating_sub(a)),
-        _ => None,
-    };
-    json!({
-        "totalBytes": total,
-        "freeBytes": free,
-        "availableBytes": avail,
-        "usedBytes": used,
-        "swapTotalBytes": swap_total,
-        "swapFreeBytes": swap_free,
-        "processRssBytes": rss,
-    })
+    (total, free, avail, swap_total, swap_free, rss)
 }
 
 fn battery_info() -> Value {
+    #[cfg(target_os = "macos")]
+    if let Some(b) = crate::sys_macos::battery() {
+        return b;
+    }
     #[cfg(target_os = "linux")]
     if let Ok(entries) = fs::read_dir("/sys/class/power_supply") {
         for entry in entries.flatten() {
@@ -325,6 +358,19 @@ fn battery_info() -> Value {
 }
 
 fn network_info() -> Value {
+    #[cfg(target_os = "macos")]
+    let (mut interfaces, any_non_loopback_up) = crate::sys_macos::network();
+    #[cfg(not(target_os = "macos"))]
+    let (mut interfaces, any_non_loopback_up) = sysfs_network();
+    interfaces.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    json!({
+        "online": any_non_loopback_up,
+        "interfaces": interfaces,
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn sysfs_network() -> (Vec<Value>, bool) {
     #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut interfaces: Vec<Value> = Vec::new();
     #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
@@ -345,11 +391,7 @@ fn network_info() -> Value {
             interfaces.push(json!({ "name": name, "state": state, "loopback": is_loopback, "rxBytes": rx, "txBytes": tx }));
         }
     }
-    interfaces.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
-    json!({
-        "online": any_non_loopback_up,
-        "interfaces": interfaces,
-    })
+    (interfaces, any_non_loopback_up)
 }
 
 fn disk_info(path: &Path) -> Result<Value, String> {
@@ -418,13 +460,7 @@ pub(crate) fn sys_op(
         "sys_memory" => Ok(Val::Str(memory_info().to_string())),
         "sys_battery" => Ok(Val::Str(battery_info().to_string())),
         "sys_network" => Ok(Val::Str(network_info().to_string())),
-        "sys_uptime" => {
-            let uptime = fs::read_to_string("/proc/uptime")
-                .ok()
-                .and_then(|t| t.split_whitespace().next()?.parse::<f64>().ok())
-                .unwrap_or(0.0);
-            Ok(Val::Num(uptime))
-        }
+        "sys_uptime" => Ok(Val::Num(uptime_seconds().unwrap_or(0.0))),
         "sys_theme" => Ok(Val::Str(state.theme.clone())),
         "sys_monitors" => Ok(Val::Str(state.monitors_json.clone())),
         "sys_idle_ms" => Ok(Val::Null),
