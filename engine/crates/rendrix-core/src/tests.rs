@@ -1341,3 +1341,11 @@ fn retiring_nodes_cancels_pending_video_and_canvas_uploads_before_id_reuse() {
     assert!(retired.contains(&rendrix_gfx::video_image_id(video)));
     assert!(e.take_retired_images().is_empty());
 }
+
+#[test]
+fn a_button_label_is_centred_in_a_taller_button() {
+    let e = engine(r#"<button id="b">Go</button><button id="f">Go</button>"#, "body{margin:0} button{display:block;padding:0;border:0;height:80px;font-size:16px;line-height:20px} #f{display:flex;align-items:flex-start}", 400.0, 300.0);
+    let ys: Vec<f32> = e.display_list().items.iter().filter_map(|i| if let rendrix_gfx::Item::Text(t) = i { Some(t.y) } else { None }).collect();
+    assert!(near(ys[0], 30.0), "{ys:?}");
+    assert!(near(ys[1], 80.0), "a flex button places its label itself: {ys:?}");
+}

@@ -206,13 +206,15 @@ fn drawing_every_frame_reads_nothing_back() {
 
 #[test]
 fn compute_shader_results_can_be_mapped() {
+    // 16 groups of 64 overshoot the 1000 elements. The shader has to skip the rest itself: writes out
+    // of bounds are dropped on Vulkan and land on the last element on Metal, and WebGPU allows both.
     let Some(mut h) = app("") else { return };
     let out = run(
         &mut h,
         &format!(
             "{DEVICE}
              const module = device.createShaderModule({{ code: `@group(0) @binding(0) var<storage, read_write> v: array<u32>;
-               override scale: u32 = 1; @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3u) {{ v[id.x] = v[id.x] * scale + id.x; }}` }});
+               override scale: u32 = 1; @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3u) {{ if (id.x < arrayLength(&v)) {{ v[id.x] = v[id.x] * scale + id.x; }} }}` }});
              const pipeline = await device.createComputePipelineAsync({{ layout: 'auto', compute: {{ module, constants: {{ scale: 3 }} }} }});
              const n = 1000, storage = device.createBuffer({{ size: n * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC, mappedAtCreation: true }});
              new Uint32Array(storage.getMappedRange()).fill(2); storage.unmap();

@@ -13,8 +13,8 @@ runtime, the rendering pipeline and the application platform, and is not trying 
 > **Status: early.** The first end-to-end milestone works on Windows; the web-platform surface is broad but
 > incomplete, and several capabilities are approximations rather than full browser implementations.
 > [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) lists exactly what is supported, partial and missing,
-> and marks ✅ only where there is a test. macOS and Linux are built and tested in CI but have not been
-> manually run with GPU-visible output. Rendrix is not a sandbox for hostile code; see
+> and marks ✅ only where there is a test. macOS has been tested on one Apple silicon Mac; Linux is
+> built and tested in CI but has not been manually run with GPU-visible output. Rendrix is not a sandbox for hostile code; see
 > [docs/SAFETY.md](docs/SAFETY.md).
 
 ```tsx
@@ -112,7 +112,7 @@ CLI: `init`, `dev`, `build`, `run`, `check`, `package`, `render`, `doctor`. Deta
   (each with a runnable example app) and an experimental WebAssembly target (`rendrix-web`) that runs
   the same engine in a browser Worker with the browser's own JS engine.
 
-Known gaps include manual screen-reader and macOS/Linux GPU-visible validation, a WebGL2 fallback run
+Known gaps include manual screen-reader and Linux GPU-visible validation, a WebGL2 fallback run
 in a browser without WebGPU, Service Workers, IndexedDB, and WebGPU in the web target and in workers. Remaining CSS gaps
 include percentage columns in auto-width tables, floats spanning containing blocks, rotated vertical
 glyph runs and mask sizing and positioning. See the [compatibility matrix](docs/COMPATIBILITY.md) for
