@@ -14,6 +14,9 @@ pub enum EditOp {
     Down { shift: bool },
     Home { shift: bool },
     End { shift: bool },
+    /// To the start or end of the whole text.
+    TextStart { shift: bool },
+    TextEnd { shift: bool },
     SelectAll,
     Undo,
     Redo,
@@ -170,6 +173,8 @@ impl Engine {
                 let t = if multiline { self.vertical_target(id, b, up) } else if up { 0 } else { value.len() };
                 (na, nb) = move_caret(t, shift, a);
             }
+            EditOp::TextStart { shift } => (na, nb) = move_caret(0, shift, a),
+            EditOp::TextEnd { shift } => (na, nb) = move_caret(value.len(), shift, a),
             EditOp::SelectAll => {
                 na = 0;
                 nb = value.len();

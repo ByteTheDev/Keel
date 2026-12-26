@@ -30,8 +30,9 @@ impl Fallback for PlatformFallback {
 fn common_fallback() -> &'static [&'static str] {
     &[
         ".SF NS",
-        "Menlo",
+        // RENDRIX: before Menlo, whose monochrome hearts and suns hid the emoji.
         "Apple Color Emoji",
+        "Menlo",
         "Geneva",
         "Arial Unicode MS",
     ]
@@ -43,17 +44,20 @@ fn forbidden_fallback() -> &'static [&'static str] {
 }
 
 fn han_unification(locale: &str) -> &'static [&'static str] {
-    match locale {
-        // Japan
-        "ja" => &["Hiragino Sans"],
-        // Korea
-        "ko" => &["Apple SD Gothic Neo"],
-        // Hong Kong
-        "zh-HK" => &["PingFang HK"],
-        // Taiwan
-        "zh-TW" => &["PingFang TC"],
-        // Simplified Chinese is the default (also catches "zh-CN" for China)
-        _ => &["PingFang SC"],
+    // RENDRIX: macOS reports locales as `ja-JP` and `zh-Hant-TW`, and current versions keep PingFang
+    // in a private format outside the font directories, so each list ends in a family that exists.
+    let has = |part: &str| locale.split(['-', '_']).any(|p| p.eq_ignore_ascii_case(part));
+    if has("ja") {
+        &["Hiragino Sans"]
+    } else if has("ko") {
+        &["Apple SD Gothic Neo"]
+    } else if has("zh") && has("HK") {
+        &["PingFang HK", "Heiti TC"]
+    } else if has("zh") && (has("TW") || has("Hant")) {
+        &["PingFang TC", "Heiti TC"]
+    } else {
+        // Simplified Chinese is the default
+        &["PingFang SC", "Hiragino Sans GB", "Heiti SC"]
     }
 }
 
@@ -70,7 +74,7 @@ fn script_fallback(script: Script, locale: &str) -> &'static [&'static str] {
         Script::Canadian_Aboriginal => &["Euphemia UCAS"],
         Script::Chakma => &["Noto Sans Chakma"],
         Script::Devanagari => &["Devanagari Sangam MN"],
-        Script::Ethiopic => &["Kefa"],
+        Script::Ethiopic => &["Kefa", "Kefa III"],
         Script::Gothic => &["Noto Sans Gothic"],
         Script::Grantha => &["Grantha Sangam MN"],
         Script::Gujarati => &["Gujarati Sangam MN"],

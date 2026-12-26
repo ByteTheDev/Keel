@@ -508,13 +508,24 @@ fn paint_scene(c: &mut canvas::Canvas2D, desc: &SceneFile, w: u32, h: u32) {
     }
     let aspect = w as f32 / h as f32;
     let cam = camera_basis(&desc.camera);
-    // Collect world-space shaded triangles, then paint far-to-near.
+    // Collect world-space shaded triangles, then paint far-to-near. Ordering whole triangles is
+    // only approximate: a far side can sort in front of a near one. So the sides of an opaque solid
+    // that face away, which cannot be seen, are left out.
     let mut tris: Vec<ShadedTri> = Vec::new();
     for m in &desc.meshes {
+        let solid = matches!(m.geo, Geo::Box(_) | Geo::Sphere(_)) && m.mat.color[3] >= 1.0;
+        // A mirroring scale turns the triangles inside out.
+        let mirrored = m.xf.scale.iter().product::<f32>() < 0.0;
         for t in local_tris(&m.geo) {
             let a = model_point(&m.xf, t[0]);
             let b = model_point(&m.xf, t[1]);
             let c3 = model_point(&m.xf, t[2]);
+            if solid {
+                let away = dot(face_normal(a, b, c3), [a[0] - cam.pos[0], a[1] - cam.pos[1], a[2] - cam.pos[2]]) >= 0.0;
+                if away != mirrored {
+                    continue;
+                }
+            }
             let n = model_normal(&m.xf, face_normal(t[0], t[1], t[2]));
             let shade = shade_color(&m.mat, n, desc.light_dir);
             tris.push(ShadedTri {
@@ -762,8 +773,8 @@ fn local_tris(geo: &Geo) -> Vec<[[f32; 3]; 3]> {
             for i in 0..lat {
                 for j in 0..lon {
                     let j1 = (j + 1) % lon;
-                    out.push([pt(i, j), pt(i + 1, j), pt(i + 1, j1)]);
-                    out.push([pt(i, j), pt(i + 1, j1), pt(i, j1)]);
+                    out.push([pt(i, j), pt(i + 1, j1), pt(i + 1, j)]);
+                    out.push([pt(i, j), pt(i, j1), pt(i + 1, j1)]);
                 }
             }
             out
@@ -844,5 +855,53 @@ mod tests {
             (s[0] - 100.0).abs() < 1e-3 && (s[1] - 50.0).abs() < 1e-3,
             "{s:?}"
         );
+    }
+
+    fn painted(d: &SceneFile) -> canvas::Canvas2D {
+        let mut c = canvas::Canvas2D::new(240, 240);
+        paint_scene(&mut c, d, 240, 240);
+        c
+    }
+
+    #[test]
+    fn no_far_side_shows_through_a_box() {
+        for angle in (0..360).step_by(3) {
+            let d = scene(&format!(
+                r#"{{"camera": {{"fovY": 40, "position": [0,0,6], "lookAt": [0,0,0]}},
+                     "meshes": [{{"geo": {{"kind": "box", "size": 2.2}}, "transform": {{"rotEulerDeg": [25,{angle},0]}}}}]}}"#
+            ));
+            let mut c = painted(&d);
+            let (cam, m) = (camera_basis(&d.camera), &d.meshes[0]);
+            for t in local_tris(&m.geo) {
+                let w = t.map(|p| model_point(&m.xf, p));
+                let n = face_normal(w[0], w[1], w[2]);
+                let to_cam = [cam.pos[0] - w[0][0], cam.pos[1] - w[0][1], cam.pos[2] - w[0][2]];
+                // Faces seen edge-on have no inside to look at.
+                if dot(n, norm3(to_cam)) < 0.1 {
+                    continue;
+                }
+                let want = shade_color(&m.mat, n, d.light_dir).map(|v| v * 255.0);
+                let px = w.map(|p| project_point(&d.camera, &cam, to_view(&cam, p), 240, 240, 1.0));
+                let mid = [0, 1].map(|k| (px[0][k] + px[1][k] + px[2][k]) / 3.0);
+                for corner in px {
+                    let at = [0, 1].map(|k| mid[k] + (corner[k] - mid[k]) * 0.7);
+                    let got = c.get_data(at[0] as i32, at[1] as i32, 1, 1);
+                    assert!((0..3).all(|k| (got[k] as f32 - want[k]).abs() < 3.0), "{angle} degrees at {at:?}: {got:?}, expected {want:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_sphere_is_lit_from_the_side_of_the_light() {
+        let d = scene(r#"{"meshes": [{"geo": {"kind": "sphere", "size": 1}}]}"#);
+        for t in local_tris(&d.meshes[0].geo) {
+            let n = face_normal(t[0], t[1], t[2]);
+            let mid = [0, 1, 2].map(|k| t[0][k] + t[1][k] + t[2][k]);
+            // At the poles, one triangle of each pair has no area and so no side.
+            let edge = |k: usize| [0, 1, 2].map(|i| t[k][i] - t[0][i]);
+            let area = cross(edge(1), edge(2));
+            assert!(dot(area, area) < 1e-9 || dot(n, mid) > 0.0, "{t:?} faces inwards");
+        }
     }
 }
