@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Keel programming language</title>
-<meta name="claude:search" content="The home page of Keel, a memory-safe programming language that compiles through C to small native binaries and is designed for AI agents to write in few tokens. It shows a sailboat hull whose keel drops into a deep blue sea, side-by-side Keel and Rust code, token and binary-size bars, a bug-class safety matrix and install commands. A product landing page for a programming language.">
+<meta name="claude:search" content="The home page of Keel, a memory-safe programming language that compiles through C to small native binaries and is designed for AI agents to write in few tokens. It shows an interactive sailboat against an orange sun, side-by-side Keel and Rust code, token and binary-size bars, a bug-class safety matrix and install commands. A product landing page for a programming language.">
 <meta name="description" content="Keel is a native, memory-safe programming language built for AI agents: no GC, no null, no data races, and about a third fewer tokens than Rust or Go.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23000'/%3E%3Cg fill='none' stroke='%23fff' stroke-width='5'%3E%3Ccircle cx='32' cy='13' r='6'/%3E%3Cpath d='M32 19v34M21 24h22M13 34c3 12 11 19 19 19s16-7 19-19'/%3E%3C/g%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@112..125,700..900&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
 <style>
 :root{color-scheme:dark;
 --sky:#070c12;--ink:#f4f7f9;--mute:#a3b3c0;--line:#1d2934;
@@ -62,17 +62,6 @@ nav ul a:hover{color:var(--ink)}
 .term .o{color:var(--pale)}
 .copy{background:rgba(255,255,255,.08);color:var(--foam);border:0;border-radius:8px;min-height:32px;padding:0 12px;font:500 13px Inter,sans-serif;cursor:pointer}
 .copy:hover{background:rgba(255,255,255,.16)}
-.chips{display:none;flex-wrap:wrap;gap:8px;margin-top:20px}
-.chips span{border:1px solid var(--line);border-radius:99px;padding:4px 12px;font-size:14px}
-@media(max-width:900px){.hero .wrap{grid-template-columns:minmax(0,1fr)}}
-@media(max-width:640px){.chips{display:flex}.lbl{display:none}}
-
-/* sea illustration */
-.sea-art{display:block;width:100%;height:auto;min-height:300px;margin-top:-1px}
-.lbl text{font:600 21px Inter,sans-serif;fill:#fff}
-.lbl line{stroke:rgba(255,255,255,.55);stroke-width:1.5}
-.lbl circle{fill:#fff}
-
 /* deep sections */
 .deep{color:var(--foam)}
 .deep p{color:var(--pale)}
@@ -191,6 +180,83 @@ footer .brand{color:#fff;font-size:20px}
 footer ul{display:flex;flex-wrap:wrap;gap:8px 24px;list-style:none;margin:0;padding:0}
 footer a{text-decoration:none}footer a:hover{color:#fff}
 footer .lic{margin-left:auto}
+/* Letterpress and sailcloth */
+:root{color-scheme:light;--sky:#faf6e9;--ink:#102f3b;--mute:#435861;--line:#b6b9af;--red:#ff794d;--code:#091f29;--s1:#102f3b;--s2:#143845;--s3:#102f3b;--s4:#143845;--s5:#102f3b;--foam:#faf6e9;--pale:#bed2d5;--disp:Georgia,"Times New Roman",serif}
+h1,h2,h3,.brand{font-weight:bold;letter-spacing:-.045em}
+h2{font-size:clamp(36px,4vw,56px)}
+nav .wrap{height:76px}
+.brand{font-size:34px;gap:6px}
+.brand svg{width:34px;height:34px;color:#e74e21}
+.btn,.tabs button,.copy{border-radius:5px}
+.btn{transition:transform .2s,box-shadow .2s}
+.btn:hover{transform:translateY(-3px);box-shadow:0 3px currentColor}
+.btn.red{background:#ff7040;color:#10232b}
+.hero{padding-block:clamp(44px,5vw,82px)}
+.hero .wrap{grid-template-columns:1fr 1fr;gap:2vw}
+h1{font-size:clamp(54px,6.25vw,88px);line-height:.99}
+h1 em{color:#d6461b;font-weight:normal}
+.hero p.lead{max-width:27em;line-height:1.55}
+.ver{border:0;padding:0;font:600 12px var(--mono);letter-spacing:.08em;text-transform:uppercase}
+.ver:before{content:"";width:26px;height:2px;background:#de5022}
+.cta .btn{min-height:52px;padding-inline:23px}
+.scene{text-align:center}
+.scene>svg{display:block;width:100%}
+#breeze{display:inline-flex;align-items:center;gap:9px;background:none;color:inherit;border:0;cursor:pointer;font:600 13px var(--mono);padding:12px}
+#breeze:hover,#breeze[aria-pressed=true]{color:#bf3913}
+.wind{opacity:0}
+#pause-scene{background:none;color:inherit;border:1px solid var(--line);border-radius:50%;width:36px;height:36px;cursor:pointer;vertical-align:middle}
+#pause-scene:hover{background:#f2ecda}
+#breeze{vertical-align:middle}
+.sailing .wind{opacity:1}
+@media(prefers-reduced-motion:reduce){#pause-scene{display:none}}
+@media screen and (prefers-reduced-motion:no-preference){
+  .boat{transform-origin:50% 78%;animation:rock 6s ease-in-out infinite}
+  .birds{animation:glide 9s ease-in-out infinite alternate}
+  #sea use{animation:ripple 3s ease-in-out infinite alternate}
+  #sea use:nth-child(n+10){animation-delay:-2s}
+  #sea use:nth-child(n+18){animation-delay:-4s}
+  #sea use:nth-child(n+24){animation-delay:-1s}
+  .sailing .wind{animation:gust 1.6s ease-in-out infinite alternate}
+  .sailing .boat{--heel:3deg;--lift:-6px}
+  .sailing #sea use{--drift:16px}
+  .scene.paused svg *{animation-play-state:paused}
+  .arrived{animation:surface .58s cubic-bezier(.2,.7,.2,1) backwards}
+  .arrived:is(.card,.panel,article):nth-child(2){animation-delay:80ms}
+  .arrived :is(.bars i,.hb i),.seg.arrived{
+    transform-origin:left;animation:measure .85s cubic-bezier(.2,.7,.2,1) backwards
+  }
+  .arrived .hb:nth-child(2) i{animation-delay:100ms}
+  .arrived .hb:nth-child(3) i{animation-delay:200ms}
+  .arrived svg path{stroke-dasharray:1;animation:draw .7s ease-out .1s backwards}
+}
+@keyframes ripple{from{transform:translateX(-5px)}to{transform:translateX(var(--drift,6px))}}
+@keyframes glide{to{transform:translate(30px,-15px)}}
+@keyframes gust{to{transform:translateX(18px);opacity:.35}}
+@keyframes rock{
+  0%,100%{transform:rotate(-1deg)}
+  50%{transform:translateY(var(--lift,-3px)) rotate(var(--heel,1deg))}
+}
+@keyframes surface{from{opacity:0;transform:translateY(16px)}}
+@keyframes measure{from{transform:scaleX(0)}}
+@keyframes draw{from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
+.guarantees{border-block:1px solid var(--ink);background:#f2ecda;padding:23px 5vw}
+.guarantees .wrap{display:flex;justify-content:space-between;font:600 14px var(--mono)}
+.guarantees span:before{content:"✳";color:#d6461b;margin-right:10px}
+main{counter-reset:section;color-scheme:dark}
+.deep{counter-increment:section}
+.deep .wrap:before{content:"0" counter(section) "  /  " attr(data-title);display:block;font:600 13px var(--mono);color:var(--red);letter-spacing:.12em;text-transform:uppercase;margin-bottom:22px}
+.card,.term,.tour article{border-radius:6px}
+@media(max-width:900px){
+.hero .wrap{grid-template-columns:1fr;gap:22px}
+.scene{width:min(100%,480px);margin:auto}
+.guarantees .wrap{display:grid;grid-template-columns:1.3fr 1fr;gap:14px;font-size:clamp(10px,2.6vw,14px)}
+.guarantees span:before{margin-right:4px}
+}
+@media(max-width:540px){
+h1{font-size:13vw}
+.cta .btn{font-size:14px;padding-inline:14px}
+nav .wrap{height:64px}
+}
 </style>
 </head>
 <body>
@@ -219,81 +285,54 @@ footer .lic{margin-left:auto}
 <header class="band hero" id="top">
   <div class="wrap">
     <div>
-      <a class="ver" href="https://github.com/ByteTheDev/Keel/releases/latest"><b>v0.1.1</b> Windows installer, Linux and macOS</a>
-      <h1>A native language built for AI agents to write.</h1>
-      <p class="lead">Keel is memory safe like Rust and compiles through C to small native binaries. The same programs take about a third fewer tokens than Rust or Go, and every compiler error carries its own fix.</p>
-      <div class="chips"><span>No garbage collector</span><span>No null</span><span>No data races</span><span>Effects in every signature</span></div>
+      <a class="ver" href="https://github.com/ByteTheDev/Keel/releases/latest">Keel v0.1.1 ↗</a>
+      <h1>Native code.<br>Built for<br><em>AI agents.</em></h1>
+      <p class="lead">Keel is a memory-safe programming language that compiles to small native binaries. In 30 benchmark tasks, Keel uses about a third fewer tokens than Rust or Go. Every compiler error comes with a fix.</p>
       <div class="cta">
-        <a class="btn red" href="#install">Install Keel</a>
-        <a class="btn ghost" href="https://github.com/ByteTheDev/Keel/blob/main/AGENT_GUIDE.md">Read the agent guide</a>
+        <a class="btn red" href="#install">Install Keel ↓</a>
+        <a class="btn ghost" href="https://github.com/ByteTheDev/Keel/blob/main/AGENT_GUIDE.md">Agent guide ↗</a>
       </div>
     </div>
-    <div class="term" aria-label="Example Keel program">
-      <div class="top"><span>dupes.kl</span><span>keel run dupes.kl &lt; notes.txt</span></div>
-      <pre data-lang="keel">seen := {}
-for w in input.words { seen[w.lower] += 1 }
-for w, n in seen { if n &gt; 1 { print(w, n) } }</pre>
+    <div class="scene">
+      <svg viewBox="0 0 580 470" aria-hidden="true" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round">
+        <defs>
+          <pattern id="hatch" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(32)"><path d="M0 0V5" stroke-width="2"/></pattern>
+          <pattern id="sun" width="6" height="7" patternUnits="userSpaceOnUse"><path d="M0 2H6" stroke="#f45d32" stroke-width="5"/></pattern>
+          <path id="gull" d="M0 0q12 -4 19 7 6 -10 20 -9 -13 2 -19 12Q12 1 0 0" fill="currentColor"/>
+          <path id="swell" d="M0 0q14 -8 28 0t28 0" stroke-width="2.4"/>
+        </defs>
+        <circle cx="350" cy="212" r="157" fill="url(#sun)" stroke="none"/>
+        <g class="birds"><use href="#gull" transform="translate(65 149) rotate(-12)"/><use href="#gull" transform="translate(123 109) scale(.72) rotate(8)"/><use href="#gull" transform="translate(139 166) scale(.5)"/></g>
+        <g class="wind" stroke-width="2"><path d="M428 135h103a10 10 0 1 0 -10 -10M462 143h83M486 151h28a8 8 0 1 1 -8 8M45 231h75a8 8 0 1 0 -8 -8M70 239h37"/></g>
+        <g class="boat" stroke-width="3">
+          <path d="M97 340 282 48l191 285M282 35v310"/>
+          <path d="M281 37q-26 -14 -69 6 26 -2 69 14Z" fill="#f45d32" stroke="none"/>
+          <path d="M272 79Q203 224 126 310Q197 287 272 300Z" fill="#faf6e9"/>
+          <path d="M272 79Q246 224 154 302L126 310Q203 224 272 79" fill="url(#hatch)" stroke-width="1.4"/>
+          <path d="M291 62Q428 184 446 290L291 301Z" fill="#faf6e9"/>
+          <path d="M291 62Q391 179 399 293L446 290Q428 184 291 62" fill="url(#hatch)" stroke-width="1.5"/>
+          <path d="M291 125Q349 161 369 199M291 189Q363 211 388 238M291 250Q365 258 398 269M272 186q-23 1 -60 19M272 245q-41 -1 -97 14" stroke-width="1.2"/>
+          <path d="M288 308 451 296" stroke-width="5"/>
+          <path d="M169 340 236 316 358 310 403 334" fill="#faf6e9"/>
+          <path d="M252 324l98 -5 9 8 -125 6Z" fill="currentColor"/>
+          <path d="M72 329Q263 349 497 320L450 367 145 376Q103 363 72 329Z" fill="currentColor"/>
+          <path d="M92 339Q279 358 482 329" stroke="#faf6e9"/>
+          <path d="M129 361Q315 374 464 350L444 372 148 382Z" fill="#f45d32"/>
+          <g fill="#faf6e9" stroke="none"><circle cx="180" cy="354" r="4"/><circle cx="199" cy="355" r="4"/><circle cx="218" cy="356" r="4"/></g>
+        </g>
+        <path d="M20 369H560V456H20Z" fill="#faf6e9" stroke="none"/>
+        <g id="sea"></g>
+      </svg>
+      <button id="breeze" aria-pressed="false"><svg width="21" height="18" viewBox="0 0 24 20" stroke="currentColor" fill="none" stroke-width="1.7" stroke-linecap="round"><path d="M2 6h11a2.5 2.5 0 1 0 -2.5 -2.5M5 10h15a2.5 2.5 0 1 0 -2.5 -2.5M1 14h12a2.5 2.5 0 1 1 -2.5 2.5"/></svg><span>Catch the wind</span></button>
+      <button id="pause-scene" aria-label="Pause illustration" title="Pause illustration">Ⅱ</button>
     </div>
   </div>
 </header>
-
-<svg class="sea-art" viewBox="0 60 1600 540" preserveAspectRatio="xMidYMid slice" role="img" aria-label="A sailboat hull at the waterline with its keel reaching down into deep water, labelled with Keel's guarantees">
-  <defs>
-    <linearGradient id="g-water" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2a7fb3"/><stop offset="1" stop-color="#0f4c75"/></linearGradient>
-    <linearGradient id="g-top" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#d9e3ea"/></linearGradient>
-    <linearGradient id="g-bottom" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e5383b"/><stop offset="1" stop-color="#8f1c22"/></linearGradient>
-    <linearGradient id="g-fin" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#b0262b"/><stop offset=".55" stop-color="#e5383b"/><stop offset="1" stop-color="#7d171c"/></linearGradient>
-    <linearGradient id="g-ray" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".18"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
-    <clipPath id="g-under"><rect x="0" y="232" width="1600" height="368"/></clipPath>
-  </defs>
-  <g fill="#fff" opacity=".55"><circle cx="90" cy="90" r="1.5"/><circle cx="240" cy="140" r="1"/><circle cx="380" cy="80" r="1.2"/><circle cx="1300" cy="100" r="1.5"/><circle cx="1440" cy="170" r="1"/><circle cx="1530" cy="80" r="1.2"/><circle cx="640" cy="190" r="1"/><circle cx="1260" cy="200" r="1"/><circle cx="160" cy="200" r="1.2"/><circle cx="1100" cy="70" r="1"/></g>
-  <!-- water -->
-  <rect x="0" y="232" width="1600" height="368" fill="url(#g-water)"/>
-  <rect x="0" y="232" width="1600" height="8" fill="#5aa7d3" opacity=".6"/>
-  <g fill="url(#g-ray)">
-    <polygon points="180,240 260,240 120,600 -20,600"/>
-    <polygon points="420,240 470,240 420,600 300,600"/>
-    <polygon points="1260,240 1330,240 1520,600 1380,600"/>
-    <polygon points="1440,240 1480,240 1640,600 1570,600"/>
-  </g>
-  <g stroke="#ffffff" stroke-opacity=".35" stroke-width="2" fill="none" stroke-linecap="round">
-    <path d="M40 252c20-6 40-6 60 0M150 262c16-5 32-5 48 0M1320 256c20-6 40-6 60 0M1460 270c14-4 28-4 42 0M240 300c12-4 24-4 36 0"/>
-  </g>
-  <!-- shadow of hull in water -->
-  <ellipse cx="830" cy="560" rx="260" ry="16" fill="#03111e" opacity=".28"/>
-  <!-- rudder -->
-  <path d="M592 246 L606 246 L622 378 Q604 386 586 378 Z" fill="url(#g-fin)"/>
-  <!-- keel fin + bulb -->
-  <path d="M770 262 L900 262 L872 488 L800 488 Z" fill="url(#g-fin)"/>
-  <path d="M736 492 Q760 470 838 470 Q932 472 962 492 Q932 514 838 514 Q760 514 736 492 Z" fill="#9e2126"/>
-  <path d="M752 488 Q790 474 850 476 Q920 478 946 490 Q900 482 850 482 Q790 482 752 488 Z" fill="#ff7a7c" opacity=".55"/>
-  <!-- hull underwater (antifouling) -->
-  <path d="M520 232 L1150 232 Q1132 262 1060 274 Q900 290 760 284 Q620 278 560 258 Q532 248 520 232 Z" fill="url(#g-bottom)"/>
-  <!-- topsides -->
-  <path d="M500 150 L1210 132 Q1180 190 1150 232 L520 232 Q506 196 500 150 Z" fill="url(#g-top)"/>
-  <path d="M520 220 L1157 220 L1150 232 L520 232 Z" fill="#0b3a5c"/>
-  <path d="M500 150 L1210 132 L1208 140 L501 158 Z" fill="#e5383b"/>
-  <!-- cabin -->
-  <path d="M700 146 L960 140 Q990 140 1004 126 L1010 116 Q900 104 760 112 Q720 116 700 146 Z" fill="#ffffff"/>
-  <path d="M790 118 L840 116 L838 128 L788 130 Z M860 115 L910 114 L908 126 L858 127 Z" fill="#0b3a5c"/>
-  <!-- mast stub and rail -->
-  <rect x="868" y="40" width="8" height="72" fill="#c9d4dc"/>
-  <path d="M876 40 L1180 128" stroke="#c9d4dc" stroke-width="2"/>
-  <path d="M520 132 L1180 116" stroke="#c9d4dc" stroke-width="2" opacity=".6"/><path d="M560 132v16M700 128v16M840 125v16M980 121v16M1120 118v16" stroke="#c9d4dc" stroke-width="2" opacity=".6"/>
-  <!-- reflection band -->
-  <g clip-path="url(#g-under)" opacity=".2"><path d="M520 232 L1150 232 L1130 250 L540 250 Z" fill="#fff"/></g>
-  <!-- labels -->
-  <g class="lbl">
-    <line x1="880" y1="320" x2="1010" y2="320"/><circle cx="880" cy="320" r="5"/><text x="1022" y="327">No garbage collector</text>
-    <line x1="872" y1="400" x2="1080" y2="400"/><circle cx="872" cy="400" r="5"/><text x="1092" y="407">No data races</text>
-    <line x1="790" y1="360" x2="560" y2="360"/><circle cx="790" cy="360" r="5"/><text x="548" y="367" text-anchor="end">No null</text>
-    <line x1="742" y1="492" x2="560" y2="492"/><circle cx="742" cy="492" r="5"/><text x="548" y="499" text-anchor="end">Effects in every signature</text>
-  </g>
-</svg>
+<div class="guarantees"><div class="wrap"><span>No garbage collector</span><span>No null</span><span>No data races</span><span>Explicit effects</span></div></div>
 
 <main>
 <section class="band deep d1" id="code">
-  <div class="wrap">
+  <div class="wrap" data-title="Code comparison">
     <div class="head">
       <h2>Word counts in 125 tokens instead of 189.</h2>
       <p>Word frequency, from the 30-task benchmark. Both versions produce identical output. Keel drops the imports, type annotations, ownership sigils and <code>main</code> that an agent would otherwise pay for on every line.</p>
@@ -346,7 +385,7 @@ fn main() {
 </section>
 
 <section class="band deep d2" id="tokens">
-  <div class="wrap">
+  <div class="wrap" data-title="Token usage">
     <div class="head">
       <h2>Fewer tokens than Rust on all 30 tasks.</h2>
       <p>Thirty realistic programs, from CSV reports to Dijkstra and worker pools, written in all three languages with the same algorithm and counted with the o200k tokenizer. Keel is smaller than Go on 29 of them; <code>nbody</code>, which is mostly float literals, is the exception.</p>
@@ -362,7 +401,7 @@ fn main() {
 </section>
 
 <section class="band deep d3" id="safety">
-  <div class="wrap">
+  <div class="wrap" data-title="Safety">
     <div class="head">
       <h2>Ten bug classes. Keel stops every one.</h2>
       <p>Each bug was written once per language, and the program prints <code>BUG</code> if it gets through. Keel rejects five at compile time, makes two impossible to write and stops the last three at run time. Release Rust misses four; Go misses seven.</p>
@@ -378,7 +417,7 @@ fn main() {
 </section>
 
 <section class="band deep d4" id="speed">
-  <div class="wrap">
+  <div class="wrap" data-title="Performance">
     <div class="head">
       <h2>As fast as Go, with no garbage collector.</h2>
       <p>Keel generates C and hands it to <code>cc -O2</code>. Over 14 timed tasks it matches Go and runs 1.7× slower than Rust, and its binaries are 30 to 55 times smaller than either.</p>
@@ -401,7 +440,7 @@ fn main() {
 </section>
 
 <section class="band deep d5" id="agents">
-  <div class="wrap">
+  <div class="wrap" data-title="Agent diagnostics">
     <div class="loop">
       <div>
         <h2>Errors an agent can fix in one step.</h2>
@@ -432,7 +471,7 @@ fn main() {
 </section>
 
 <section class="band deep d5" id="tour" style="padding-top:0">
-  <div class="wrap">
+  <div class="wrap" data-title="Language tour">
     <div class="head">
       <h2>The whole language fits in one short guide.</h2>
       <p>Ownership without lifetimes, errors without exceptions, and side effects you can read off a signature. Each idea is one or two rules.</p>
@@ -442,7 +481,7 @@ fn main() {
 </section>
 
 <section class="band deep d5" id="install" style="border-top:1px solid rgba(255,255,255,.07)">
-  <div class="wrap inst">
+  <div class="wrap inst" data-title="Install">
     <div>
       <h2>Install in one line.</h2>
       <p style="margin-top:18px;font-size:17px">The Windows installer needs no administrator rights and brings its own C compiler and SQLite. On Linux and macOS, Keel uses the C compiler you already have.</p>
@@ -487,6 +526,31 @@ fn main() {
 <script>
 {
 const esc = s => s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+
+// Stagger short rows of waves beneath the hull.
+const sea = document.querySelector('#sea');
+[9, 8, 6, 3].forEach((count, row) => {
+  for (let i = 0; i < count; i++) {
+    const wave = document.createElementNS(sea.namespaceURI, 'use');
+    wave.setAttribute('href', '#swell');
+    wave.setAttribute('x', 290 - count * 28 + i * 56);
+    wave.setAttribute('y', 369 + row * 17);
+    sea.append(wave);
+  }
+});
+const pauseScene = document.querySelector('#pause-scene');
+pauseScene.addEventListener('click', () => {
+  const paused = pauseScene.closest('.scene').classList.toggle('paused');
+  pauseScene.textContent = paused ? '▶' : 'Ⅱ';
+  pauseScene.title = paused ? 'Play illustration' : 'Pause illustration';
+  pauseScene.setAttribute('aria-label', pauseScene.title);
+});
+const breeze = document.querySelector('#breeze');
+breeze.addEventListener('click', () => {
+  const active = breeze.closest('.scene').classList.toggle('sailing');
+  breeze.setAttribute('aria-pressed', String(active));
+  breeze.querySelector('span').textContent = active ? 'Calm the sea' : 'Catch the wind';
+});
 
 /* syntax colouring */
 const KW = {
@@ -567,6 +631,21 @@ document.getElementById('copy-inst').addEventListener('click', async e => {
   catch { btn.textContent = 'Select and copy'; }
   setTimeout(() => btn.textContent = 'Copy', 1600);
 });
+
+// Animate on first entry only. Content stays visible without the observer.
+if ('IntersectionObserver' in window) {
+  const reveal = new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      entry.target.classList.add('arrived');
+      reveal.unobserve(entry.target);
+    }
+  });
+  document.querySelectorAll('.steps svg path').forEach(path => path.setAttribute('pathLength', '1'));
+  document.querySelectorAll(
+    '.head, .card, .big > div, .row, .seg, .panel, .steps li, .res, .tour article, .inst'
+  ).forEach(element => reveal.observe(element));
+}
 }
 </script>
 </body>
