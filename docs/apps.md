@@ -25,16 +25,17 @@ keel app setup
 ```
 
 This clones Rendrix at the revision this Keel was tested with into `~/.keel/rendrix` (or
-`$KEEL_HOME/rendrix`), applies Keel's patch (`tools/rendrix/keel.patch`), installs the Rendrix
-CLI's npm packages and builds the runtime with Cargo. It needs git, Node 18 or later and Rust;
-the first build takes several minutes. On Linux the runtime build needs the ALSA, udev and
-xkbcommon development packages (`libasound2-dev libudev-dev libxkbcommon-dev` on Debian and
-Ubuntu). `keel app setup --force` starts again from a fresh download.
+`$KEEL_HOME/rendrix`), installs the Rendrix CLI's npm packages and builds the runtime with Cargo.
+It needs git, Rust, and Node 18 or later or [Bun](https://bun.sh); the first build takes several
+minutes. On Linux the runtime build needs the ALSA, udev and xkbcommon development packages
+(`libasound2-dev libudev-dev libxkbcommon-dev` on Debian and Ubuntu). After updating Keel, run
+`keel app setup` again to move to the revision the new Keel was tested with. `keel app setup
+--force` starts again from a fresh download.
 
-The patch is small: the runtime passes the `KEEL_BACKEND` environment variable to the page as
-`globalThis.__KEEL_BACKEND__`, so every run can put the backend on a free port. The Rendrix
-repository itself is not changed. Keel also works with an unpatched Rendrix: the front end then
-reads the backend's address from `ui/keel.json`, which `keel app` writes before each build.
+Rendrix is used unmodified. `keel app` passes the backend's address in the `KEEL_BACKEND`
+environment variable, so every run can use a free port, and the front end reads it with
+`rendrix.env`. A Rendrix without that API (0.6.6 and earlier) also works: the front end then reads
+the address from `ui/keel.json`, which `keel app` writes before each build.
 
 Keel looks for Rendrix in this order:
 
@@ -44,7 +45,7 @@ Keel looks for Rendrix in this order:
 | `~/.keel/rendrix` | the copy `keel app setup` made |
 | `rendrix` on PATH | for example from `npm install -g @renasine-studios/rendrix` |
 
-`keel app doctor` shows which one is used, whether it has Keel's patch, and runs `rendrix doctor`.
+`keel app doctor` shows which one is used and its revision, and runs `rendrix doctor`.
 
 ## Commands
 
@@ -56,7 +57,7 @@ Keel looks for Rendrix in this order:
 | `keel app build [dir]` | `dist/<name>-backend` and `dist/<name>.rdxapp` |
 | `keel app package [dir]` | A standalone app in `dist/<name>/` (below) |
 | `keel app check [dir]` | `keel check` on the backend and `rendrix check` on the front end |
-| `keel app setup [--force]` | Download, patch and build Rendrix |
+| `keel app setup [--force]` | Download or update Rendrix and build it |
 | `keel app doctor [dir]` | Which Rendrix is used, and `rendrix doctor` |
 
 The backend's own tests run with `keel test`, as in any Keel project.
@@ -134,8 +135,12 @@ refresh().catch(e => console.error(e instanceof KeelError ? e.message : e));
 `keel.get`, `keel.post`, `keel.put` and `keel.delete` send a JSON body when given one, parse a
 JSON reply and throw `KeelError` (with `status` and the backend's `error` message) on a non-2xx
 status. Everything else is Rendrix: see its documentation (`rendrix docs`) for the DOM, CSS and
-native APIs it supports. `ui/rendrix.json` must keep `"permissions": { "network": true }`, which
-lets `fetch` reach the backend.
+native APIs it supports. `ui/rendrix.json` must keep two permissions: `"network": true` lets
+`fetch` reach the backend, and `"env_read": ["KEEL_BACKEND"]` lets `keel.ts` read its address.
+
+An app whose `rendrix.json` has no `env_read` (made by an earlier Keel) still runs with `keel app dev` and `keel app run`. To let its
+package use another port when its own is taken, add the `env_read` permission and copy
+`ui/src/keel.ts` from a new app.
 
 ## Packaging
 

@@ -43,7 +43,7 @@ engine and GPU renderer (no browser, no Electron). An app is a Keel project with
 project in `ui/`.
 
 ```sh
-keel app setup                 # once: download Rendrix, patch it for Keel, build it (~/.keel/rendrix)
+keel app setup                 # once: download Rendrix and build it (~/.keel/rendrix)
 keel app new my-app && cd my-app
 keel app dev                   # opens the window; edits to src/*.kl or ui/ reload
 keel app package               # dist/my-app/: one launcher, the backend and the front end

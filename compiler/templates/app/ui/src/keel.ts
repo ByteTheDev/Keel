@@ -1,15 +1,21 @@
 // The front end's side of the Keel backend (src/*.kl in the project root). `keel app dev` and
-// `keel app run` start the backend on 127.0.0.1 and tell this module where: the Keel build of
-// Rendrix passes KEEL_BACKEND to the page; otherwise keel.json, which keel writes next to
-// rendrix.json before every build, names it.
+// `keel app run` start the backend on 127.0.0.1 and tell this module where in the KEEL_BACKEND
+// environment variable (rendrix.json permits reading only that one). When it is not set,
+// keel.json, which keel writes next to rendrix.json before every build, names the address.
+
+import { env } from "rendrix";
 
 let base: Promise<string> | null = null;
 
 /** The backend's address, such as `http://127.0.0.1:7070`. */
 export function backend(): Promise<string> {
   base ??= (async () => {
-    const injected = (globalThis as { __KEEL_BACKEND__?: unknown }).__KEEL_BACKEND__;
-    if (typeof injected === "string" && injected) return injected;
+    try {
+      const url = env.get("KEEL_BACKEND");
+      if (url) return url;
+    } catch {
+      // not permitted, or a Rendrix without rendrix.env: use keel.json
+    }
     try {
       const res = await fetch("keel.json");
       const cfg = (await res.json()) as { backend?: string };

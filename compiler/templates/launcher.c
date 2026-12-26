@@ -1,7 +1,11 @@
 // The launcher of a packaged Keel app, written by `keel app package`: starts the backend
 // ({{name}}-backend) on a free port on 127.0.0.1, opens the front end ({{name}}-ui) with
 // KEEL_BACKEND naming that port, and stops the backend when the window closes.
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE // _POSIX_C_SOURCE alone hides INADDR_LOOPBACK on macOS
+#else
 #define _POSIX_C_SOURCE 200809L
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
