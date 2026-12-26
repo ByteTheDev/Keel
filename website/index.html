@@ -173,7 +173,7 @@ render(
               <div class="layer layer-host">Rendrix engine: DOM · CSS · layout · GPU · QuickJS</div>
             </figure>
           </div>
-          <p class="stack-note">These are layers, not file sizes. The measured artifacts are a bare Windows runtime of roughly 15–16 MB under the current release profile and, historically, a ~13.8 MB packaged app under an older profile; no like-for-like size, memory or startup comparison has been measured.</p>
+          <p class="stack-note">These are layers, not file sizes. The measured artifacts are a bare Windows runtime of 24,641,216 bytes (23.5 MiB, 2026-12-21) under the current release profile and, historically, a ~13.8 MB packaged app under an older profile; no like-for-like size, memory or startup comparison has been measured.</p>
         </div>
       </section>
 
@@ -229,7 +229,7 @@ render(
                 Runtime executable, the <code>.rdxapp</code> JSON, an 8-byte little-endian length, then the
                 <code>RENDRAPP</code> marker.
               </p>
-              <p class="stage-result">Writes <code>dist/my-app.exe</code> (bare Windows runtime roughly 15–16 MB under the current release profile).</p>
+              <p class="stage-result">Writes <code>dist/my-app.exe</code> (bare Windows runtime 24,641,216 bytes / 23.5 MiB under the current release profile).</p>
             </div>
           </div>
         </div>
@@ -324,7 +324,7 @@ rendrix run</code></pre>
               <p>
                 <code>rendrix build</code> type-checks and writes a <code>.rdxapp</code> bundle;
                 <code>rendrix package</code> writes one standalone executable (bare Windows runtime
-                roughly 15–16 MB under the current release profile), with optional <code>--sign</code>
+                24,641,216 bytes / 23.5 MiB under the current release profile), with optional <code>--sign</code>
                 and <code>--installer nsis</code>;
                 <code>rendrix run</code> launches it.
               </p>

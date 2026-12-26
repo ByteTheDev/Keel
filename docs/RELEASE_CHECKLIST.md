@@ -5,11 +5,12 @@ automated: see [RELEASING.md](RELEASING.md). This file is only the list of hardw
 do, and nothing below has been executed yet.
 
 CI (`.github/workflows/ci.yml`) already builds and tests all three desktop targets:
-`cargo test --workspace --exclude rendrix-gfx` plus the `rendrix-gfx` suite run serially
-(because concurrent headless device creation intermittently segfaults on Linux), a release
-`rendrix-runtime` build, and the CLI suite run on Windows, macOS and Linux (Linux installs
-windowing/clipboard libs and software Vulkan). CI does not run `npm run e2e`, `npm run wpt`,
-or the Solid adapter tests.
+the engine suites in `gpu`/`dom` shards on all three OSes (the GPU-heavy suites run serially on
+Linux, because concurrent headless device creation intermittently segfaults there), a release
+`rendrix-runtime` build with its size budget, and the CLI suite on Windows (Linux installs
+windowing/clipboard libs and software Vulkan). The `adapters` job also runs the framework-adapter
+suites and `node scripts/e2e.mjs --all` (except `app-3d`) on Windows. CI does not run
+`npm run wpt`.
 What CI does **not** do is run the app on macOS/Linux hardware with GPU-visible output — the
 compatibility matrix keeps describing those platforms as CI-tested but not manually verified until the
 steps below are executed and recorded. Nothing here has been run yet.
