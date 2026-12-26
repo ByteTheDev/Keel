@@ -5,6 +5,7 @@
   "window": { "title": "{{name}}", "width": 560, "height": 640 },
   "permissions": {
     "network": true,
+    "env_read": ["KEEL_BACKEND"],
     "fs_read": [],
     "fs_write": [],
     "notifications": false,

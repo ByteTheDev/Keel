@@ -142,7 +142,7 @@ fn app_new_scaffolds_a_backend_and_a_rendrix_front_end() {
         assert!(app.join(f).is_file(), "missing {}", f);
     }
     let cfg = std::fs::read_to_string(app.join("ui/rendrix.json")).unwrap();
-    assert!(cfg.contains("\"name\": \"todo-app\"") && cfg.contains("\"network\": true"), "{}", cfg);
+    assert!(cfg.contains("\"name\": \"todo-app\"") && cfg.contains("\"network\": true") && cfg.contains("\"env_read\": [\"KEEL_BACKEND\"]"), "{}", cfg);
     assert!(!std::fs::read_to_string(app.join("src/main.kl")).unwrap().contains("{{"));
     // the backend checks and its tests pass
     let (code, out, err) = run(keel().arg("test").arg(&app));

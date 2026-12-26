@@ -4,9 +4,9 @@
 //! The Keel program is the native backend: `ui.serve` answers HTTP on 127.0.0.1. Rendrix
 //! (TypeScript on its own DOM, CSS and GPU renderer) is the front end and calls the backend
 //! through `ui/src/keel.ts`. These commands build both, start the backend on a free port, tell
-//! the front end where it is (the `KEEL_BACKEND` environment variable, which Keel's build of
-//! Rendrix exposes to the page, and `ui/keel.json`, which any Rendrix reads as an asset) and
-//! open the window.
+//! the front end where it is (the `KEEL_BACKEND` environment variable, which the page
+//! reads with `rendrix.env`, and `ui/keel.json`, for a Rendrix without that API) and open the
+//! window.
 use std::io::Write;
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -21,16 +21,17 @@ pub const USAGE: &str = "usage: keel app <command> [dir] [flags]
   build [dir]                write dist/<name>-backend and dist/<name>.rdxapp
   package [dir]              a standalone app in dist/<name>/: run dist/<name>/<name>
   check [dir]                type-check the backend and the front end
-  setup [--force]            download Rendrix, patch it for Keel and build it (into ~/.keel/rendrix)
+  setup [--force]            download or update Rendrix and build it (into ~/.keel/rendrix)
   doctor [dir]               show which Rendrix is used and check the project
 dir defaults to '.'. `keel run <dir>` on an app is `keel app run <dir>`.
 Environment: KEEL_RENDRIX (a Rendrix checkout, its rendrix.mjs or a rendrix executable),
 KEEL_HOME (default ~/.keel), KEEL_PORT (the backend port; default: a free one).";
 
-/// The Rendrix revision `keel app setup` downloads, and the patch it applies.
+/// The Rendrix revision `keel app setup` downloads: the one this Keel was tested with.
 const RENDRIX_GIT: &str = "https://github.com/ByteTheDev/Rendrix";
-const RENDRIX_REV: &str = "f52163f75643bb1f164f006492f56acd610aa3c0";
-const RENDRIX_PATCH: &str = include_str!("../../tools/rendrix/keel.patch");
+const RENDRIX_REV: &str = "a179f97583d12187c3d0b24179b51b368a21861d";
+/// The files earlier Keels patched in that download; `setup` may overwrite them.
+const RENDRIX_PATCHED: [&str; 2] = ["engine/crates/rendrix-js/src/host.rs", "engine/crates/rendrix-js/src/prelude/web.js"];
 
 const T_MAIN_KL: &str = include_str!("../templates/app/src/main.kl");
 const T_MAIN_TEST_KL: &str = include_str!("../templates/app/src/main.test.kl");
@@ -230,13 +231,6 @@ impl Rendrix {
         let c = self.checkout.as_ref()?.join("engine").join("target");
         [c.join("release").join(&exe), c.join("debug").join(&exe)].into_iter().find(|p| p.is_file())
     }
-
-    /// Whether this is Keel's patched build (it passes KEEL_BACKEND to the page).
-    fn patched(&self) -> bool {
-        self.checkout.as_ref().is_some_and(|c| {
-            std::fs::read_to_string(c.join("engine/crates/rendrix-js/src/prelude/web.js")).is_ok_and(|s| s.contains("__KEEL_BACKEND__"))
-        })
-    }
 }
 
 fn home_dir() -> Option<PathBuf> {
@@ -256,8 +250,12 @@ fn cli_in(checkout: &Path) -> PathBuf {
     checkout.join("packages").join("cli").join("bin").join("rendrix.mjs")
 }
 
+/// What runs the Rendrix CLI: `KEEL_NODE`, else Node, else Bun when only Bun is installed.
 fn node() -> PathBuf {
-    std::env::var_os("KEEL_NODE").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("node"))
+    if let Some(p) = std::env::var_os("KEEL_NODE") {
+        return PathBuf::from(p);
+    }
+    PathBuf::from(if on_path("node").is_none() && on_path("bun").is_some() { "bun" } else { "node" })
 }
 
 fn on_path(name: &str) -> Option<PathBuf> {
@@ -306,7 +304,7 @@ fn find_rendrix() -> Option<Rendrix> {
 
 fn need_rendrix() -> Rendrix {
     find_rendrix().unwrap_or_else(|| {
-        die("Rendrix, which draws Keel app front ends, is not installed.\nRun `keel app setup` to download and build it (needs git, Node 18+ and Rust), or set KEEL_RENDRIX to a Rendrix checkout.")
+        die("Rendrix, which draws Keel app front ends, is not installed.\nRun `keel app setup` to download and build it (needs git, Node 18+ or Bun, and Rust), or set KEEL_RENDRIX to a Rendrix checkout.")
     })
 }
 
@@ -507,9 +505,6 @@ fn launch(app: &App, dev: bool, extra: &[String]) -> ! {
     write_keel_json(&app.ui, &url);
     let mut backend = start_backend(&exe, port).unwrap_or_else(|e| die(&e));
     info(&format!("backend on {}", url));
-    if !r.patched() {
-        info(&format!("this Rendrix ({}) is not Keel's build, so the front end finds the backend through ui/keel.json", r.from));
-    }
 
     let ui = app.ui.display().to_string();
     let mut args: Vec<&str> = vec![if dev { "dev" } else { "run" }, &ui];
@@ -588,7 +583,7 @@ fn build_cmd(app: &App) -> ! {
 }
 
 /// The port a packaged app's backend uses when it is free: fixed per app name, from 20000 to
-/// 59999, so that a front end built by a Rendrix without KEEL_BACKEND still finds it.
+/// 59999, so that a front end that cannot read KEEL_BACKEND still finds it.
 fn default_port(name: &str) -> u16 {
     let mut h: u32 = 2166136261;
     for b in name.bytes() {
@@ -615,6 +610,20 @@ fn check_cmd(app: &App) -> ! {
 
 // ---------------------------------------------------------------------------------------------
 // keel app package
+
+/// Compiles the launcher of the app `name` to `out`.
+fn compile_launcher(name: &str, port: u16, out: &Path) -> Result<(), String> {
+    let src = T_LAUNCHER.replace("{{name}}", name).replace("{{port}}", &port.to_string());
+    let tmp = std::env::temp_dir().join(format!("keel-launcher-{}.c", std::process::id()));
+    std::fs::write(&tmp, src).map_err(|e| e.to_string())?;
+    let mut args: Vec<String> = vec!["-std=c11".into(), "-O2".into(), "-o".into(), out.display().to_string(), tmp.display().to_string()];
+    if cfg!(windows) {
+        args.extend(["-lws2_32".into(), "-mwindows".into()]);
+    }
+    let res = crate::driver::run_cc(&args);
+    let _ = std::fs::remove_file(&tmp);
+    res
+}
 
 fn package_cmd(app: &App) -> ! {
     let r = need_rendrix();
@@ -645,16 +654,7 @@ fn package_cmd(app: &App) -> ! {
     }
     // the launcher: starts the backend, opens the front end, stops the backend when it closes
     let launcher = crate::driver::exe_path(&out.join(&app.name).display().to_string());
-    let src = T_LAUNCHER.replace("{{name}}", &app.name).replace("{{port}}", &port.to_string());
-    let tmp = std::env::temp_dir().join(format!("keel-launcher-{}.c", std::process::id()));
-    std::fs::write(&tmp, src).unwrap_or_else(|e| die(&e.to_string()));
-    let mut args: Vec<String> = vec!["-std=c11".into(), "-O2".into(), "-o".into(), launcher.display().to_string(), tmp.display().to_string()];
-    if cfg!(windows) {
-        args.extend(["-lws2_32".into(), "-mwindows".into()]);
-    }
-    let res = crate::driver::run_cc(&args);
-    let _ = std::fs::remove_file(&tmp);
-    if let Err(e) = res {
+    if let Err(e) = compile_launcher(&app.name, port, &launcher) {
         die(&format!("cannot compile the launcher: {}", e));
     }
     println!("packaged {}", out.display());
@@ -676,6 +676,12 @@ fn run_step(what: &str, c: &mut Command) {
     }
 }
 
+/// The trimmed output of `git -C dir args`, or None when it fails.
+fn git_out(dir: &Path, args: &[&str]) -> Option<String> {
+    let out = Command::new("git").arg("-C").arg(dir).args(args).stderr(Stdio::null()).output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
 fn setup_cmd(rest: &[String]) -> ! {
     let force = rest.iter().any(|a| a == "--force");
     if let Some(f) = rest.iter().find(|a| *a != "--force") {
@@ -692,18 +698,19 @@ fn setup_cmd(rest: &[String]) -> ! {
         std::fs::create_dir_all(keel_home()).unwrap_or_else(|e| die(&e.to_string()));
         run_step(&format!("downloading Rendrix into {}", dir.display()), Command::new("git").args(["clone", "--filter=blob:none", "--no-checkout", RENDRIX_GIT]).arg(&dir));
         run_step(&format!("checking out {}", &RENDRIX_REV[..10]), Command::new("git").arg("-C").arg(&dir).args(["checkout", "--quiet", RENDRIX_REV]));
+    } else if git_out(&dir, &["rev-parse", "HEAD"]).as_deref() != Some(RENDRIX_REV) {
+        // a download made by another Keel: move it to this one's revision, keeping anyone's edits
+        let changed = git_out(&dir, &["diff", "--name-only", "HEAD"]).unwrap_or_default();
+        if let Some(f) = changed.lines().find(|f| !RENDRIX_PATCHED.contains(f)) {
+            die(&format!("{} has local changes ({}); undo them, or run `keel app setup --force` to start again from a fresh download", dir.display(), f));
+        }
+        run_step("downloading the new Rendrix revision", Command::new("git").arg("-C").arg(&dir).args(["fetch", "--quiet", "origin", RENDRIX_REV]));
+        run_step(&format!("checking out {}", &RENDRIX_REV[..10]), Command::new("git").arg("-C").arg(&dir).args(["checkout", "--quiet", "--force", RENDRIX_REV]));
     }
-    // Keel's patch: the page can read the backend address the launcher passes (KEEL_BACKEND)
-    let patch = keel_home().join("rendrix-keel.patch");
-    std::fs::write(&patch, RENDRIX_PATCH).unwrap_or_else(|e| die(&e.to_string()));
-    let applied = Command::new("git").arg("-C").arg(&dir).args(["apply", "--reverse", "--check"]).arg(&patch).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
-    if applied {
-        info("Keel's patch is already applied");
-    } else {
-        run_step("applying Keel's patch to Rendrix", Command::new("git").arg("-C").arg(&dir).arg("apply").arg(&patch));
-    }
+    // the CLI's npm packages: npm when it is there, else Bun, which also runs the CLI
     let npm = if cfg!(windows) { "npm.cmd" } else { "npm" };
-    run_step("installing the Rendrix CLI's packages (npm install)", Command::new(npm).current_dir(&dir).args(["install", "--no-audit", "--no-fund"]));
+    let (pm, args): (&str, &[&str]) = if on_path("npm").is_none() && on_path("bun").is_some() { ("bun", &["install", "--no-save"]) } else { (npm, &["install", "--no-audit", "--no-fund"]) };
+    run_step(&format!("installing the Rendrix CLI's packages ({} install)", pm.trim_end_matches(".cmd")), Command::new(pm).current_dir(&dir).args(args));
     run_step(
         "building the Rendrix runtime (cargo build --release; the first build takes several minutes)",
         Command::new("cargo").current_dir(&dir).args(["build", "--release", "-p", "rendrix-runtime", "--manifest-path", "engine/Cargo.toml"]),
@@ -718,7 +725,16 @@ fn doctor_cmd(rest: &[String]) -> ! {
     match find_rendrix() {
         Some(r) => {
             println!("rendrix   {} (from {})", r.pre.first().cloned().unwrap_or_else(|| r.program.display().to_string()), r.from);
-            println!("keel patch {}", if r.patched() { "applied: the page gets KEEL_BACKEND" } else { "not applied: the page reads ui/keel.json" });
+            if let Some(rev) = r.checkout.as_deref().and_then(|c| git_out(c, &["rev-parse", "HEAD"])) {
+                let note = if rev == RENDRIX_REV {
+                    "the revision this Keel was tested with".to_string()
+                } else if r.from == "keel app setup" {
+                    format!("this Keel was tested with {}; run `keel app setup` to update", &RENDRIX_REV[..10])
+                } else {
+                    format!("this Keel was tested with {}", &RENDRIX_REV[..10])
+                };
+                println!("revision  {} ({})", rev.get(..10).unwrap_or(&rev), note);
+            }
             let st = r.cmd(&["doctor"]).status();
             if !matches!(st, Ok(s) if s.success()) {
                 bad += 1;
@@ -763,5 +779,15 @@ mod tests {
         let p = default_port("todo");
         assert_eq!(p, default_port("todo"));
         assert!((20000..60000).contains(&p));
+    }
+
+    #[test]
+    fn launcher_compiles_on_this_platform() {
+        let out = crate::driver::exe_path(&std::env::temp_dir().join(format!("keel-launcher-test-{}", std::process::id())).display().to_string());
+        let res = compile_launcher("todo", 20000, &out);
+        let built = out.is_file();
+        let _ = std::fs::remove_file(&out);
+        assert_eq!(res, Ok(()));
+        assert!(built);
     }
 }
