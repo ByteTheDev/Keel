@@ -32,6 +32,13 @@ keyword_enum!(
     /// `scrollbar-width`: the overlay scrollbar's thickness, or `none` to hide it.
     ScrollbarWidth { Auto => "auto", Thin => "thin", None => "none" } default Auto);
 keyword_enum!(
+    /// `mask-mode`: whether the mask image contributes its alpha channel or its luminance.
+    MaskMode { MatchSource => "match-source", Alpha => "alpha", Luminance => "luminance" } default MatchSource);
+keyword_enum!(
+    /// `mask-origin` / `mask-clip`: reference box for mask positioning and clipping.
+    MaskBox { BorderBox => "border-box", PaddingBox => "padding-box", ContentBox => "content-box" } default BorderBox);
+
+keyword_enum!(
     /// `background-attachment`: `fixed` positions the background against the viewport.
     BackgroundAttachment { Scroll => "scroll", Fixed => "fixed", Local => "local" } default Scroll);
 
@@ -253,7 +260,7 @@ keyword_enum!(
     TextWrapStyle { Auto => "auto", Balance => "balance", Pretty => "pretty", Stable => "stable" } default Auto);
 
 keyword_enum!(Display {
-    None => "none", Block => "block", Inline => "inline", InlineBlock => "inline-block",
+    None => "none", Block => "block", FlowRoot => "flow-root", Inline => "inline", InlineBlock => "inline-block",
     Flex => "flex", InlineFlex => "inline-flex", Grid => "grid", InlineGrid => "inline-grid", Contents => "contents",
     Table => "table", InlineTable => "inline-table", TableCaption => "table-caption",
     TableColumnGroup => "table-column-group", TableColumn => "table-column",
@@ -994,20 +1001,39 @@ pub struct AnimationSpec {
     pub fill: FillMode,
 }
 
-/// `writing-mode`. Text and box layout stay horizontal; the vertical values orient range inputs
-/// and select the logical axes of `inline-size`, `block-size`, `cqi` and `cqb`.
+/// `writing-mode`. Selects the inline and block axes for text layout, glyph rotation,
+/// range inputs, `inline-size`, `block-size`, `cqi`, and `cqb`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum WritingMode {
     #[default]
     HorizontalTb,
     VerticalRl,
     VerticalLr,
+    SidewaysRl,
+    SidewaysLr,
 }
 
 impl WritingMode {
     pub fn is_vertical(self) -> bool {
         self != Self::HorizontalTb
     }
+
+    pub fn is_rl(self) -> bool {
+        matches!(self, Self::VerticalRl | Self::SidewaysRl)
+    }
+
+    pub fn is_sideways(self) -> bool {
+        matches!(self, Self::SidewaysRl | Self::SidewaysLr)
+    }
+}
+
+/// `text-orientation`. Controls glyph orientation within vertical writing modes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TextOrientation {
+    #[default]
+    Mixed,
+    Upright,
+    Sideways,
 }
 
 /// `direction`. Currently orients range inputs only (text direction comes from the bidi algorithm).
@@ -1021,6 +1047,7 @@ pub enum Direction {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ComputedStyle {
     pub writing_mode: WritingMode,
+    pub text_orientation: TextOrientation,
     pub direction: Direction,
     // box tree
     pub display: Display,
@@ -1156,6 +1183,12 @@ pub struct ComputedStyle {
     pub mask_position: (Dim, Dim),
     /// `mask-size`.
     pub mask_size: BackgroundSize,
+    /// `mask-mode`.
+    pub mask_mode: MaskMode,
+    /// `mask-origin`.
+    pub mask_origin: MaskBox,
+    /// `mask-clip`.
+    pub mask_clip: MaskBox,
     /// `mask-image` as a gradient (a `url()` mask is `mask_image`).
     pub mask_gradient: Option<BackgroundImage>,
     /// `font-variation-settings`: variable-font axis values (tag, value). Inherited.
@@ -1381,6 +1414,7 @@ impl Default for ComputedStyle {
             word_spacing: 0.0,
             text_align: TextAlign::Start,
             writing_mode: WritingMode::HorizontalTb,
+            text_orientation: TextOrientation::Mixed,
             direction: Direction::Ltr,
             text_decoration: TextDecoration::default(),
             text_transform: TextTransform::None,
@@ -1392,6 +1426,9 @@ impl Default for ComputedStyle {
             mask_repeat: BackgroundRepeat::Repeat,
             mask_position: (Dim::Percent(0.0), Dim::Percent(0.0)),
             mask_size: BackgroundSize::Auto,
+            mask_mode: MaskMode::MatchSource,
+            mask_origin: MaskBox::BorderBox,
+            mask_clip: MaskBox::BorderBox,
             mask_gradient: None,
             font_variations: Vec::new(),
             view_transition_name: None,
@@ -1507,6 +1544,7 @@ impl ComputedStyle {
     pub fn inherit_from(parent: &ComputedStyle) -> ComputedStyle {
         ComputedStyle {
             writing_mode: parent.writing_mode,
+            text_orientation: parent.text_orientation,
             direction: parent.direction,
             color: parent.color,
             font_family: parent.font_family.clone(),
