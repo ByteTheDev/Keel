@@ -383,7 +383,11 @@ impl Session {
 
     /// The system's light or dark appearance: `prefers-color-scheme` and `rendrix.sys.theme()`.
     pub fn set_dark(&mut self, dark: bool) {
-        self.js.host.borrow_mut().sys_state.theme = if dark { "dark" } else { "light" }.into();
+        // The browser build has no `rendrix.sys`.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.js.host.borrow_mut().sys_state.theme = if dark { "dark" } else { "light" }.into();
+        }
         let changed = self.engine.borrow().dark != dark;
         self.engine.borrow_mut().set_dark(dark);
         if changed {
