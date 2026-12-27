@@ -15,7 +15,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
       rel="stylesheet"
-      href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@75..125,400..700&family=JetBrains+Mono:wght@400;500&display=swap"
     />
     <link rel="alternate" type="text/plain" href="llms.txt" title="Documentation index for agents" />
     <link rel="stylesheet" href="styles.css" />
@@ -36,15 +36,27 @@
           <span class="brand-name">Rendrix</span>
         </a>
         <nav class="nav-links" aria-label="Primary">
-          <a href="#files">Source</a>
-          <a href="#ship">Packaging</a>
+          <a href="#apps">Apps</a>
+          <a href="#code">Code</a>
           <a href="#engine">Engine</a>
-          <a href="#quick-start">Quick start</a>
-          <a href="documentation.html">Docs</a>
+          <a href="#speed">Speed</a>
           <a href="#status">Status</a>
+          <a href="documentation.html">Docs</a>
         </nav>
         <a class="nav-github" href="https://github.com/ByteTheDev/Rendrix" target="_blank" rel="noopener">GitHub</a>
-        <a class="btn btn-solid btn-small" href="#quick-start">Install</a>
+        <a class="btn btn-solid btn-small" href="#quick-start">Get started</a>
+        <details class="nav-menu">
+          <summary>Menu</summary>
+          <nav aria-label="Menu">
+          <a href="#apps">Apps</a>
+          <a href="#code">Code</a>
+          <a href="#engine">Engine</a>
+          <a href="#speed">Speed</a>
+          <a href="#status">Status</a>
+          <a href="documentation.html">Docs</a>
+          <a href="https://github.com/ByteTheDev/Rendrix" target="_blank" rel="noopener">GitHub</a>
+          </nav>
+        </details>
       </div>
     </header>
 
@@ -59,7 +71,7 @@
               <p>A rendering engine and app runtime that draws your TSX and CSS directly on the GPU. No Chromium, Electron or WebView. Early alpha.</p>
               <div class="actions">
                 <a class="btn btn-solid" href="#quick-start">Start building</a>
-                <a class="btn btn-line" href="https://www.npmjs.com/package/@renasine-studios/rendrix" target="_blank" rel="noopener">Install from npm</a>
+                <a class="btn btn-line" href="#apps">See what it draws</a>
               </div>
             </div>
             <div class="shot" data-shot>
@@ -78,47 +90,96 @@
         </div>
       </section>
 
-      <section id="files" class="section">
-        <div class="wrap two">
+      <section id="apps" class="section apps" data-app="dashboard">
+        <div class="wrap">
           <header class="section-head">
-            <h2>An ordinary web project, with no browser under it.</h2>
-            <p class="section-lede">An <code>index.html</code>, a <code>styles.css</code> and TSX that builds DOM nodes directly.</p>
-            <div class="rows">
-            <article class="row">
-              <h3>TypeScript/TSX and CSS</h3>
-              <p>
-                A normal web-style project is type-checked and transpiled to ES modules. JSX
-                from <code>rendrix/jsx-runtime</code> builds real DOM nodes directly — there is
-                no virtual DOM and no compile-time markup subset.
-              </p>
-            </article>
-            <article class="row">
-              <h3>QuickJS and a real DOM</h3>
-              <p>
-                The modules run in embedded QuickJS against a real DOM. Click, key and wheel
-                input from a winit window drives capture and bubble events back into JS, so
-                observers, forms and editing work the way you expect.
-              </p>
-            </article>
-            <article class="row">
-              <h3>GPU drawing</h3>
-              <p>
-                Rendrix resolves the CSS cascade, lays out a box tree with flexbox, grid and
-                block, builds a display list, and draws it directly to the window with wgpu.
-              </p>
-            </article>
-          </div>
+            <h2>Seven apps to start from.</h2>
+            <p class="section-lede">Each one is a working template with its own theme and bundled fonts: drag the tickets, search the logs, vote in the poll. Rendrix drew every screenshot on this page.</p>
           </header>
-          <div class="editor">
+          <div class="pills" id="app-tabs" role="tablist" aria-label="App templates">
+            <button type="button" role="tab" id="app-dashboard" aria-controls="shot-dashboard" aria-selected="true" tabindex="0" data-template="dashboard">Dashboard</button>
+            <button type="button" role="tab" id="app-music" aria-controls="shot-music" aria-selected="false" tabindex="-1" data-template="music">Music</button>
+            <button type="button" role="tab" id="app-kanban" aria-controls="shot-kanban" aria-selected="false" tabindex="-1" data-template="kanban">Kanban</button>
+            <button type="button" role="tab" id="app-notes" aria-controls="shot-notes" aria-selected="false" tabindex="-1" data-template="notes">Notes</button>
+            <button type="button" role="tab" id="app-chat" aria-controls="shot-chat" aria-selected="false" tabindex="-1" data-template="chat">Chat</button>
+            <button type="button" role="tab" id="app-console" aria-controls="shot-console" aria-selected="false" tabindex="-1" data-template="console">Console</button>
+            <button type="button" role="tab" id="app-settings" aria-controls="shot-settings" aria-selected="false" tabindex="-1" data-template="settings">Settings</button>
+          </div>
+          <div class="screen">
+            <div role="tabpanel" id="shot-dashboard" aria-labelledby="app-dashboard" tabindex="0"><img src="assets/shots/dashboard.webp" width="1920" height="1200" alt="Shop takings: a red band says £2,677 taken by 3 pm, above hourly bars, best sellers and stock to reorder" loading="lazy" decoding="async" /></div>
+            <div role="tabpanel" id="shot-music" aria-labelledby="app-music" tabindex="0" hidden><img src="assets/shots/music.webp" width="1920" height="1200" alt="A record shelf of eight drawn sleeves, a track list by side, and an aluminium hi-fi player" data-later loading="lazy" decoding="async" /></div>
+            <div role="tabpanel" id="shot-kanban" aria-labelledby="app-kanban" tabindex="0" hidden><img src="assets/shots/kanban.webp" width="1920" height="1200" alt="A bicycle workshop board on yellow, with white job tickets in four columns" data-later loading="lazy" decoding="async" /></div>
+            <div role="tabpanel" id="shot-notes" aria-labelledby="app-notes" tabindex="0" hidden><img src="assets/shots/notes.webp" width="1920" height="1200" alt="Notes listed by date on the left, and a note about kitchen shelves open on a white page" data-later loading="lazy" decoding="async" /></div>
+            <div role="tabpanel" id="shot-chat" aria-labelledby="app-chat" tabindex="0" hidden><img src="assets/shots/chat.webp" width="1920" height="1200" alt="A rowing club’s messages: a cobalt inbox, a yellow poll about Saturday and the conversation" data-later loading="lazy" decoding="async" /></div>
+            <div role="tabpanel" id="shot-console" aria-labelledby="app-console" tabindex="0" hidden><img src="assets/shots/console.webp" width="1920" height="1200" alt="A log viewer with level filters, a chart of volume over time and rows of log lines" data-later loading="lazy" decoding="async" /></div>
+            <div role="tabpanel" id="shot-settings" aria-labelledby="app-settings" tabindex="0" hidden><img src="assets/shots/settings.webp" width="1920" height="1200" alt="Backup preferences: a list of folders, how often to back up and how long to keep old versions" data-later loading="lazy" decoding="async" /></div>
+          </div>
+          <div class="codeblock app-cmd">
+            <pre><code>rendrix init my-app <span id="app-cmd">--template dashboard</span></code></pre>
+            <button type="button" class="copy" aria-label="Copy the command for this template">Copy</button>
+          </div>
+          <div class="plain">
+            <h3>Or start with less.</h3>
+            <p>Nine small templates, each showing one thing. Most follow the system’s light or dark setting.</p>
+          </div>
+          <ul class="plain-list">
+            <li><img src="assets/shots/plain-app.webp" width="960" height="640" alt="The starter app: Hello, Rendrix, and a green Count button" loading="lazy" decoding="async" /><h4>Hello</h4><p>A heading, a button and one file to edit</p><code>--template app</code></li>
+            <li><img src="assets/shots/plain-form.webp" width="960" height="640" alt="A supper club booking form with name, email, evening, seats and food" loading="lazy" decoding="async" /><h4>Form</h4><p>A booking form that checks each field</p><code>--template form</code></li>
+            <li><img src="assets/shots/plain-list-detail.webp" width="960" height="640" alt="A list of houseplants beside the care notes for a Swiss cheese plant" loading="lazy" decoding="async" /><h4>List and detail</h4><p>Search a list, or move through it with the arrow keys</p><code>--template list-detail</code></li>
+            <li><img src="assets/shots/plain-database.webp" width="960" height="640" alt="A table of things lent out, with who has them and since when" loading="lazy" decoding="async" /><h4>Database</h4><p>Add and remove rows in SQLite</p><code>--template database</code></li>
+            <li><img src="assets/shots/plain-service.webp" width="960" height="640" alt="A local address with two logged POST requests below it" loading="lazy" decoding="async" /><h4>Local server</h4><p>Answers HTTP requests and logs each one</p><code>--template service</code></li>
+            <li><img src="assets/shots/plain-utility.webp" width="960" height="640" alt="Three bars for processor, memory and battery" loading="lazy" decoding="async" /><h4>System monitor</h4><p>Processor, memory and battery, updated live</p><code>--template utility</code></li>
+            <li><img src="assets/shots/plain-3d.webp" width="960" height="640" alt="Red, blue, yellow and green toy blocks on a wooden table" loading="lazy" decoding="async" /><h4>3D scene</h4><p>Toy blocks on a table that you drag to turn</p><code>--template 3d</code></li>
+            <li><img src="assets/shots/plain-webgpu.webp" width="960" height="640" alt="Fanned cream, orange and teal paper triangles on dark teal" loading="lazy" decoding="async" /><h4>WebGPU</h4><p>A render loop with your own shaders</p><code>--template webgpu</code></li>
+            <li><img src="assets/shots/plain-shader-playground.webp" width="960" height="640" alt="Shader code beside a yellow page whose text ripples" loading="lazy" decoding="async" /><h4>Shader playground</h4><p>Edit a shader and watch it bend real elements</p><code>--template shader-playground</code></li>
+          </ul>
+        </div>
+      </section>
+
+      <section id="code" class="section">
+        <div class="wrap">
+          <header class="section-head">
+            <h2>Write it like a web page. Get a native window.</h2>
+            <p class="section-lede">JSX returns real DOM nodes. There is no virtual DOM, so you change the page by changing the node.</p>
+          </header>
+          <div class="source">
+            <div class="editor">
               <div class="editor-bar">
-                <div class="tabs" role="tablist" aria-label="Source files">
-                  <button type="button" role="tab" id="tab-html" aria-controls="panel-html" aria-selected="true" tabindex="0">index.html</button>
+                <div class="tabs" id="file-tabs" role="tablist" aria-label="Source files">
+                  <button type="button" role="tab" id="tab-ts" aria-controls="panel-ts" aria-selected="true" tabindex="0">main.tsx</button>
                   <button type="button" role="tab" id="tab-css" aria-controls="panel-css" aria-selected="false" tabindex="-1">styles.css</button>
-                  <button type="button" role="tab" id="tab-ts" aria-controls="panel-ts" aria-selected="false" tabindex="-1">main.tsx</button>
+                  <button type="button" role="tab" id="tab-html" aria-controls="panel-html" aria-selected="false" tabindex="-1">index.html</button>
                 </div>
                 <button type="button" class="copy" data-copy-active aria-label="Copy the file shown in this editor">Copy</button>
               </div>
-              <div role="tabpanel" id="panel-html" aria-labelledby="tab-html" class="panel" tabindex="0"><pre><code id="code-html" data-lang="html">&lt;!doctype html&gt;
+              <div role="tabpanel" id="panel-ts" aria-labelledby="tab-ts" class="panel" tabindex="0"><pre><code data-lang="ts">import { render } from "rendrix/jsx-runtime";
+
+let clicks = 0;
+const label = (&lt;p&gt;No clicks yet.&lt;/p&gt;) as HTMLParagraphElement;
+
+const count = () =&gt; {
+  label.textContent = `Clicked ${++clicks} times.`;
+};
+
+render(
+  &lt;main&gt;
+    &lt;h1&gt;Hello, Rendrix&lt;/h1&gt;
+    {label}
+    &lt;button onClick={count}&gt;Click me&lt;/button&gt;
+  &lt;/main&gt;,
+  document.getElementById("root")!,
+);</code></pre></div>
+              <div role="tabpanel" id="panel-css" aria-labelledby="tab-css" class="panel" tabindex="0" hidden><pre><code data-lang="css">html, body { margin: 0; background: #0b1020; color: #fff; }
+#root { display: grid; place-items: center; height: 100vh; }
+main { text-align: center; }
+h1 { margin: 0; font-size: 52px; letter-spacing: -0.03em; }
+p { margin: 12px 0 26px; font-size: 17px; color: #bcd4ff; }
+button {
+  padding: 13px 24px; border: 0; border-radius: 99px;
+  background: linear-gradient(110deg, #bcd4ff, #ff9a66);
+  color: #0b1020; font-size: 15px; font-weight: 700;
+}</code></pre></div>
+              <div role="tabpanel" id="panel-html" aria-labelledby="tab-html" class="panel" tabindex="0" hidden><pre><code data-lang="html">&lt;!doctype html&gt;
 &lt;html&gt;
   &lt;head&gt;
     &lt;link rel="stylesheet" href="styles.css" /&gt;
@@ -128,110 +189,68 @@
     &lt;script type="module" src="src/main.tsx"&gt;&lt;/script&gt;
   &lt;/body&gt;
 &lt;/html&gt;</code></pre></div>
-              <div role="tabpanel" id="panel-css" aria-labelledby="tab-css" class="panel" tabindex="0" hidden><pre><code id="code-css" data-lang="css">html, body { margin: 0; background: #000000; color: #ffffff; }
-#root { display: flex; align-items: center; justify-content: center; height: 100vh; }
-h1 { font-size: 48px; font-weight: 700; color: #ffffff; }
-p { font-size: 16px; color: #a1a1aa; }
-button { padding: 12px 20px; border-radius: 4px; font-size: 14px; font-weight: 700; background: #ffffff; color: #000000; cursor: pointer; }</code></pre></div>
-              <div role="tabpanel" id="panel-ts" aria-labelledby="tab-ts" class="panel" tabindex="0" hidden><pre><code id="code-ts" data-lang="ts">import { render } from "rendrix/jsx-runtime";
-
-let clicks = 0;
-const label = (&lt;p&gt;No clicks yet.&lt;/p&gt;) as HTMLParagraphElement;
-
-render(
-  &lt;main&gt;
-    &lt;h1&gt;Hello, Rendrix&lt;/h1&gt;
-    {label}
-    &lt;button onClick={() =&gt; { label.textContent = `Clicked ${++clicks} times.`; }}&gt;Click me&lt;/button&gt;
-  &lt;/main&gt;,
-  document.getElementById("root")!,
-);</code></pre></div>
             </div>
-        </div>
-      </section>
-
-      <section id="ship" class="section section-ink">
-        <div class="wrap">
-          <header class="section-head">
-            <h2>What ships with your app.</h2>
-            <p class="section-lede">
-              A typical Electron app carries a browser and a Node.js runtime. A Rendrix app
-              carries your compiled bundle and the Rendrix engine — DOM, CSS, layout, GPU and
-              QuickJS — and nothing else.
-            </p>
-          </header>
-          <div class="stacks">
-            <figure class="stack stack-electron">
-              <figcaption>Typical Electron app</figcaption>
-              <div class="layer layer-app">Your code (HTML, CSS, JavaScript)</div>
-              <div class="layer layer-node">Node.js</div>
-              <div class="layer layer-chromium">Chromium</div>
-            </figure>
-            <figure class="stack stack-rendrix">
-              <figcaption>Rendrix app</figcaption>
-              <div class="layer layer-app">Your compiled bundle (<code>.rdxapp</code>)</div>
-              <div class="layer layer-host">Rendrix engine: DOM · CSS · layout · GPU · QuickJS</div>
+            <figure class="result">
+              <img src="assets/shots/counter.webp" width="1280" height="960" alt="The app in a window: Hello, Rendrix, the text Clicked 3 times, and a Click me button" loading="lazy" decoding="async" />
+              <figcaption>The same three files, after three clicks.</figcaption>
             </figure>
           </div>
-          <p class="stack-note">These are layers, not file sizes. The measured artifacts are a bare Windows runtime of 24,641,216 bytes (23.5 MiB, 2026-12-21) under the current release profile and, historically, a ~13.8 MB packaged app under an older profile; no like-for-like size, memory or startup comparison has been measured.</p>
+          <p class="frameworks">Prefer a framework? <a href="https://github.com/ByteTheDev/Rendrix/blob/main/docs/ADAPTERS.md" target="_blank" rel="noopener">Adapters</a> run React 19 and Solid on the same DOM, and Vue 3 experimentally.</p>
         </div>
       </section>
 
-      <section id="pipeline" class="section section-ink section-join">
+      <section id="gpu" class="section">
         <div class="wrap">
           <header class="section-head">
-            <h2>From source files to one native executable.</h2>
-            <p class="section-lede">
-              Each stage writes a file you can inspect. The bundle is plain JSON, so you can
-              open it and see exactly which modules the runtime will execute.
-            </p>
+            <h2>The GPU is one line of CSS away.</h2>
+            <p class="section-lede">Rendrix owns the renderer, so an ordinary element can be glass, a shader or a WebGPU surface.</p>
           </header>
-
-          <div class="pipeline">
-            <div class="stage">
-              <h3>Your project</h3>
-              <ul class="file-list">
-                <li><code>index.html</code></li>
-                <li><code>styles.css</code></li>
-                <li><code>src/main.tsx</code></li>
-                <li><code>rendrix.json</code></li>
-                <li><code>tsconfig.json</code></li>
-              </ul>
-            </div>
-
-            <div class="link" aria-hidden="true"><span></span></div>
-
-            <div class="stage">
-              <h3><code>rendrix build</code></h3>
-              <p>Type-checks and transpiles the project to ES modules, then bundles them as <code>rendrix-app/1</code>: a <code>.rdxapp</code> file that is plain JSON with modules and source maps.</p>
-              <pre class="rdx" aria-label="Excerpt of a compiled Rendrix app bundle"><code>{
-  "format": "rendrix-app/1",
-  "name": "my-app",
-  "modules": {
-    "main.js": "…"
-  },
-  "sourcemaps": { "main.js": "…" }
-}</code></pre>
-            </div>
-
-            <div class="link" aria-hidden="true"><span></span></div>
-
-            <div class="stage">
-              <h3><code>rendrix package</code></h3>
-              <p>Appends the bundle to the runtime executable with a <code>RENDRAPP</code> trailer, producing one standalone file.</p>
-              <div class="layout-bar" role="img" aria-label="Executable layout: runtime, bundle, length, marker">
-                <span class="seg seg-host">host</span>
-                <span class="seg seg-bundle">bundle</span>
-                <span class="seg seg-len">len</span>
-                <span class="seg seg-magic">RENDRAPP</span>
+          <div class="gpu-grid">
+            <article class="tile tile-glass">
+              <img src="assets/shots/glass.webp" width="1600" height="1120" alt="A glass panel with sliders refracting the large poster title behind it, and a dock whose four buttons flow into one shape" loading="lazy" decoding="async" />
+              <div class="tile-text">
+                <h3>Liquid glass</h3>
+                <p>Refracts, tints and lights what is behind it. Neighbouring shapes flow together. On main, not yet in a release.</p>
+                <pre><code data-lang="css">backdrop-filter: blur(6px) liquid-glass(refraction 34px);</code></pre>
+                <a href="documentation.html#liquid-glass">Liquid glass guide</a>
               </div>
-              <p class="layout-caption">
-                Runtime executable, the <code>.rdxapp</code> JSON, an 8-byte little-endian length, then the
-                <code>RENDRAPP</code> marker.
-              </p>
-              <p class="stage-result">Writes <code>dist/my-app.exe</code> (bare Windows runtime 24,641,216 bytes / 23.5 MiB under the current release profile).</p>
-            </div>
+            </article>
+            <article class="tile">
+              <img src="assets/shots/shader.webp" width="1036" height="316" alt="Drifting clouds over a blue to amber sky, drawn by a shader" loading="lazy" decoding="async" />
+              <div class="tile-text">
+                <h3>Shaders on any element</h3>
+                <p>Run an element through a WGSL function with typed uniforms and textures.</p>
+                <a href="documentation.html#shaders">Shader guide</a>
+              </div>
+            </article>
+            <article class="tile">
+              <img src="assets/shots/webgpu.webp" width="1032" height="590" alt="A ring of glowing particles on black, with a Pause button and slider on top" loading="lazy" decoding="async" />
+              <div class="tile-text">
+                <h3>WebGPU</h3>
+                <p><code>navigator.gpu</code> with render and compute pipelines, underneath normal HTML controls.</p>
+                <a href="documentation.html#webgpu">WebGPU guide</a>
+              </div>
+            </article>
           </div>
+        </div>
+      </section>
+
+      <section id="ship" class="section">
+        <div class="wrap">
+          <header class="section-head">
+            <h2>Ship one file.</h2>
+            <p class="section-lede"><code>rendrix package</code> attaches your compiled app to the engine. The person who opens it needs no Node, no browser and no installer.</p>
+          </header>
+          <div class="exe" role="img" aria-label="Layout of a packaged executable: the Rendrix engine, your app bundle, its length, and an end marker">
+            <div class="exe-engine"><b>Rendrix engine</b><span>DOM, CSS, layout, GPU renderer, QuickJS</span></div>
+            <div class="exe-app"><b>Your app</b><span>.rdxapp bundle</span></div>
+            <div class="exe-end"><b>Marker</b><span>length + RENDRAPP</span></div>
+          </div>
+          <dl class="sizes">
+            <div><dt>17.9 MiB</dt><dd>The starter app, packaged for Apple silicon on 2026-12-27.</dd></div>
+            <div><dt>23.5 MiB</dt><dd>The bare Windows x64 engine, measured 2026-12-21.</dd></div>
+            <div><dt>Plain JSON</dt><dd>The bundle inside. Open it and read every module the engine will run.</dd></div>
+          </dl>
         </div>
       </section>
 
@@ -239,209 +258,150 @@ render(
         <div class="wrap">
           <header class="section-head">
             <h2>What the engine covers.</h2>
-            <p class="section-lede">
-              The engine is a single process with capability checks, not a browser and not a
-              sandbox for hostile code. These are the layers it is built from, in drawing order.
-            </p>
+            <p class="section-lede">A large part of the web platform, written for apps. The <a href="documentation.html#compatibility">compatibility matrix</a> lists every feature and gap.</p>
           </header>
-
-          
-
-          <ol class="layers">
-            <li><span class="layer-name">DOM</span><p>TSX builds a real DOM. Capture and bubble events come from OS input, with forms, editing, observers, Shadow DOM, custom elements, Range/Selection and contenteditable.</p></li>
-            <li><span class="layer-name">CSS</span><p>A real CSS engine resolves the cascade, specificity, inheritance and custom properties with <code>var()</code>, plus media queries, <code>@supports</code>, <code>@layer</code>, <code>@container</code>, nesting and animations.</p></li>
-            <li><span class="layer-name">Box tree</span><p>Styled nodes become a box tree laid out with flexbox, grid and block, along with flexible table, float and multicol approximations.</p></li>
-            <li><span class="layer-name">Display list</span><p>Layout output becomes a display list of SDF shapes, text, images and compositing layers — one draw call per shape, with a glyph atlas and offscreen compositing.</p></li>
-            <li><span class="layer-name">wgpu</span><p>The display list is drawn straight to the native window. QuickJS and layout are replaceable backends; when idle, the engine does no work.</p></li>
-          </ol>
-
-          <dl class="facts">
-            <div class="fact"><dt>Real DOM, real events</dt><dd>Click, key and wheel input from a winit window drives DOM capture/bubble events back into JS, with a real event loop.</dd></div>
-            <div class="fact"><dt>CSS without a browser</dt><dd>Selectors including <code>:has()</code> and <code>:focus-visible</code>, container queries, nesting, gradients, shadows, filters, backdrop-filter and clip-path.</dd></div>
-            <div class="fact"><dt>GPU-first drawing</dt><dd>One-draw-call SDF shapes, images (PNG/JPEG/GIF/WebP/SVG), Canvas 2D, SVG painting and experimental 3D scenes (<code>RendrixScene</code>).</dd></div>
-            <div class="fact"><dt>Web APIs, native window</dt><dd>fetch/cookies, WebSocket, Workers, localStorage, crypto and clipboard, plus DPI-aware and multi-window support, OS file dialogs, drag-and-drop and an AccessKit accessibility bridge.</dd></div>
-            <div class="fact"><dt>Replaceable backends</dt><dd>QuickJS and layout are swappable. The engine runs in one process and idles at zero work.</dd></div>
-            <div class="fact"><dt>Capability checks, not a sandbox</dt><dd>App code runs with the user's privileges behind <code>permissions.network</code>, <code>fs_read</code> and <code>fs_write</code>, with a 5 s/task execution-budget interrupt on native. Not a security boundary.</dd></div>
+          <dl class="layers">
+            <div><dt>DOM</dt><dd>Forms, text editing with undo, observers, Shadow DOM, custom elements, <code>Range</code>, <code>Selection</code> and <code>contenteditable</code>, with capture and bubble events driven by OS input.</dd></div>
+            <div><dt>CSS</dt><dd>Cascade, <code>var()</code>, <code>:has()</code>, nesting, <code>@layer</code>, <code>@container</code>, flexbox, grid, transitions, keyframes, filters, <code>clip-path</code> and web fonts.</dd></div>
+            <div><dt>Web APIs</dt><dd><code>fetch</code>, <code>WebSocket</code>, Workers, <code>localStorage</code>, <code>Intl</code>, <code>crypto</code>, clipboard, audio playback and H.264 video.</dd></div>
+            <div><dt>Graphics</dt><dd>GPU-drawn Canvas 2D, SVG, WebGPU, WGSL shaders and an experimental 3D scene API.</dd></div>
+            <div><dt>Desktop</dt><dd>Several windows, file dialogs, drag and drop, notifications, tray, global shortcuts, app updates and an accessibility bridge.</dd></div>
+            <div><dt>Tooling</dt><dd>Hot reload, source maps, an inspector, scripted headless tests, and PNG, PDF or frame output with <code>rendrix render</code>.</dd></div>
           </dl>
         </div>
       </section>
 
-      <section id="quick-start" class="section">
-        <div class="wrap two two-quick">
+      <section id="speed" class="section">
+        <div class="wrap two">
           <header class="section-head">
-            <h2>Build the counter from a checkout.</h2>
-            <p class="section-lede">
-              Install the CLI with Bun or npm, author a web-style project, run
-              <code>rendrix dev</code>, and package a standalone executable. No browser engine,
-              Node runtime or Rust toolchain is needed to build an app.
-            </p>
-            <p class="docs-links">
-              Read the <a href="#docs">full docs</a>, the
-              <a href="https://github.com/ByteTheDev/Rendrix/blob/main/packages/cli/README.md" target="_blank" rel="noopener">CLI reference</a>
-              or the <a href="https://github.com/ByteTheDev/Rendrix" target="_blank" rel="noopener">repository</a>.
-            </p>
+            <h2>Well inside a 120 Hz frame.</h2>
+            <p class="section-lede">Time to update and draw a page of 1,000 items and 9,009 nodes. A full-width bar would be 8.3 ms, one frame at 120 Hz.</p>
+            <ul class="key">
+              <li><i class="m6"></i>Apple M6, Metal</li>
+              <li><i class="rtx"></i>NVIDIA RTX 3060, Vulkan</li>
+            </ul>
+            <p class="small">Medians from headless runs on two different computers, so not a comparison of platforms. <a href="https://github.com/ByteTheDev/Rendrix/blob/main/docs/PERFORMANCE_AUDIT.md" target="_blank" rel="noopener">Method and full results</a></p>
           </header>
-
-          <div class="steps">
-            <div class="step">
-              <h3>Install the CLI</h3>
-              <div class="codeblock">
-                <button type="button" class="copy" data-copy-text="bun install -g @renasine-studios/rendrix&#10;rendrix --version" aria-label="Copy install command">Copy</button>
-                <pre><code>bun install -g @renasine-studios/rendrix
-rendrix --version</code></pre>
-              </div>
-              <p>
-                <code>-g</code> installs <code>rendrix</code> globally. Without it, Bun adds the
-                package to the current project's <code>node_modules</code>. npm works too:
-                <code>npm install -g @renasine-studios/rendrix</code>.
-                <a href="https://www.npmjs.com/package/@renasine-studios/rendrix" target="_blank" rel="noopener">View the package on npm</a>.
-              </p>
+          <div class="perf">
+            <div class="perf-row">
+              <h3>Hover</h3>
+              <div class="bar"><i class="m6" style="width:6.0%"></i><b>0.50 ms</b></div>
+              <div class="bar"><i class="rtx" style="width:4.9%"></i><b>0.41 ms</b></div>
             </div>
-
-            <div class="step">
-              <h3>Create and run a project</h3>
-              <div class="codeblock">
-                <button type="button" class="copy" data-copy-text="rendrix init my-app --template app&#10;cd my-app&#10;rendrix dev" aria-label="Copy CLI commands">Copy</button>
-                <pre><code>rendrix init my-app --template app
-cd my-app
-rendrix dev</code></pre>
-              </div>
-              <p>
-                <code>rendrix dev</code> builds and runs the app, then hot-reloads changed
-                modules on the live DOM with script-cooperative state preservation. Add
-                <code>--no-hot</code> to disable it.
-              </p>
+            <div class="perf-row">
+              <h3>Add and remove ten items</h3>
+              <div class="bar"><i class="m6" style="width:9.0%"></i><b>0.75 ms</b></div>
+              <div class="bar"><i class="rtx" style="width:19.9%"></i><b>1.66 ms</b></div>
             </div>
-
-            <div class="step">
-              <h3>Build and package</h3>
-              <div class="codeblock">
-                <button type="button" class="copy" data-copy-text="rendrix build&#10;rendrix package&#10;rendrix run" aria-label="Copy build and package commands">Copy</button>
-                <pre><code>rendrix build
-rendrix package
-rendrix run</code></pre>
-              </div>
-              <p>
-                <code>rendrix build</code> type-checks and writes a <code>.rdxapp</code> bundle;
-                <code>rendrix package</code> writes one standalone executable (bare Windows runtime
-                24,641,216 bytes / 23.5 MiB under the current release profile), with optional <code>--sign</code>
-                and <code>--installer nsis</code>;
-                <code>rendrix run</code> launches it.
-              </p>
+            <div class="perf-row">
+              <h3>Scroll</h3>
+              <div class="bar"><i class="m6" style="width:10.7%"></i><b>0.89 ms</b></div>
+              <div class="bar"><i class="rtx" style="width:10.9%"></i><b>0.91 ms</b></div>
             </div>
-
-            <div class="step">
-              <h3>Render headlessly</h3>
-              <div class="codeblock">
-                <button type="button" class="copy" data-copy-text="rendrix render index.html -o out.png&#10;rendrix render . -o frames/" aria-label="Copy render commands">Copy</button>
-                <pre><code>rendrix render index.html -o out.png
-rendrix render . -o frames/</code></pre>
-              </div>
-              <p>
-                <code>rendrix render</code> can also write a PDF or a frame sequence for a
-                video pipeline. Use <code>rendrix help</code> for the full command list.
-              </p>
+            <div class="perf-row">
+              <h3>Edit one text</h3>
+              <div class="bar"><i class="m6" style="width:11.5%"></i><b>0.96 ms</b></div>
+              <div class="bar"><i class="rtx" style="width:23.3%"></i><b>1.94 ms</b></div>
             </div>
-
-            <div class="step">
-              <h3>Inspect, test and integrate</h3>
-              <div class="codeblock">
-                <button type="button" class="copy" data-copy-text="rendrix check&#10;rendrix doctor&#10;rendrix help" aria-label="Copy inspect commands">Copy</button>
-                <pre><code>rendrix check
-rendrix doctor
-rendrix help</code></pre>
-              </div>
-              <p>
-                Source maps, an <code>--inspect</code> JSON snapshot and headless scripted
-                testing cover debugging. There is a Solid adapter, an experimental WebAssembly
-                browser target (<code>rendrix-web</code>, which runs in a Web Worker) and
-                mobile-input scaffolding in Session.
-              </p>
+            <div class="perf-row">
+              <h3>Resize the window</h3>
+              <div class="bar"><i class="m6" style="width:23.4%"></i><b>1.95 ms</b></div>
+              <div class="bar"><i class="rtx" style="width:67.8%"></i><b>5.65 ms</b></div>
             </div>
           </div>
         </div>
       </section>
 
-      <section id="docs" class="section">
+      <section id="quick-start" class="section band-ice">
         <div class="wrap">
           <header class="section-head">
-            <h2>The reference, rendered here.</h2>
-            <p class="section-lede">The architecture, supported syntax, build steps and safety model, read directly on this page. For the deep version, with access for AI agents, open the <a href="documentation.html">full documentation</a>.</p>
+            <h2>From clone to window in four steps.</h2>
+            <p class="section-lede">You need Node.js 18 or newer, stable Rust with a C/C++ toolchain, and a GPU driver for Metal, Vulkan or DirectX 12.</p>
           </header>
-
-          <div class="doc-tabs" role="tablist" aria-label="Documentation">
-            <button type="button" role="tab" data-doc="docs/ARCHITECTURE.md" aria-selected="true" tabindex="0">Architecture</button>
-            <button type="button" role="tab" data-doc="docs/COMPATIBILITY.md" aria-selected="false" tabindex="-1">Compatibility</button>
-            <button type="button" role="tab" data-doc="docs/WEBGPU.md" aria-selected="false" tabindex="-1">WebGPU</button>
-            <button type="button" role="tab" data-doc="docs/SHADERS.md" aria-selected="false" tabindex="-1">Shaders</button>
-            <button type="button" role="tab" data-doc="docs/BUILDING.md" aria-selected="false" tabindex="-1">Building</button>
-            <button type="button" role="tab" data-doc="docs/SAFETY.md" aria-selected="false" tabindex="-1">Safety</button>
-          </div>
-
-          <article class="doc-body" id="doc-content" aria-live="polite" tabindex="0">
-            <p>Loading…</p>
-          </article>
+          <ol class="steps">
+            <li>
+              <h3>Build the engine</h3>
+              <div class="codeblock">
+                <pre><code>git clone https://github.com/ByteTheDev/Rendrix
+cd Rendrix
+npm install
+npm run runtime</code></pre>
+                <button type="button" class="copy" aria-label="Copy the build commands">Copy</button>
+              </div>
+              <p>You do this once. Compiling the engine is the only step that needs Rust.</p>
+            </li>
+            <li>
+              <h3>Add the command</h3>
+              <div class="codeblock">
+                <pre><code>npm install -g ./packages/cli
+rendrix doctor</code></pre>
+                <button type="button" class="copy" aria-label="Copy the install commands">Copy</button>
+              </div>
+              <p><code>doctor</code> checks your tools and GPU and tells you how to fix what is missing.</p>
+            </li>
+            <li>
+              <h3>Make an app</h3>
+              <div class="codeblock">
+                <pre><code>rendrix init my-app --template notes
+cd my-app
+rendrix dev</code></pre>
+                <button type="button" class="copy" aria-label="Copy the commands to create an app">Copy</button>
+              </div>
+              <p>A native window opens. Saved changes are swapped into the running app.</p>
+            </li>
+            <li>
+              <h3>Package it</h3>
+              <div class="codeblock">
+                <pre><code>rendrix check
+rendrix package</code></pre>
+                <button type="button" class="copy" aria-label="Copy the package commands">Copy</button>
+              </div>
+              <p>The standalone app is written to <code>dist/</code>, ready to run.</p>
+            </li>
+          </ol>
+          <p class="agents">Building with an AI agent? <code>rendrix setup</code> connects these docs to Claude Code or Cursor. <a href="documentation.html#agents">Working with agents</a></p>
         </div>
       </section>
 
       <section id="status" class="section">
         <div class="wrap">
           <header class="section-head">
-            <h2>Status: an experimental prototype, stated plainly.</h2>
-            <p class="section-lede">
-              Rendrix is early alpha, not a production-ready GUI SDK. Verified by hand on
-              Windows 11 / NVIDIA RTX 3060 with Vulkan only. macOS and Linux share the code and
-              are built and tested in CI, but no manual hardware pass is recorded. A 2026-11-24 run
-              passed 410 Rust tests, 44 CLI tests and 2 Solid adapter tests.
-            </p>
+            <h2>Early alpha. Here is where it stands.</h2>
+            <p class="section-lede">Good for experiments and tools you control. Not ready to be the base of a product.</p>
           </header>
-
-          <div class="status-grid">
-            <div class="status-col">
-              <h3>Works today</h3>
-              <ul>
-              <li>TypeScript/TSX and CSS in QuickJS, building a real DOM with a real event loop and capture/bubble events</li>
-              <li>Forms, text editing with undo, validation that paints a message bubble on a failed submit, pickers, observers, Shadow DOM, custom elements, Range/Selection and contenteditable</li>
-              <li>CSS cascade, specificity, inheritance, custom properties and <code>var()</code>, media queries, <code>@supports</code>, <code>@layer</code>, <code>@container</code>, nesting, keyframes and transitions</li>
-              <li>Flexbox, grid, block and flexible tables, multicol approximations, floats that text wraps around, and <code>@font-face</code> in TTF/OTF/TTC/WOFF/WOFF2</li>
-              <li>GPU drawing with wgpu: one-draw-call SDF shapes, glyph atlas, compositing layers, images (PNG/JPEG/GIF/WebP/SVG), Canvas 2D and SVG painting</li>
-              <li>Experimental 3D scenes (<code>RendrixScene</code>, a small WebGL subset)</li>
-              <li>Web APIs: fetch/cookies, WebSocket, Workers, localStorage, URL, AbortController, crypto, clipboard and <code>&lt;audio&gt;</code> playback clocked by the output device's consumed frames</li>
-              <li>Native window: DPI, multi-window, OS file dialogs, drag-and-drop and an AccessKit accessibility bridge</li>
-              <li>Hot reload, source maps, <code>--inspect</code> snapshots, headless testing, a Solid adapter and an experimental <code>rendrix-web</code> target</li>
-              <li><code>rendrix init</code>, <code>dev</code>, <code>build</code>, <code>run</code>, <code>check</code>, <code>package</code>, <code>render</code> and <code>doctor</code></li>
-              <li>Benchmark (1,000 items / 9,009 nodes): idle, hover and scroll ≈1.2 ms/frame; DOM mutations ≈6.5–7 ms; resize ≈10 ms</li>
-              </ul>
-            </div>
-            <div class="status-col">
-              <h3>Not yet</h3>
-              <ul>
-              <li>Full browser parity — Rendrix is not a browser and makes no browser-compatibility claim</li>
-              <li>A manual screen-reader pass (the AccessKit bridge exists, but Narrator/NVDA/VoiceOver/Orca have not been run)</li>
-              <li>macOS and Linux hardware validation — CI builds and tests them, but no manual pass is recorded</li>
-              <li>Browser verification of the WebGL2 fallback; browser-backed WebSocket, Worker and localStorage on the web target</li>
-              <li>Service Workers, XHR/IndexedDB, video pictures (<code>&lt;video&gt;</code> plays audio but decodes no frame) and canvas WebGPU</li>
-              <li>A working React adapter (an experimental one exists but its integration test fails), the rest of table and float fidelity (auto-width floats, side-by-side packing), writing-mode and complex masks</li>
-              <li>A security sandbox for hostile code — capability checks and the 5 s/task interrupt are not a boundary</li>
-              <li>A quiet-machine cold-start measurement (a 2026-11-22 concurrent-load run reported an 81 ms first frame)</li>
-              </ul>
-            </div>
+          <table class="platforms">
+            <thead><tr><th scope="col">Platform</th><th scope="col">State</th><th scope="col">What was checked</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Windows x64</th><td><span class="state yes">Verified</span></td><td>Run by hand on Windows 11 with an RTX 3060 and Vulkan.</td></tr>
+              <tr><th scope="row">macOS, Apple silicon</th><td><span class="state yes">Run on hardware</span></td><td>Tests, examples and windows on one Apple M6 with Metal.</td></tr>
+              <tr><th scope="row">Linux</th><td><span class="state part">CI only</span></td><td>Built and tested in CI. Nobody has recorded a run on a real screen.</td></tr>
+              <tr><th scope="row">Android and iOS</th><td><span class="state part">Experimental</span></td><td>APK and app packages can be built. See the <a href="documentation.html#mobile">mobile guide</a>.</td></tr>
+              <tr><th scope="row">Browser (WebAssembly)</th><td><span class="state part">Experimental</span></td><td>The same engine in a Web Worker, without WebGPU or shaders for apps.</td></tr>
+            </tbody>
+          </table>
+          <div class="limits">
+            <h3>Know before you build</h3>
+            <ul>
+              <li><b>It is not a sandbox.</b> App code runs with your privileges behind small permission checks. Only run code you trust.</li>
+              <li><b>It is not a browser.</b> Existing sites will not all work, and tables, floats and masks have known gaps.</li>
+              <li><b>Some web APIs are missing.</b> There are no Service Workers and no WebAssembly inside apps, and <code>IndexedDB</code> is partial.</li>
+              <li><b>Screen readers are untested.</b> The accessibility bridge exists, but nobody has done a full pass with one.</li>
+              <li><b>Only ES modules.</b> CommonJS packages and Node built-ins fail the build.</li>
+            </ul>
           </div>
-
-          <div class="notice"><p>Only run code you trust: app code runs with your privileges behind small capability checks, and the execution-budget interrupt is not a sandbox. Early alpha, verified by hand on Windows 11 with Vulkan; macOS and Linux are CI-built but not manually validated.
-            The bundle format is a prototype. No like-for-like size, memory or startup comparison has been measured beyond single-machine observations of the bare Windows runtime and a historical ~13.8 MB packaged app.</p></div>
         </div>
       </section>
 
-      <section id="start" class="closing">
+      <section class="closing">
         <div class="wrap closing-inner">
-          <svg class="mark closing-mark" aria-hidden="true" focusable="false"><use href="#rendrix-mark" width="100%" height="100%"></use></svg>
-          <h2>Start with the counter.</h2>
-          <p class="section-lede">Install the CLI, scaffold a project and run <code>rendrix dev</code>.</p>
-          <div class="actions">
-            <a class="btn btn-solid" href="#quick-start">Read the quick start</a>
-            <a class="btn btn-line" href="https://github.com/ByteTheDev/Rendrix" target="_blank" rel="noopener">View on GitHub</a>
+          <div>
+            <h2>Open a window of your own.</h2>
+            <div class="actions">
+              <a class="btn btn-dark" href="#quick-start">Start building</a>
+              <a class="btn btn-ink" href="documentation.html">Read the docs</a>
+            </div>
           </div>
+          <svg class="mark closing-mark" aria-hidden="true" focusable="false"><use href="#rendrix-mark" width="100%" height="100%"></use></svg>
         </div>
       </section>
     </main>
@@ -452,20 +412,17 @@ rendrix help</code></pre>
           <svg class="mark brand-mark" aria-hidden="true" focusable="false"><use href="#rendrix-mark" width="100%" height="100%"></use></svg>
           <span class="brand-name">Rendrix</span>
         </a>
-        <p class="footer-tagline">TypeScript in. Native pixels out. An experimental rendering engine and application runtime.</p>
         <nav class="footer-links" aria-label="Project links">
-          <a href="https://github.com/ByteTheDev/Rendrix" target="_blank" rel="noopener">GitHub</a>
           <a href="documentation.html">Docs</a>
-          <a href="https://github.com/ByteTheDev/Rendrix/blob/main/packages/cli/README.md" target="_blank" rel="noopener">CLI</a>
+          <a href="https://github.com/ByteTheDev/Rendrix" target="_blank" rel="noopener">GitHub</a>
+          <a href="https://www.npmjs.com/package/@renasine-studios/rendrix" target="_blank" rel="noopener">npm</a>
+          <a href="https://github.com/ByteTheDev/Rendrix/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Changelog</a>
           <a href="https://github.com/ByteTheDev/Rendrix/blob/main/LICENSE" target="_blank" rel="noopener">License</a>
         </nav>
       </div>
     </footer>
 
-    <script src="https://cdn.jsdelivr.net/npm/marked@15/marked.min.js"></script>
     <script src="script.js"></script>
-    <script src="docs-content.js"></script>
-    <script src="docs.js"></script>
     <script src="film.js"></script>
   </body>
 </html>

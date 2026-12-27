@@ -650,7 +650,7 @@ fn cascade<E: SelectorElement>(
             Display::InlineGrid => Display::Grid,
             Display::InlineTable => Display::Table,
             // Floated internal table boxes and columns lose their table role.
-            Display::TableCell | Display::TableCaption | Display::ListItem => Display::Block,
+            Display::TableCell | Display::TableCaption | Display::ListItem | Display::FlowRoot => Display::Block,
             d => d,
         };
     }

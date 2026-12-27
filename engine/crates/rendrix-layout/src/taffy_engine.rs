@@ -650,7 +650,7 @@ fn compute_with_measure(tree: &mut TaffyTree<Ctx>, root_node: NodeId, avail: Siz
                 .px()
                 .or(known.height)
                 .or(match available.height {
-                    AvailableSpace::Definite(h) => Some(h),
+                    AvailableSpace::Definite(h) if h > 0.0 => Some(h),
                     AvailableSpace::MinContent => Some(0.0),
                     _ => None,
                 });
@@ -1064,7 +1064,7 @@ pub(crate) fn to_taffy_in(s: &css::ComputedStyle, kind: &LayoutKind, parent_area
         // dissolves rows/groups); columns generate no box. Lists keep a block + marker run.
         D::Table | D::InlineTable => Display::Grid,
         D::TableColumn | D::TableColumnGroup => Display::None,
-        D::TableCaption | D::TableHeaderGroup | D::TableRowGroup | D::TableFooterGroup | D::TableRow | D::TableCell | D::ListItem => Display::Block,
+        D::TableCaption | D::TableHeaderGroup | D::TableRowGroup | D::TableFooterGroup | D::TableRow | D::TableCell | D::ListItem | D::FlowRoot => Display::Block,
     };
     let mut st = Style {
         display,
