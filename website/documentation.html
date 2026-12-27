@@ -753,6 +753,7 @@ whose names contain that text.
 | Platform | State |
 |---|---|
 | Windows x64, NVIDIA RTX 3060, Vulkan | Tests, examples and benchmarks run on hardware |
+| macOS, Apple M6, Metal | Tests, walkthroughs and benchmarks run on hardware; a sample of windows was looked at on a 2x display |
 | Other GPUs on Windows, macOS, Linux | Not run on hardware. CI builds and tests them; GPU tests skip without an adapter |
 | Android, iOS | Not run on a device; CI only compiles them |
 | Web target | Compile-checked. Canvas 2D is drawn in software; no `navigator.gpu` or `gfx` |
@@ -1326,8 +1327,10 @@ implemented (❌). Anything not listed is not supported. Tests live next to the 
 `packages/cli/test` (build pipeline, runs bundles in the real runtime).
 
 Manually verified platform: **Windows 11, NVIDIA GeForce RTX 3060, Vulkan** (windowed at 125 % DPI and
-headless). macOS and Linux are built and tested in CI (`.github/workflows/ci.yml`), but no GPU-visible
-manual run has been recorded there; GPU tests skip themselves when CI has no adapter. The same distinction
+headless). On **macOS (Apple M6, Metal)** the test suites, example walkthroughs and benchmarks were run on hardware on
+2026-12-26 and a sample of the captures was looked at; windows were also run on its desktop at 2x scale,
+where their events and timings were checked and a sample of the pictures was looked at. Linux is built and
+tested in CI (`.github/workflows/ci.yml`), but no GPU-visible manual run has been recorded there; GPU tests skip themselves when CI has no adapter. The same distinction
 applies to the non-x64 Windows and Linux packaging targets: compile-checked or cross-packaged, not manually
 run on hardware here.
 
@@ -1465,13 +1468,13 @@ subset only — no browser parity is claimed, and it is not the full web-platfor
 
 | Capability | Status |
 |---|---|
-| Native window (winit), DPI scaling, resize, title, close | ✅ Windows x64 (manually verified); macOS/Linux built and tested in CI, not manually GPU-verified (Linux also enables the GL backend and a software-adapter fallback for machines without Vulkan; adapter limits and backend ranking are unit-tested, the GL path itself has never drawn a frame); Windows ARM64/x86 compile-checked, not run on hardware here |
+| Native window (winit), DPI scaling, resize, title, close | ✅ Windows x64 (manually verified); macOS arm64 run on an Apple M6 (resize, maximize, minimize, several windows, full screen, focus); Linux built and tested in CI, not manually GPU-verified (it also enables the GL backend and a software-adapter fallback for machines without Vulkan; adapter limits and backend ranking are unit-tested, the GL path itself has never drawn a frame); Windows ARM64/x86 compile-checked, not run on hardware here |
 | Mouse, keyboard, wheel, text input, IME commit | ✅ Windows x64 (IME composition itself untested) |
 | System clipboard | ✅ via `arboard` (text) |
 | Single standalone executable (`rendrix package`) | ✅ Windows x64 (no external runtime; the bare `rendrix-runtime.exe` measured 24,641,216 bytes / 23.5 MiB on 2026-12-21 under the current release profile — see [PERF_BINARY_SIZE.md](https://github.com/ByteTheDev/Rendrix/blob/main/docs/PERF_BINARY_SIZE.md)); Windows ARM64/x86 packages plus macOS `.app` bundle and Linux binary layouts are wired in the CLI (compile-checked in CI, not run here) |
 | File dialogs, multi-window, auto-update, accessibility tree | 🟡 | Implemented (rows below) |
-| Global shortcuts (`rendrix.globalShortcut`) | 🟡 | Needs `permissions.shortcuts`. `register`/`unregister`/`unregisterAll`/`isRegistered`, accelerator parsing and permission refusal are tested headlessly. Windows x64: registration and delivery checked once by posting `WM_HOTKEY` to the app's own window; no physical key press verified. macOS, Linux X11 and the Wayland XDG portal backend have never run. Under Wayland registration resolves before the user confirms the portal dialog, and the desktop may assign another key. Desktop only |
-| System tray (`rendrix.tray`) | 🟡 | Needs `permissions.tray`. One icon per window with tooltip, icon and a menu with submenus (4 levels) and checkable items; `click` and `select` events tested headlessly. Windows x64: icon creation and left-click delivery checked once (before submenus were added) by posting the tray message to the app's own window; the icon's appearance and menu selection were not verified. macOS and Linux/BSD (StatusNotifierItem; GNOME needs an AppIndicator extension) have never run. Desktop only |
+| Global shortcuts (`rendrix.globalShortcut`) | 🟡 | Needs `permissions.shortcuts`. `register`/`unregister`/`unregisterAll`/`isRegistered`, accelerator parsing and permission refusal are tested headlessly. Windows x64: registration and delivery checked once by posting `WM_HOTKEY` to the app's own window; no physical key press verified. macOS: registration works, no key press verified. Linux X11 and the Wayland XDG portal backend have never run. Under Wayland registration resolves before the user confirms the portal dialog, and the desktop may assign another key. Desktop only |
+| System tray (`rendrix.tray`) | 🟡 | Needs `permissions.tray`. One icon per window with tooltip, icon and a menu with submenus (4 levels) and checkable items; `click` and `select` events tested headlessly. Windows x64: icon creation and left-click delivery checked once (before submenus were added) by posting the tray message to the app's own window; the icon's appearance and menu selection were not verified. macOS: creating, updating and removing the icon works, clicks not verified. Linux/BSD (StatusNotifierItem; GNOME needs an AppIndicator extension) have never run. Desktop only |
 | Native file dialogs | ✅ | `rendrix.dialog.showOpenDialog({ title, filters: [{ name, extensions }], multiple, properties: ['openDirectory'] })` and `showSaveDialog({ title, defaultPath, filters })` → `Promise<string[] | null>`; OS UI runs on a worker thread (never blocks the frame loop); `Headless::set_dialog_mock` / `host.set_dialog_mock` for tests |
 | External links | ✅ | `rendrix.shell.openExternal(url)` — `http(s)`/`mailto:` only, fire-and-forget |
 | Multi-window | 🟡 | `window.open(url, target, 'width=W,height=H')` boots a real second window with an isolated `Session` (own engine + JS context); `handle.close()` / per-window close box drops it; last window out quits. No shared document/clipboard beyond the OS clipboard yet |

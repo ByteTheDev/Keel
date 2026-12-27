@@ -868,8 +868,12 @@ fn map_rows(ctx: &GpuContext, buf: &wgpu::Buffer, size: [u32; 2]) -> Option<Vec<
     buf.slice(..).map_async(wgpu::MapMode::Read, move |r| {
         let _ = tx.send(r.is_ok());
     });
-    let _ = ctx.device.poll(wgpu::PollType::Wait);
-    if rx.try_recv() != Ok(true) {
+    let mut mapped = None;
+    crate::context::wait_for_gpu(&ctx.device, || {
+        mapped = mapped.or_else(|| rx.try_recv().ok());
+        mapped.is_some()
+    });
+    if mapped.or_else(|| rx.try_recv().ok()) != Some(true) {
         return None;
     }
     let n = size[0] as usize * 4;

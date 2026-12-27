@@ -27,6 +27,9 @@ pub fn last_script_run_nanos() -> u64 {
     SCRIPT_RUN_NANOS.with(|c| c.get())
 }
 
+/// Whether keys follow Mac conventions.
+const MAC: bool = cfg!(target_os = "macos");
+
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Mods {
     pub ctrl: bool,
@@ -373,6 +376,20 @@ impl Session {
         let changed = (host.prefs_reduced_motion, host.prefs_contrast_more, host.prefs_contrast_less) != (reduced_motion, contrast_more, contrast_less);
         drop(host);
         self.js.host.borrow_mut().set_media_prefs(reduced_motion, contrast_more, contrast_less);
+        if changed {
+            self.js.media_prefs_changed();
+        }
+    }
+
+    /// The system's light or dark appearance: `prefers-color-scheme` and `rendrix.sys.theme()`.
+    pub fn set_dark(&mut self, dark: bool) {
+        // The browser build has no `rendrix.sys`.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.js.host.borrow_mut().sys_state.theme = if dark { "dark" } else { "light" }.into();
+        }
+        let changed = self.engine.borrow().dark != dark;
+        self.engine.borrow_mut().set_dark(dark);
         if changed {
             self.js.media_prefs_changed();
         }
@@ -1068,15 +1085,16 @@ impl Session {
         e.doc.focused().or_else(|| e.doc.body())
     }
 
-    pub fn key_down(&mut self, k: KeyInput) {
+    /// Returns whether the page let the default action happen.
+    pub fn key_down(&mut self, k: KeyInput) -> bool {
         self.input.mods = k.mods;
         let target = self.key_target();
         let init = self.key_init(&k);
         let allowed = self.js.dispatch("keydown", target, &init);
-        if !allowed {
-            return;
+        if allowed {
+            self.default_key_action(&k, target);
         }
-        self.default_key_action(&k, target);
+        allowed
     }
 
     /// The platform's "back" gesture (Android Back). Pages see a cancelable `keydown`/`keyup` with
@@ -1328,6 +1346,8 @@ impl Session {
         // Keyboard scrolling of the document / focused scroller.
         let (vw, vh) = self.engine.borrow().viewport;
         let step = match k.key.as_str() {
+            "ArrowDown" if MAC && m.meta => Some(1.0e9),
+            "ArrowUp" if MAC && m.meta => Some(-1.0e9),
             "ArrowDown" => Some(40.0),
             "ArrowUp" => Some(-40.0),
             "PageDown" => Some(vh * 0.9),
@@ -1347,7 +1367,20 @@ impl Session {
         let cmd = m.ctrl || m.meta;
         let word = m.ctrl || m.alt;
         let mut value_change: Option<(&str, Option<String>)> = None;
+        // On a Mac, Command takes the arrows and Backspace to the end of the line or text.
+        let far = MAC && m.meta;
+        if far && k.key == "Backspace" {
+            let mut e = self.engine.borrow_mut();
+            if e.doc.element(id).is_some_and(|el| el.form.selection_start == el.form.selection_end) {
+                e.edit(id, EditOp::Home { shift: true });
+            }
+        }
         let op = match k.key.as_str() {
+            "ArrowLeft" if far => Some((EditOp::Home { shift: m.shift }, "")),
+            "ArrowRight" if far => Some((EditOp::End { shift: m.shift }, "")),
+            "ArrowUp" if far => Some((EditOp::TextStart { shift: m.shift }, "")),
+            "ArrowDown" if far => Some((EditOp::TextEnd { shift: m.shift }, "")),
+            "Backspace" if far => Some((EditOp::Backspace { word: false }, "deleteSoftLineBackward")),
             "Backspace" => Some((EditOp::Backspace { word }, "deleteContentBackward")),
             "Delete" => Some((EditOp::Delete { word }, "deleteContentForward")),
             "ArrowLeft" => Some((EditOp::Left { shift: m.shift, word }, "")),
