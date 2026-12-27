@@ -1658,7 +1658,7 @@ for (const [k, v] of Object.entries({
   alert: m => N('console', 'warn', 'alert: ' + m), confirm: () => false, prompt: () => null,
   Image: class Image { constructor(w, h) { const i = document.createElement('img'); if (w !== undefined) i.width = w; if (h !== undefined) i.height = h; return i; } },
   Option: function Option(text = '', value, defaultSelected, selected) { const o = document.createElement('option'); o.textContent = text; if (value !== undefined) o.value = value; if (defaultSelected || selected) o.setAttribute('selected', ''); return o; },
-  CSS: { supports: () => true, escape: s => String(s).replace(/[^\w-]/g, c => '\\' + c) },
+  CSS: { supports: (a, b) => b === undefined ? N('css_supports', String(a)) : N('css_supports', String(a), String(b)), escape: s => String(s).replace(/[^\w-]/g, c => '\\' + c) },
 })) define(k, v);
 
 // Window-level geometry and scroll.
@@ -1723,6 +1723,75 @@ const gfxApi = Object.freeze({
   createShader: desc => gfxModule().createShader(desc),
   createCompute: desc => gfxModule().createCompute(desc),
 });
+
+// ----- rendrix.glass: a typed front end to `backdrop-filter: liquid-glass()` -----
+const GLASS = {
+  regular: { blur: 6, saturation: 1.5, bezel: 22, refraction: 34, dispersion: 0.12, highlight: 0.65, light: -45, tint: 'light-dark(rgb(255 255 255 / 0.28), rgb(24 24 28 / 0.34))' },
+  clear: { blur: 0.5, saturation: 1.1, bezel: 22, refraction: 40, dispersion: 0.2, highlight: 0.7, light: -45, tint: 'transparent' },
+};
+const GLASS_NUMBERS = { blur: 'px', saturation: '', bezel: 'px', refraction: 'px', dispersion: '', highlight: '', light: 'deg', merge: 'px' };
+function glassOptions(options) {
+  const { variant = 'regular', ...own } = options || {};
+  if (!Object.hasOwn(GLASS, variant)) throw new TypeError(`glass: unknown variant '${variant}'`);
+  const o = { ...GLASS[variant] };
+  for (const [name, value] of Object.entries(own)) {
+    if (value === undefined) continue;
+    if (name === 'tint') { o.tint = String(value); continue; }
+    if (!Object.hasOwn(GLASS_NUMBERS, name)) throw new TypeError(`glass: unknown option '${name}'`);
+    if (typeof value !== 'number' || !Number.isFinite(value)) throw new TypeError(`glass: ${name} must be a finite number`);
+    if (value < 0 && name !== 'refraction' && name !== 'light') throw new RangeError(`glass: ${name} cannot be negative`);
+    if (value > 1 && (name === 'dispersion' || name === 'highlight')) throw new RangeError(`glass: ${name} is between 0 and 1`);
+    o[name] = value;
+  }
+  if (!N('css_supports', 'color', o.tint)) throw new TypeError(`glass: '${o.tint}' is not a colour`);
+  return o;
+}
+function glassCss(o) {
+  const args = ['bezel', 'refraction', 'dispersion', 'highlight', 'light', 'merge'].filter(k => o[k] !== undefined).map(k => `${k} ${o[k]}${GLASS_NUMBERS[k]}`);
+  return `blur(${o.blur}px) saturate(${o.saturation}) liquid-glass(${args.join(', ')}, tint ${o.tint})`;
+}
+// "Reduce transparency": the same shape and rim, with nothing showing through.
+const solidGlass = o => ({ ...o, blur: 0, saturation: 1, refraction: 0, dispersion: 0, tint: 'light-dark(#f2f2f5, #2a2a2f)' });
+class Glass {
+  constructor(element, options) {
+    this.element = element;
+    Object.defineProperty(this, '_s', { value: { options: {}, before: element.style.getPropertyValue('backdrop-filter'), set: '', disposed: false } });
+    this.set(options);
+  }
+  /** Change options; the others keep their values. */
+  set(options) {
+    const s = this._s;
+    if (s.disposed) return this;
+    const next = { ...s.options, ...options }, o = glassOptions(next);
+    s.options = next;
+    this.element.style.setProperty('backdrop-filter', glassCss(N('media_matches', '(prefers-reduced-transparency: reduce)') ? solidGlass(o) : o));
+    s.set = this.element.style.getPropertyValue('backdrop-filter');
+    return this;
+  }
+  /** Give the element back the inline `backdrop-filter` it had. */
+  dispose() {
+    const s = this._s;
+    if (s.disposed) return;
+    s.disposed = true;
+    glassOf.delete(this.element);
+    // Leave a value that something else has written since.
+    if (this.element.style.getPropertyValue('backdrop-filter') !== s.set) return;
+    if (s.before) this.element.style.setProperty('backdrop-filter', s.before); else this.element.style.removeProperty('backdrop-filter');
+  }
+}
+const glassOf = new WeakMap();
+const glassApi = Object.freeze({
+  css: options => glassCss(glassOptions(options)),
+  apply(element, options) {
+    if (!element || !element[ID] || element.nodeType !== 1) throw new TypeError('glass.apply: an element is required');
+    glassOptions(options); // a bad option leaves the glass that is there alone
+    if (glassOf.has(element)) glassOf.get(element).dispose();
+    const g = new Glass(element, options);
+    glassOf.set(element, g);
+    return g;
+  },
+});
+
 const rendrixPublic = Object.freeze({
   version: '0.6.7', engine: 'rendrix',
   quit: () => N('quit'),
@@ -1742,6 +1811,7 @@ const rendrixPublic = Object.freeze({
   tray: trayApi,
   /** Shader effects, compute and GPU statistics. Loads with its first use; absent in browsers. */
   gfx: gfxApi,
+  glass: glassApi,
   shell: Object.freeze({ openExternal: url => { N('open_external', String(url)); return Promise.resolve(); } }),
   update: Object.freeze({
     check: (feedUrl, currentVersion) => nativeUpdate('update_check', String(feedUrl), String(currentVersion === undefined ? rendrixPublic.version : currentVersion)),

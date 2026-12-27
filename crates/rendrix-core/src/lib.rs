@@ -157,6 +157,8 @@ pub struct Engine {
     /// The user's "reduce motion" preference, what `@media (prefers-reduced-motion: reduce)`
     /// matches against. The platform owns the real value (an OS setting, or the browser's).
     pub reduced_motion: bool,
+    /// The user's "reduce transparency" preference, `@media (prefers-reduced-transparency)`.
+    pub reduced_transparency: bool,
     /// Safe-area insets (top, right, bottom, left) in CSS px, exposed as `env(safe-area-inset-*)`.
     pub safe_area: [f32; 4],
     /// On-screen keyboard height in CSS px, exposed as `env(keyboard-inset-height)`.
@@ -168,7 +170,7 @@ pub struct Engine {
 
     pub(crate) rules: RuleSet,
     pub(crate) rules_dirty: bool,
-    pub(crate) rules_media_sig: Option<(u32, u32, u32, bool, bool)>,
+    pub(crate) rules_media_sig: Option<(u32, u32, u32, bool, bool, bool)>,
     pub(crate) adopted_sheets: Vec<String>,
     pub(crate) loaded_fonts: HashSet<String>,
     pub(crate) styles: Vec<Option<Arc<ComputedStyle>>>,
@@ -287,6 +289,7 @@ impl Engine {
             scale: 1.0,
             dark: false,
             reduced_motion: false,
+            reduced_transparency: false,
             safe_area: [0.0; 4],
             keyboard_h: 0.0,
             threads: rendrix_sched::default_threads(),
@@ -368,6 +371,14 @@ impl Engine {
     pub fn set_reduced_motion(&mut self, reduced: bool) {
         if self.reduced_motion != reduced {
             self.reduced_motion = reduced;
+            self.rules_dirty = true;
+        }
+    }
+
+    /// The user's reduced-transparency preference, for `@media (prefers-reduced-transparency)`.
+    pub fn set_reduced_transparency(&mut self, reduced: bool) {
+        if self.reduced_transparency != reduced {
+            self.reduced_transparency = reduced;
             self.rules_dirty = true;
         }
     }
@@ -2394,9 +2405,27 @@ fn serialize_filter(ops: &[rendrix_css::FilterOp]) -> String {
                 let c = |v: f32| (v * 255.0).round();
                 format!("drop-shadow(rgba({}, {}, {}, {}) {dx}px {dy}px {}px)", c(color.r), c(color.g), c(color.b), color.a, sigma * 2.0)
             }
+            rendrix_css::FilterOp::LiquidGlass(g) => serialize_liquid_glass(g),
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// Every argument spelled out, so the result parses back to the same glass.
+fn serialize_liquid_glass(g: &rendrix_css::LiquidGlass) -> String {
+    let n = |v: f32| (v * 1000.0).round() / 1000.0;
+    let mut out = format!(
+        "liquid-glass(bezel {}px, refraction {}px, dispersion {}, highlight {}, light {}deg",
+        n(g.bezel), n(g.refraction), n(g.dispersion), n(g.highlight), n(g.light.to_degrees())
+    );
+    if g.tint.a > 0.0 {
+        let c = |v: f32| (v * 255.0).round();
+        out += &format!(", tint rgba({}, {}, {}, {})", c(g.tint.r), c(g.tint.g), c(g.tint.b), n(g.tint.a));
+    }
+    if let Some(m) = g.merge {
+        out += &format!(", merge {}px", n(m));
+    }
+    out + ")"
 }
 
 #[cfg(test)]
