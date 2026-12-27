@@ -17,9 +17,12 @@ feature-level status and test evidence.
    records a one-item text edit under 3 ms since 0.6.6, which was the goal; earlier figures on that page
    (99.5 ms to first frame, 4.01 ms per edit) predate that work. Add 50k+ node coverage and repeat the
    measurements on another machine and GPU. What is left of an edit is mostly Taffy solving the container.
-4. **Close high-value compatibility gaps.** Prioritize rotated glyph runs in vertical writing modes,
-   float interaction across containing blocks, percentage columns in auto-width tables and CSS mask
-   sizing and positioning based on target applications. See the compatibility matrix for coverage.
+4. **Close high-value compatibility gaps.** Rotated glyph runs in vertical writing modes (`vertical-rl`,
+   `vertical-lr`, `sideways-rl`, `sideways-lr`, `text-orientation`), BFC-wide float interaction across
+   containing blocks (with `display: flow-root`), percentage columns in auto-width tables and CSS mask
+   sizing/positioning/repeat/luminance/clip have landed and are verified against `examples/editorial-layout`.
+   Remaining gaps in those areas: OpenType `vert` glyph alternates, multi-layer `mask-composite` and
+   anonymous table object insertion. See the compatibility matrix for coverage.
 5. **Improve developer inspection.** `--inspect` produces a JSON snapshot, and `--devtools` adds a live
    element picker, box model, computed styles, engine and graphics statistics. The attachable protocol
    (`--devtools-port`, a CDP subset) landed in 0.6.6. Open: a debugger domain, network events and frame

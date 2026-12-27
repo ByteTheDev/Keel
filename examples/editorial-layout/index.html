@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Rendrix Editorial Layout</title>
+    <link rel="stylesheet" href="styles.css" />
+    <script type="module" src="src/main.ts"></script>
+  </head>
+  <body>
+    <div class="shell">
+      <aside class="rail">
+        <div id="spine" class="spine">ISSUE 04 · NORTHERN LIGHT</div>
+        <div id="tab" class="tab">SIDEWAYS LR</div>
+        <div id="stamp" class="stamp">NORTH</div>
+      </aside>
+
+      <main class="page">
+        <header class="hero">
+          <div id="hero-mask" class="hero-band"></div>
+          <div class="hero-copy">
+            <h1>Field Notes</h1>
+            <div class="controls">
+              <button id="toggle-mask" type="button">Mask: Luminance</button>
+              <button id="toggle-wm" type="button">Spine: vertical-rl</button>
+            </div>
+          </div>
+        </header>
+
+        <section id="article" class="article">
+          <div id="media-wrap" class="media-wrap">
+            <div id="pull-float" class="pull-float">
+              <strong>Float</strong>
+              <span>Cross-container wrap</span>
+            </div>
+          </div>
+          <div id="story" class="story">
+            <p id="lead">
+              The harbour fog lifted just after dawn, revealing the granite breakwater and the long line of timber piers stretching into the sound.
+            </p>
+            <p id="body-p">
+              Every line beside the floated callout narrows cleanly even across nested block containers, then expands to full measure once it clears the bottom edge.
+            </p>
+          </div>
+          <footer id="clear-foot" class="clear-foot">Cleared below the floated callout</footer>
+        </section>
+
+        <section id="bfc-card" class="bfc-card">
+          <div id="inner-float" class="inner-float">BFC</div>
+          <p class="bfc-note">Contained inside display: flow-root</p>
+        </section>
+
+        <section class="spec-section">
+          <table id="spec-table" class="spec-table">
+            <colgroup>
+              <col style="width: 30%" />
+              <col style="width: 70%" />
+            </colgroup>
+            <tr>
+              <td id="col-a"><div class="cell-probe-a">Metric</div></td>
+              <td id="col-b"><div class="cell-probe-b">Auto-width 30% / 70%</div></td>
+            </tr>
+            <tr>
+              <td>Masks</td>
+              <td>Luminance + repeat + clip</td>
+            </tr>
+          </table>
+
+          <div id="clip-badge" class="clip-badge">MASK CLIP</div>
+        </section>
+      </main>
+    </div>
+  </body>
+</html>
