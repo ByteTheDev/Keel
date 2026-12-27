@@ -180,6 +180,20 @@
       "file": "shaders.md"
     },
     {
+      "id": "liquid-glass",
+      "title": "Liquid glass",
+      "group": "Reference",
+      "summary": "backdrop-filter: liquid-glass() and rendrix.glass: refraction, light and merging shapes.",
+      "sections": [
+        "`liquid-glass()`",
+        "Shapes that flow together",
+        "`rendrix.glass`",
+        "Accessibility",
+        "Limits"
+      ],
+      "file": "liquid-glass.md"
+    },
+    {
       "id": "cli",
       "title": "CLI reference",
       "group": "Reference",

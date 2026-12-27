@@ -335,6 +335,35 @@ struct LayerU {
     qy: [f32; 4],
     qw: [f32; 4],
     quv: [f32; 4],
+    /// Backdrop area: the box origin in device px, its size in logical px.
+    shape: [f32; 4],
+    radii: [f32; 4],
+    /// Linear parts of the box-to-device transform and its inverse, `[a, b, c, d]`.
+    fwd: [f32; 4],
+    inv: [f32; 4],
+    /// `liquid-glass()`: bezel, refraction, dispersion, highlight (lengths in logical px).
+    lens: [f32; 4],
+    /// xy = direction towards the light, z = merge distance, w = number of merged shapes.
+    light: [f32; 4],
+    /// Straight colour over the refracted backdrop.
+    tint: [f32; 4],
+}
+
+impl LayerU {
+    /// A full-target pass with every effect off.
+    fn plain(viewport: [f32; 4], layer: (u32, u32)) -> LayerU {
+        LayerU {
+            viewport,
+            layer_texel: [1.0 / layer.0 as f32, 1.0 / layer.1 as f32, 0.0, 0.0],
+            rect: [0.0, 0.0, viewport[0], viewport[1]],
+            params: [1.0, 0.0, 0.0, 0.0],
+            filter: [0.0, 1.0, 0.0, 0.0],
+            cm: IDENTITY_CM,
+            bcm: IDENTITY_CM,
+            quv: [0.0, 0.0, 1.0, 1.0],
+            ..Zeroable::zeroed()
+        }
+    }
 }
 
 /// Per-draw-chunk GPU state. Every pass of a top-level frame is recorded into a single
@@ -354,6 +383,8 @@ struct DrawSlot {
 }
 
 const MAX_POLY_POINTS: usize = 64;
+/// The polygon uniform holds the clip points, then two vec4s (rect, radii) per glass shape.
+const POLY_BYTES: u64 = ((MAX_POLY_POINTS + 2 * MAX_GLASS_SHAPES) * 16) as u64;
 
 /// WebGL2 exposes no shader storage buffers and caps uniform bindings at 16 KiB.
 /// An `Inst` is 320 bytes, so 48 per chunk = 15,360 bytes (60 × the 256-byte
@@ -522,7 +553,7 @@ fn make_composite(device: &wgpu::Device, format: wgpu::TextureFormat) -> Composi
     });
     let poly_buf = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("rendrix composite polygon"),
-        size: (MAX_POLY_POINTS * 16) as u64,
+        size: POLY_BYTES,
         usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
@@ -726,6 +757,8 @@ struct QueuedDraw {
     offset: Option<u32>,
     textures: wgpu::BindGroup,
     instances: std::ops::Range<u32>,
+    /// `[x, y, w, h]` in the target's pixels, not empty; the whole target when nothing is cut.
+    scissor: [u32; 4],
 }
 
 /// Consecutive draws into one target. They share a render pass: phones and Apple silicon load and
@@ -2091,7 +2124,7 @@ impl Renderer {
             fwd: [a, b, c, d],
             inv: [d / det, -b / det, -c / det, a / det],
             origin: [x, y, content.width as f32, content.height as f32],
-            bounds: [info.rect[2], info.rect[3], effect.margin, info.radius],
+            bounds: [info.rect[2], info.rect[3], effect.margin, info.radii[0]],
             time: [effect.time(), det.abs().sqrt(), 0.0, 0.0],
         };
         let slot = self.take_comp_slot();
@@ -2196,6 +2229,10 @@ impl Renderer {
             if last.is_none_or(|l| l.textures != d.textures) {
                 pass.set_bind_group(1, &d.textures, &[]);
             }
+            if last.is_none_or(|l| l.scissor != d.scissor) {
+                let [x, y, w, h] = d.scissor;
+                pass.set_scissor_rect(x, y, w, h);
+            }
             pass.draw(0..4, d.instances.clone());
             last = Some(d);
         }
@@ -2298,7 +2335,7 @@ impl Renderer {
             let mut draws = Vec::with_capacity(batches.len());
             for b in &batches {
                 let Some(textures) = self.batch_texture(b.tex) else { continue };
-                let mut draw = |offset, instances| draws.push(QueuedDraw { pipeline: self.pipeline.clone(), uniforms: slot.globals_bind.clone(), offset, textures: textures.clone(), instances });
+                let mut draw = |offset, instances| draws.push(QueuedDraw { pipeline: self.pipeline.clone(), uniforms: slot.globals_bind.clone(), offset, textures: textures.clone(), instances, scissor: [0, 0, size_px.0, size_px.1] });
                 if !self.webgl2 {
                     draw(None, b.start..b.end);
                     continue;
@@ -2440,7 +2477,7 @@ impl Renderer {
             });
             let poly_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("rendrix composite slot polygon"),
-                size: (MAX_POLY_POINTS * 16) as u64,
+                size: POLY_BYTES,
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
@@ -2526,23 +2563,7 @@ impl Renderer {
     /// underlying `wgpu::Texture` handle for a texture-to-texture copy.
     fn blit_frame(&mut self, enc: &mut wgpu::CommandEncoder, frame: &TargetTex, target: &wgpu::TextureView, size_px: (u32, u32)) {
         self.flush_pass(enc);
-        let u = LayerU {
-            viewport: [size_px.0 as f32, size_px.1 as f32, 0.0, 2.0], // mode = plain REPLACE
-            layer_texel: [1.0 / frame.width as f32, 1.0 / frame.height as f32, 0.0, 0.0],
-            backdrop_texel: [0.0; 4],
-            rect: [0.0, 0.0, size_px.0 as f32, size_px.1 as f32],
-            params: [1.0, 0.0, 0.0, 0.0],
-            filter: [0.0, 1.0, 0.0, 0.0],
-            fx2: [0.0; 4],
-            cm: IDENTITY_CM,
-            bcm: IDENTITY_CM,
-            mask: [0.0; 4],
-            mask_uv: [0.0; 4],
-            qx: [0.0; 4],
-            qy: [0.0; 4],
-            qw: [0.0; 4],
-            quv: [0.0, 0.0, 1.0, 1.0],
-        };
+        let u = LayerU::plain([size_px.0 as f32, size_px.1 as f32, 0.0, 2.0], (frame.width, frame.height)); // plain REPLACE
         self.queue.write_buffer(&self.comp.u_buf, 0, bytemuck::bytes_of(&u));
         self.stats.passes += 1;
         let tb = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -2585,23 +2606,7 @@ impl Renderer {
     /// the frame's shared encoder under its own uniform slot.
     fn blur_horizontal(&mut self, enc: &mut wgpu::CommandEncoder, dst: &TargetTex, sigma: f32, source_is_backdrop: bool, layer_tex: &wgpu::TextureView, backdrop_tex: &wgpu::TextureView) {
         self.flush_pass(enc);
-        let u = LayerU {
-            viewport: [dst.width as f32, dst.height as f32, sigma, if source_is_backdrop { 1.0 } else { 0.0 }],
-            layer_texel: [1.0 / dst.width as f32, 1.0 / dst.height as f32, 0.0, 0.0],
-            backdrop_texel: [0.0; 4],
-            rect: [0.0, 0.0, dst.width as f32, dst.height as f32],
-            params: [0.0; 4],
-            filter: [0.0; 4],
-            fx2: [0.0; 4],
-            cm: IDENTITY_CM,
-            bcm: IDENTITY_CM,
-            mask: [0.0; 4],
-            mask_uv: [0.0; 4],
-            qx: [0.0; 4],
-            qy: [0.0; 4],
-            qw: [0.0; 4],
-            quv: [0.0, 0.0, 1.0, 1.0],
-        };
+        let u = LayerU::plain([dst.width as f32, dst.height as f32, sigma, if source_is_backdrop { 1.0 } else { 0.0 }], (dst.width, dst.height));
         let slot = self.take_comp_slot();
         self.queue.write_buffer(&self.comp.slots[slot].u_buf, 0, bytemuck::bytes_of(&u));
         let ub = self.comp.slots[slot].bind.clone();
@@ -2708,22 +2713,16 @@ impl Renderer {
         }
         let (bx0, by0, bx1, by1) = cs.iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |a, c| (a.0.min(c.0 / c.2), a.1.min(c.1 / c.2), a.2.max(c.0 / c.2), a.3.max(c.1 / c.2)));
         let u = LayerU {
-            viewport: [size_px.0 as f32, size_px.1 as f32, 0.0, 0.0],
-            layer_texel: [1.0 / lw as f32, 1.0 / lh as f32, 0.0, 0.0],
-            backdrop_texel: [1.0 / size_px.0 as f32, 1.0 / size_px.1 as f32, 0.0, 0.0],
             // The quad's device bounds: inside them the rounded-corner coverage is 1.
             rect: [bx0 - 1.0, by0 - 1.0, bx1 - bx0 + 2.0, by1 - by0 + 2.0],
             params: [info.opacity, 0.0, 0.0, 0.0],
             filter: [0.0, 1.0, 0.0, 0.0],
             fx2: [0.0, 1.0, 0.0, 0.0],
-            mask: [0.0; 4],
             mask_uv: [0.0, 0.0, 1.0, 1.0],
-            cm: rendrix_css::filter_color_matrix(&[]),
-            bcm: rendrix_css::filter_color_matrix(&[]),
             qx: [cs[0].0, cs[1].0, cs[2].0, cs[3].0],
             qy: [cs[0].1, cs[1].1, cs[2].1, cs[3].1],
             qw: [cs[0].2, cs[1].2, cs[2].2, cs[3].2],
-            quv: [0.0, 0.0, 1.0, 1.0],
+            ..LayerU::plain([size_px.0 as f32, size_px.1 as f32, 0.0, 0.0], (lw, lh))
         };
         let us = self.take_comp_slot();
         self.queue.write_buffer(&self.comp.slots[us].u_buf, 0, bytemuck::bytes_of(&u));
@@ -2754,14 +2753,17 @@ impl Renderer {
                 occlusion_query_set: None,
             });
             // Ancestor clips (overflow) still cut the projected quad: their device AABB scissors it.
-            if let Some([sx, sy, sw, sh]) = open_clip_px(open, scale, size_px) {
+            let scissor = open_clip_px(open, scale, size_px);
+            if let Some([sx, sy, sw, sh]) = scissor.filter(|s| s[2] > 0 && s[3] > 0) {
                 pass.set_scissor_rect(sx, sy, sw, sh);
             }
-            pass.set_pipeline(&self.comp.pipeline);
-            pass.set_bind_group(0, &ub, &[]);
-            pass.set_bind_group(1, &tbind, &[]);
-            pass.draw(0..4, 0..1);
-            self.stats.draws += 1;
+            if scissor.is_none_or(|s| s[2] > 0 && s[3] > 0) {
+                pass.set_pipeline(&self.comp.pipeline);
+                pass.set_bind_group(0, &ub, &[]);
+                pass.set_bind_group(1, &tbind, &[]);
+                pass.draw(0..4, 0..1);
+                self.stats.draws += 1;
+            }
         }
         self.finish_content(layer_tex, slot);
     }
@@ -2785,6 +2787,7 @@ impl Renderer {
             self.render_projected_layer(info, h, open, children, list, text, target, enc, size_px, scale);
             return;
         }
+        let full = [0, 0, size_px.0, size_px.1];
         // Ancestor transforms replayed around the layer give its device-space rect.
         let mut xf = [scale, 0.0, 0.0, scale, 0.0, 0.0];
         for item in open {
@@ -2799,8 +2802,19 @@ impl Renderer {
             mat_apply(xf, r[0], r[1] + r[3]),
             mat_apply(xf, r[0] + r[2], r[1] + r[3]),
         ];
-        let (x0f, x1f) = corners.iter().fold((f32::MAX, f32::MIN), |a, c| (a.0.min(c.0), a.1.max(c.0)));
-        let (y0f, y1f) = corners.iter().fold((f32::MAX, f32::MIN), |a, c| (a.0.min(c.1), a.1.max(c.1)));
+        let (mut x0f, mut x1f) = corners.iter().fold((f32::MAX, f32::MIN), |a, c| (a.0.min(c.0), a.1.max(c.0)));
+        let (mut y0f, mut y1f) = corners.iter().fold((f32::MAX, f32::MIN), |a, c| (a.0.min(c.1), a.1.max(c.1)));
+        let backdrop_needed = !info.backdrop.is_empty() && backdrop.is_some();
+        let glass = rendrix_css::liquid_glass(&info.backdrop).filter(|_| backdrop_needed);
+        if backdrop_needed {
+            // Merged shapes are glass wherever they are, and so are the necks between them.
+            let mut grow = |[ax, ay, bx, by]: [f32; 4]| (x0f, y0f, x1f, y1f) = (x0f.min(ax), y0f.min(ay), x1f.max(bx), y1f.max(by));
+            let neck = glass.and_then(|g| g.merge).unwrap_or(0.0);
+            for s in &info.glass {
+                let [x, y, w, h] = s.rect;
+                grow(device_bounds(xf, [r[0] + x - neck, r[1] + y - neck, w + 2.0 * neck, h + 2.0 * neck]));
+            }
+        }
         let blur = |ops: &[FilterOp]| ops.iter().find_map(|op| if let FilterOp::Blur(r) = op { Some(*r) } else { None }).unwrap_or(0.0);
         let (cb, bb) = (blur(&info.filter), blur(&info.backdrop));
         // The separable kernel reaches +/-3.5 sigma in each direction; pad enough that
@@ -2813,11 +2827,11 @@ impl Renderer {
             .collect();
         let shadow_reach = shadows.iter().map(|(dx, dy, s, _)| dx.abs().max(dy.abs()) + s * 3.5).fold(0.0f32, f32::max);
         let margin = info.effect.as_ref().map_or(0.0, |e| e.margin * (xf[0].abs() + xf[2].abs()).max(xf[1].abs() + xf[3].abs()));
-        let reach = ((cb + bb) * 3.5 + shadow_reach) * scale + margin + 2.0;
+        let reach = (cb * 3.5 + shadow_reach) * scale + margin + 2.0;
         // Shadows, positioned children and long text reach out of the border box. A layer that is
-        // cut to its box by a mask, or that is such a mask, keeps to it. So do backdrop filters,
-        // which would otherwise cover the larger area too.
-        let boxed = info.effect.is_some() || !info.backdrop.is_empty() || is_mask(info.blend) || masked_by_child(children);
+        // cut to its box by a mask, or that is such a mask, keeps to it.
+        // A backdrop does not follow: the shader confines it to its own shape.
+        let boxed = info.effect.is_some() || is_mask(info.blend) || masked_by_child(children);
         let painted = if boxed { None } else { painted_bounds(open, children, text, scale, size_px) };
         let b = painted.map_or([x0f, y0f, x1f, y1f], |p| [x0f.min(p[0]), y0f.min(p[1]), x1f.max(p[2]), y1f.max(p[3])]);
         let x0 = (b[0] - reach).floor().max(0.0);
@@ -2859,7 +2873,6 @@ impl Renderer {
         // The raw backdrop is the accumulated prefix snapshot (never the texture being
         // written to), so the REPLACE composite can cross-fade antialiased edges with it.
         let raw_view = backdrop.map(|b| b.view.clone()).unwrap_or_else(|| self.white_view.clone());
-        let backdrop_needed = !info.backdrop.is_empty() && backdrop.is_some();
         // `mix-blend-mode`: the shader blends with the raw backdrop snapshot and replaces.
         let blend_code = if backdrop.is_some() { info.blend.code() } else { 0 };
         let (csig, bsig) = (cb * scale, bb * scale);
@@ -2940,21 +2953,41 @@ impl Renderer {
             layer_texel: [1.0 / lw as f32, 1.0 / lh as f32, 0.0, 0.0],
             backdrop_texel: [1.0 / size_px.0 as f32, 1.0 / size_px.1 as f32, 0.0, 0.0],
             rect: [x0, y0, lw as f32, lh as f32],
-            // The radius rounds the filtered backdrop; content rounds itself and may reach out.
-            params: [info.opacity, csig, bsig, if backdrop_needed { info.radius * scale } else { 0.0 }],
+            // Content rounds itself and may reach out of the box; a backdrop is cut by `shape`.
+            params: [info.opacity, csig, bsig, 0.0],
             filter: [gray, bright, if backdrop_needed { 1.0 } else { 0.0 }, poly_px.len().min(MAX_POLY_POINTS) as f32],
             fx2: [bg_gray, bg_bright, blend_code as f32, 0.0],
             mask: mask_rect,
             mask_uv,
             cm: rendrix_css::filter_color_matrix(&info.filter),
             bcm: rendrix_css::filter_color_matrix(&info.backdrop),
-            qx: [0.0; 4],
-            qy: [0.0; 4],
-            qw: [0.0; 4],
-            quv: [0.0, 0.0, 1.0, 1.0],
+            shape: [corners[0].0, corners[0].1, r[2], r[3]],
+            radii: info.radii,
+            fwd: [xf[0], xf[1], xf[2], xf[3]],
+            inv: {
+                let det = xf[0] * xf[3] - xf[1] * xf[2];
+                let det = if det.abs() < 1e-9 { 1e-9 } else { det };
+                [xf[3] / det, -xf[1] / det, -xf[2] / det, xf[0] / det]
+            },
+            lens: glass.map_or([0.0; 4], |g| {
+                // A bezel cannot be wider than half the glass.
+                let half = |w: f32, h: f32| w.min(h) * 0.5;
+                let widest = if g.merge.is_some() { info.glass.iter().map(|s| half(s.rect[2], s.rect[3])).fold(0.0, f32::max) } else { half(r[2], r[3]) };
+                [g.bezel.min(widest), g.refraction, g.dispersion, g.highlight]
+            }),
+            light: glass.map_or([0.0, 0.0, 0.0, -1.0], |g| {
+                let count = if g.merge.is_some() { info.glass.len().min(MAX_GLASS_SHAPES) as f32 } else { -1.0 };
+                [g.light.sin(), -g.light.cos(), g.merge.unwrap_or(0.0), count]
+            }),
+            tint: glass.map_or([0.0; 4], |g| [g.tint.r, g.tint.g, g.tint.b, g.tint.a]),
+            ..LayerU::plain([0.0; 4], (lw, lh))
         };
         let us = self.take_comp_slot();
         self.queue.write_buffer(&self.comp.slots[us].u_buf, 0, bytemuck::bytes_of(&u));
+        if u.light[3] > 0.0 {
+            let shapes: Vec<[[f32; 4]; 2]> = info.glass.iter().take(MAX_GLASS_SHAPES).map(|s| [s.rect, s.radii]).collect();
+            self.queue.write_buffer(&self.comp.slots[us].poly_buf, (MAX_POLY_POINTS * 16) as u64, bytemuck::cast_slice(&shapes));
+        }
         if !poly_px.is_empty() {
             let mut data = vec![[0.0f32, 0.0f32, 0.0f32, 0.0f32]; MAX_POLY_POINTS];
             for (d, p) in data.iter_mut().zip(poly_px.iter().take(MAX_POLY_POINTS)) {
@@ -3014,7 +3047,7 @@ impl Renderer {
                     wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&mask_view) },
                 ],
             });
-            let draw = QueuedDraw { pipeline: self.comp.pipeline.clone(), uniforms: self.comp.slots[sslot].bind.clone(), offset: None, textures: sbind, instances: 0..1 };
+            let draw = QueuedDraw { pipeline: self.comp.pipeline.clone(), uniforms: self.comp.slots[sslot].bind.clone(), offset: None, textures: sbind, instances: 0..1, scissor: full };
             self.queue_draws(enc, target, None, [draw]);
             self.stats.draws += 1;
             if let Some(h) = blurred {
@@ -3030,9 +3063,14 @@ impl Renderer {
                 _ => &self.comp.pipeline,
             }
         };
-        let draw = QueuedDraw { pipeline: pipeline.clone(), uniforms: ub, offset: None, textures: tbind, instances: 0..1 };
-        self.queue_draws(enc, target, None, [draw]);
-        self.stats.draws += 1;
+        // Children are clipped by the ancestors' clips replayed around them. The backdrop is
+        // drawn by the quad itself, so its device bounds are cut here.
+        let scissor = if backdrop_needed { open_clip_px(open, scale, size_px) } else { None }.unwrap_or(full);
+        if scissor[2] > 0 && scissor[3] > 0 {
+            let draw = QueuedDraw { pipeline: pipeline.clone(), uniforms: ub, offset: None, textures: tbind, instances: 0..1, scissor };
+            self.queue_draws(enc, target, None, [draw]);
+            self.stats.draws += 1;
+        }
         match (content_h, blur_slot) {
             (Some(h), Some(i)) => self.layer_cache[i].blur = Some((csig, h)),
             (Some(h), None) => self.release_target(h),
@@ -3197,10 +3235,8 @@ impl Renderer {
                     i.c[0] = mul_alpha(s.color, op);
                     i.extra[0] = s.blur;
                     i.extra[3] = if s.inset { 0.0 } else { s.blur };
-                    if s.inset {
-                        i.border = s.hole;
-                        i.bcolor = clamp_radii(s.radii, s.hole[2], s.hole[3]);
-                    }
+                    i.border = s.hole;
+                    i.bcolor = clamp_radii(if s.inset { s.radii } else { s.hole_radii }, s.hole[2], s.hole[3]);
                     push_inst(insts, batches, Tex::Atlas, i, blur_local);
                 }
                 Item::Image(im) => {
@@ -3811,6 +3847,14 @@ fn is_close(item: &Item) -> bool {
     matches!(item, Item::PopTransform | Item::PopClip | Item::PopOpacity | Item::PopFilter | Item::PopBackdrop)
 }
 
+/// The device-space bounds `[x0, y0, x1, y1]` of a rectangle.
+fn device_bounds(xf: Matrix, [x, y, w, h]: [f32; 4]) -> [f32; 4] {
+    [(x, y), (x + w, y), (x, y + h), (x + w, y + h)]
+        .map(|(x, y)| mat_apply(xf, x, y))
+        .iter()
+        .fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |b, p| [b[0].min(p.0), b[1].min(p.1), b[2].max(p.0), b[3].max(p.1)])
+}
+
 /// The device-px AABB of the clips open around a layer (`None` when nothing clips), for
 /// scissoring a projected layer's quad.
 fn open_clip_px(open: &[Item], scale: f32, size_px: (u32, u32)) -> Option<[u32; 4]> {
@@ -3832,11 +3876,12 @@ fn open_clip_px(open: &[Item], scale: f32, size_px: (u32, u32)) -> Option<[u32; 
         }
     }
     let c = clip?;
+    // Empty (zero-sized) when the clips leave nothing: callers skip the draw then.
     let x0 = c[0].floor().clamp(0.0, size_px.0 as f32) as u32;
     let y0 = c[1].floor().clamp(0.0, size_px.1 as f32) as u32;
     let x1 = c[2].ceil().clamp(0.0, size_px.0 as f32) as u32;
     let y1 = c[3].ceil().clamp(0.0, size_px.1 as f32) as u32;
-    Some([x0, y0, x1.saturating_sub(x0).max(1), y1.saturating_sub(y0).max(1)])
+    Some([x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)])
 }
 
 fn closing(item: &Item) -> Option<Item> {
@@ -4496,7 +4541,7 @@ mod tests {
     #[test]
     fn box_shadow_is_soft_and_outside() {
         let mut l = DisplayList::new(80.0, 80.0, Color::WHITE);
-        l.push(Item::Shadow(ShadowItem { rect: [20.0, 20.0, 40.0, 40.0], radii: [4.0; 4], blur: 16.0, color: Color::BLACK, inset: false, hole: [0.0; 4] }));
+        l.push(Item::Shadow(ShadowItem { rect: [20.0, 20.0, 40.0, 40.0], radii: [4.0; 4], blur: 16.0, color: Color::BLACK, inset: false, hole: [0.0; 4], hole_radii: [0.0; 4] }));
         let Some(img) = render(&l, 80, 80) else { return };
         let inside = px(&img, 80, 40, 40)[0];
         let near = px(&img, 80, 62, 40)[0];
@@ -4824,7 +4869,7 @@ mod tests {
             l.push(Item::PushLayer(LayerInfo {
                 rect: [16.0, 16.0, 32.0, 32.0],
                 mask: Some(MaskInfo { image: 7, rect: mask_rect }),
-                radius: 0.0,
+                radii: [0.0; 4],
                 opacity: 1.0,
                 filter: Vec::new(),
                 backdrop: Vec::new(),

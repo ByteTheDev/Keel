@@ -401,6 +401,7 @@ fn lerp_filters(from: &[FilterOp], to: &[FilterOp], t: f32) -> Vec<FilterOp> {
         Invert(_) => Invert(0.0),
         Sepia(_) => Sepia(0.0),
         DropShadow { .. } => DropShadow { dx: 0.0, dy: 0.0, sigma: 0.0, color: Color::TRANSPARENT },
+        LiquidGlass(g) => LiquidGlass(g.flat()),
     };
     let mut result = Vec::with_capacity(from.len().max(to.len()));
     for i in 0..from.len().max(to.len()) {
@@ -422,6 +423,16 @@ fn lerp_filters(from: &[FilterOp], to: &[FilterOp], t: f32) -> Vec<FilterOp> {
                 sigma: lerp(sigma, s, t).max(0.0),
                 color: color.lerp(c, t),
             },
+            // Turning a box into a container of shapes, or back, has no in-between.
+            (LiquidGlass(x), LiquidGlass(y)) if x.merge.is_some() == y.merge.is_some() => LiquidGlass(crate::LiquidGlass {
+                bezel: lerp(x.bezel, y.bezel, t).max(0.0),
+                refraction: lerp(x.refraction, y.refraction, t),
+                dispersion: lerp(x.dispersion, y.dispersion, t).clamp(0.0, 1.0),
+                highlight: lerp(x.highlight, y.highlight, t).clamp(0.0, 1.0),
+                light: lerp(x.light, y.light, t),
+                tint: x.tint.lerp(y.tint, t),
+                merge: x.merge.zip(y.merge).map(|(a, b)| lerp(a, b, t).max(0.0)),
+            }),
             _ => return if t < 0.5 { from } else { to }.to_vec(),
         });
     }

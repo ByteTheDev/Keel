@@ -1,0 +1,13 @@
+[
+  { "type": "wait", "ms": 100 },
+  { "type": "expect", "js": "getComputedStyle(document.getElementById('panel')).backdropFilter.includes('refraction 34px')", "equals": "true" },
+  { "type": "click", "selector": "#more" },
+  { "type": "wait", "ms": 160 },
+  { "type": "screenshot", "path": "liquid-glass-parting.png" },
+  { "type": "wait", "ms": 700 },
+  { "type": "expect", "js": "document.getElementById('more').getAttribute('aria-expanded')", "equals": "true" },
+  { "type": "click", "selector": "[data-variant=clear]" },
+  { "type": "expect", "js": "getComputedStyle(document.getElementById('panel')).backdropFilter.startsWith('blur(0.5px)')", "equals": "true" },
+  { "type": "expect", "js": "rendrix.gfx.stats().errors.length", "equals": "0" },
+  { "type": "screenshot", "path": "liquid-glass.png" }
+]

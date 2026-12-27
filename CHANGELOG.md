@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Added
+- **Liquid glass.** `backdrop-filter: liquid-glass(…)` refracts, tints and lights what is behind an element, with `bezel`, `refraction`, `dispersion`, `highlight`, `light` and `tint`, all animatable. `merge` makes an element's children one surface whose shapes flow together. `rendrix.glass` is the typed API over it, the design kit has `liquid-glass` and `liquid-glass-clear`, and `examples/liquid-glass` shows both. See `docs/LIQUID_GLASS.md`.
+- `@media (prefers-reduced-transparency)`, answered from `RENDRIX_REDUCED_TRANSPARENCY=1`.
+
+### Fixed
+- `backdrop-filter` stays inside the element's rounded border box instead of spilling by the blur radius and no longer paints outside an ancestor's `overflow` clip.
+- `opacity` on an element with `backdrop-filter` fades to what is behind it instead of darkening it.
+- Outer `box-shadow` is not painted under a translucent box.
+- Blurs no longer leave ghost stripes on text and other fine detail.
+- `CSS.supports()` asks the property parser instead of always answering `true`, and `@supports` accepts `var()` and `light-dark()`.
+
 ### macOS platform
 - `prefers-color-scheme` and `rendrix.sys.theme()` follow the system's light or dark appearance, also while the application runs. Applies to every desktop platform that reports one; `RENDRIX_THEME` overrides it. Pages that support dark mode now start dark on a dark system.
 - A `matchMedia()` list with a `change` listener stays alive without a reference to it. Before, the listener was lost. Applies to every platform.
@@ -14,7 +25,7 @@
 
 ### Layers
 - Elements with opacity, blur, drop shadows, polygon clips, blend modes or shaders are drawn in the right place when the display scale is not 100 %. Before, they were displaced at 125 % and could vanish at 200 % (Retina). Applies to every platform.
-- Shadows, positioned children and long text that reach out of an element with opacity, blur, a blend mode or `isolation` are no longer cut off at its border box. Applies to every platform.
+- Shadows, positioned children and long text that reach out of an element with opacity, blur, a backdrop filter, a blend mode or `isolation` are no longer cut off at its border box. Applies to every platform.
 
 ### macOS rendering
 - Text uses the system fonts (San Francisco, Times, Menlo) at every weight. Before, any weight other than 400 fell back to an unrelated font.
