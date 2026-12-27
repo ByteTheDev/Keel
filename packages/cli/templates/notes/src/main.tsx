@@ -1,135 +1,161 @@
 import { render } from "rendrix/jsx-runtime";
 
-interface Note { id: number; book: string; title: string; body: string; quote?: string; edited: string; tags: string[] }
+interface Note { id: number; title: string; body: string; edited: number; pinned?: boolean }
 
-const books = ["Field notes", "Essays", "Reading", "Recipes"];
-let notes: Note[] = [
+const DAY = 86_400_000;
+const ago = (days: number, hour = 10) => { const d = new Date(Date.now() - days * DAY); d.setHours(hour, 20); return d.getTime(); };
+
+// Shown the first time the app starts. After that, notes come from localStorage.
+const samples: Note[] = [
   {
-    id: 1, book: "Essays", title: "On slow software", edited: "Today, 09:12", tags: ["draft", "craft"],
-    quote: "The best tools disappear into the work.",
-    body: "Most of the software I love has one thing in common: it waits for me. It does not ping, nudge or celebrate. It opens instantly, remembers where I left off, and then gets out of the way.\n\nThat restraint is a design decision, and an expensive one. Every feature that is not built is a meeting someone had to win.",
+    id: 1, title: "Kitchen shelves", edited: ago(0, 8), pinned: true,
+    body: "Wall is 2.34 m from the window frame to the door, not 2.4 like the plan says. Measure again at the top, it leans.\n\nThree shelves at 28 cm deep. The big stockpot is 31 cm across, so it goes on the worktop or we make the lowest one deeper.\n\nOak from Mercer’s is 46 a metre planed. Birch ply with an oak edge would be about a third of that and nobody will see the difference from below.\n\nAsk Dad to bring the long spirit level on Saturday.",
   },
-  { id: 2, book: "Field notes", title: "Harbour at dawn", edited: "Yesterday", tags: ["photo"], body: "Fog on the water until seven. Gulls arguing over the ferry ramp. Light came sideways through the cranes and turned everything copper for about four minutes." },
-  { id: 3, book: "Reading", title: "The Overstory, part II", edited: "Mon", tags: ["book"], body: "Powers writes trees the way other novelists write weather: always present, slowly changing the mood of every scene." },
-  { id: 4, book: "Essays", title: "Against dashboards", edited: "Sun", tags: ["draft"], body: "A dashboard is a promise that someone will look. Most are never opened twice." },
-  { id: 5, book: "Recipes", title: "Brown butter miso pasta", edited: "12 Mar", tags: ["dinner"], body: "Brown 60g butter, whisk in a spoon of white miso and pasta water, toss with bucatini, finish with lemon and too much pepper." },
+  { id: 2, title: "What the boiler engineer said", edited: ago(0, 7), body: "Pressure should sit between 1 and 1.5 bar. It drops because the expansion vessel is flat, not because there is a leak.\n\nHe can recharge it for 85, or replace it for 210. He would not replace it yet.\n\nNext service due in March." },
+  { id: 3, title: "Bread, sixth try", edited: ago(2), body: "75 % water was too much for this flour. Went back to 70 and it finally held its shape.\n\nLeft it in the fridge for 16 hours. Best crust so far. Bottom still pale, so put the tray on the lowest shelf next time." },
+  { id: 4, title: "Questions for the surveyor", edited: ago(3), body: "Is the crack above the back door old?\nWho owns the wall on the left?\nHas the loft ever been insulated?\nWhen were the electrics last tested?" },
+  { id: 5, title: "Books people keep mentioning", edited: ago(5), body: "The Rings of Saturn (Elif, twice)\nA Month in the Country\nThe one about eels" },
+  { id: 6, title: "Lisbon, things we liked", edited: ago(24), body: "The tile museum on a weekday morning. Ferry to Cacilhas at sunset, then grilled fish on the quay. Skip the tram, walk up instead." },
+  { id: 7, title: "Bike serial number", edited: ago(41), body: "Under the bottom bracket: WTU 284 C 1179 K. Photo is in the insurance folder." },
 ];
-let book = "Essays";
-let selected = 1;
+
+function load(): Note[] {
+  try { return JSON.parse(localStorage.getItem("notes") ?? "") as Note[]; } catch { return samples; }
+}
+let notes = load();
 let query = "";
+let removed: Note | null = null;
+let undoTimer = 0;
 
-const words = (s: string) => (s.trim() ? s.trim().split(/\s+/).length : 0);
+const save = () => localStorage.setItem("notes", JSON.stringify(notes));
+const matches = () => notes
+  .filter((n) => `${n.title} ${n.body}`.toLowerCase().includes(query.toLowerCase()))
+  .sort((a, b) => Number(b.pinned ?? false) - Number(a.pinned ?? false) || b.edited - a.edited);
+let selected = matches()[0]?.id ?? 0;
 
-const sidebar = (<aside class="sidebar"></aside>) as HTMLElement;
-const listPane = (<section class="list-pane"></section>) as HTMLElement;
-const editor = (<main class="editor"></main>) as HTMLElement;
-
-function current(): Note | undefined {
-  return notes.find((n) => n.id === selected);
+function group(n: Note): string {
+  if (n.pinned) return "Pinned";
+  const midnight = new Date().setHours(0, 0, 0, 0);
+  if (n.edited >= midnight) return "Today";
+  if (n.edited >= midnight - 7 * DAY) return "Last 7 days";
+  return new Date(n.edited).toLocaleDateString("en-GB", { month: "long", year: "numeric" });
+}
+function when(n: Note): string {
+  const d = new Date(n.edited);
+  return n.edited >= new Date().setHours(0, 0, 0, 0)
+    ? `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`
+    : d.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
 }
 
-function visible(): Note[] {
-  const q = query.toLowerCase();
-  return notes.filter((n) => (q ? (n.title + n.body).toLowerCase().includes(q) : n.book === book));
-}
+const rows = (<nav class="rows" aria-label="Notes"></nav>) as HTMLElement;
+const page = (<section class="page"></section>) as HTMLElement;
+const undo = (<div role="status"></div>) as HTMLElement;
 
-function drawSidebar(): void {
+function drawRows(): void {
+  const list = matches();
+  const at = rows.scrollTop;
+  let last = "";
   render(
     <>
-      <div class="brand"><span class="brand-mark"></span>Margin</div>
-      <div class="sidebar-section eyebrow">Notebooks</div>
-      {books.map((b) => (
-        <div class={["nav-item", b === book && !query ? "active" : ""]} onClick={() => { book = b; query = ""; selected = visible()[0]?.id ?? 0; draw(); }}>
-          {b}<span class="count">{notes.filter((n) => n.book === b).length}</span>
-        </div>
-      ))}
-      <div class="sidebar-section eyebrow">Tags</div>
-      <div class="row-sm wrap" style="padding: 0 8px">
-        {[...new Set(notes.flatMap((n) => n.tags))].map((t) => <span class="tag">#{t}</span>)}
-      </div>
-      <div class="grow"></div>
-      <p class="tiny faint" style="padding: 0 8px">{notes.length} notes · saved locally</p>
+      {list.map((n) => {
+        const name = group(n);
+        const heading = name === last ? null : <h2>{name}</h2>;
+        last = name;
+        return (
+          <>
+            {heading}
+            <button class="note" aria-current={String(n.id === selected)} onClick={() => { selected = n.id; draw(); }}>
+              <b class="truncate">{n.title || "New note"}</b>
+              <span class="truncate">{when(n)}  {n.body.split("\n")[0] || "Empty"}</span>
+            </button>
+          </>
+        );
+      })}
+      {list.length ? null : <p class="none">{query ? `Nothing contains “${query}”.` : "No notes yet. Press New to write one."}</p>}
     </>,
-    sidebar,
+    rows,
   );
+  rows.scrollTop = at;
 }
 
-function drawList(): void {
-  const search = (<input class="input input-sm" placeholder="Search all notes" value={query} />) as HTMLInputElement;
-  search.addEventListener("input", () => { query = search.value; drawList(); drawSidebar(); });
+function drawPage(focus?: "title"): void {
+  const n = notes.find((x) => x.id === selected);
+  if (!n) { render(<div class="sheet"><p class="muted">Choose a note, or start a new one.</p></div>, page); return; }
+  const title = (<input value={n.title} placeholder="Title" aria-label="Title" />) as HTMLInputElement;
+  const body = (<textarea placeholder="Write here" aria-label="Note">{n.body}</textarea>) as HTMLTextAreaElement;
+  const count = (<p></p>) as HTMLElement;
+  const showCount = () => { const words = n.body.split(/\s+/).filter(Boolean).length; count.textContent = `${words} ${words === 1 ? "word" : "words"}, edited ${when(n)}`; };
+  const edit = () => { n.title = title.value; n.body = body.value; n.edited = Date.now(); save(); showCount(); drawRows(); };
+  title.addEventListener("input", edit);
+  body.addEventListener("input", edit);
+  title.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); body.focus(); } });
+  showCount();
   render(
     <>
-      <header>
-        <div class="row-between">
-          <h2 style="font-size: 30px">{query ? "Search" : book}</h2>
-          <button class="btn btn-sm btn-primary" onClick={newNote}>New</button>
-        </div>
-        {search}
-      </header>
-      <div class="note-list">
-        {visible().map((n) => (
-          <div class={["note-card", n.id === selected ? "selected" : ""]} onClick={() => { selected = n.id; draw(); }}>
-            <div class="row-between"><span class="eyebrow">{n.book}</span><span class="tiny faint">{n.edited}</span></div>
-            <h4>{n.title || "Untitled"}</h4>
-            <p class="clamp-2">{n.body.slice(0, 120)}</p>
-          </div>
-        ))}
-        {visible().length === 0 ? <div class="empty"><div class="empty-mark"></div><p>Nothing here yet.</p></div> : null}
+      <div class="page-top">
+        {count}
+        <button class="btn btn-ghost" onClick={() => { n.pinned = !n.pinned; save(); draw(); }}>{n.pinned ? "Unpin" : "Pin"}</button>
+        <button class="btn btn-ghost" onClick={() => remove(n)}>Delete</button>
       </div>
+      <div class="sheet">{title}{body}</div>
     </>,
-    listPane,
+    page,
   );
+  if (focus) title.focus();
 }
 
-function drawEditor(): void {
-  const n = current();
-  if (!n) {
-    render(<div class="empty grow"><div class="empty-mark"></div><h3>No note selected</h3><p class="muted">Pick a note or start a new one.</p></div>, editor);
-    return;
-  }
-  const title = (<input class="title-input" value={n.title} placeholder="Untitled" />) as HTMLInputElement;
-  const body = (<textarea class="body-input" placeholder="Start writing…">{n.body}</textarea>) as HTMLTextAreaElement;
-  const count = (<span>{words(n.body)} words</span>) as HTMLElement;
-  title.addEventListener("input", () => { n.title = title.value; n.edited = "Just now"; drawList(); });
-  body.addEventListener("input", () => { n.body = body.value; n.edited = "Just now"; count.textContent = `${words(n.body)} words`; drawList(); });
-  render(
-    <>
-      <div class="editor-bar">
-        <span class="faint small">{n.book}</span>
-        <span class="faint small">/</span>
-        <span class="small strong truncate">{n.title || "Untitled"}</span>
-        <div class="grow"></div>
-        {n.tags.map((t) => <span class="badge">{t}</span>)}
-        <button class="btn btn-ghost btn-sm">Share</button>
-        <button class="btn btn-sm" onClick={() => { notes = notes.filter((x) => x.id !== n.id); selected = visible()[0]?.id ?? 0; draw(); }}>Delete</button>
-      </div>
-      <div class="page">
-        <div class="page-inner">
-          <span class="eyebrow">{n.edited}</span>
-          {title}
-          {n.quote ? <blockquote class="pull">{n.quote}</blockquote> : null}
-          {body}
-        </div>
-      </div>
-      <div class="status">{count}<span>{n.body.length} characters</span><div class="grow"></div><span>Markdown</span></div>
-    </>,
-    editor,
-  );
-}
-
-function newNote(): void {
-  const id = Math.max(0, ...notes.map((n) => n.id)) + 1;
-  notes = [{ id, book, title: "", body: "", edited: "Just now", tags: [] }, ...notes];
-  query = "";
-  selected = id;
+function remove(n: Note): void {
+  const list = matches();
+  const at = list.indexOf(n);
+  notes = notes.filter((x) => x !== n);
+  selected = (list[at + 1] ?? list[at - 1])?.id ?? 0;
+  removed = n;
+  save();
   draw();
+  clearTimeout(undoTimer);
+  undoTimer = setTimeout(() => { removed = null; drawUndo(); }, 6000);
+}
+
+function drawUndo(): void {
+  const n = removed;
+  render(n ? <div class="undo"><span>Deleted “{n.title || "New note"}”</span><button onClick={() => { notes.push(n); selected = n.id; removed = null; save(); draw(); }}>Undo</button></div> : <></>, undo);
+}
+
+function create(): void {
+  const n: Note = { id: Math.max(0, ...notes.map((x) => x.id)) + 1, title: "", body: "", edited: Date.now() };
+  notes.push(n);
+  selected = n.id;
+  query = search.value = "";
+  save();
+  drawRows();
+  drawPage("title");
 }
 
 function draw(): void {
-  drawSidebar();
-  drawList();
-  drawEditor();
+  drawRows();
+  drawPage();
+  drawUndo();
 }
 
-render(<div class="notes">{sidebar}{listPane}{editor}</div>, document.getElementById("root")!);
+const search = (<input class="input" type="search" placeholder="Search" aria-label="Search notes" />) as HTMLInputElement;
+search.addEventListener("input", () => { query = search.value.trim(); drawRows(); });
+document.addEventListener("keydown", (e) => {
+  if (!(e.metaKey || e.ctrlKey)) return;
+  if (e.key === "n") { e.preventDefault(); create(); }
+  if (e.key === "f") { e.preventDefault(); search.focus(); }
+});
+
+render(
+  <>
+  <main class="notes">
+    <aside class="list">
+      <div class="list-top">{search}<button class="btn btn-primary" onClick={create}>New</button></div>
+      {rows}
+    </aside>
+    {page}
+  </main>
+  {undo}
+  </>,
+  document.getElementById("root")!,
+);
 draw();

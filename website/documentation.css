@@ -1,8 +1,8 @@
 /* The standalone documentation page. Colours and type come from styles.css. */
 .ref { display: grid; grid-template-columns: 15rem minmax(0, 1fr) 13rem; gap: 2.5rem; max-width: 1380px; margin-inline: auto; padding: calc(var(--nav-h) + 1.5rem) clamp(1rem, 3vw, 2rem) 4rem; align-items: start; }
-.ref-side, .ref-toc { position: sticky; top: calc(var(--nav-h) + 1.5rem); max-height: calc(100vh - var(--nav-h) - 3rem); overflow: auto; font-size: .92rem; }
-.ref-side input { width: 100%; padding: .6rem .8rem; border: 1px solid var(--line-2); border-radius: 8px; background: var(--s1); color: var(--fg); font: inherit; }
-.ref-side h2, .ref-toc h2 { margin: 1.4rem 0 .5rem; font-size: .72rem; letter-spacing: .08em; text-transform: uppercase; color: var(--dim); }
+.ref-side, .ref-toc { position: sticky; top: calc(var(--nav-h) + 1.5rem); max-height: calc(100vh - var(--nav-h) - 3rem); overflow: auto; font-size: .95rem; }
+.ref-side input { width: 100%; min-height: 2.75rem; padding: .6rem .8rem; border: 1px solid var(--line-2); border-radius: 8px; background: var(--s1); color: var(--fg); font: 1rem var(--body); }
+.ref-side h2, .ref-toc h2 { margin: 1.4rem 0 .5rem; font-size: .9rem; font-weight: 500; letter-spacing: 0; color: var(--fg); }
 .ref-side a, .ref-toc a { display: block; padding: .28rem .6rem; border-radius: 6px; color: var(--muted); text-decoration: none; }
 .ref-side a:hover, .ref-toc a:hover { color: #fff; }
 .ref-side a[aria-current] { background: var(--s2); color: #fff; }
