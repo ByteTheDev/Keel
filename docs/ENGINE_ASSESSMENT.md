@@ -124,7 +124,7 @@ Removed in the Milestone 1 change set (everything is recoverable from the checkp
 | `scripts/*` (smoke/benchmark/drive scripts), `.github/workflows/*` | Old host smoke tests and release automation | `scripts/e2e.mjs`, `engine` benchmark, `.github/workflows/ci.yml` |
 
 The website under `website/` has been rebranded to the engine product; it has no Electron-era copy. Its
-documentation tabs are synced from `docs/` by `website/sync-docs.mjs`.
+documentation page is built from `packages/cli/docs/` by `website/build-docs.mjs`.
 
 ## 5. Verification policy
 Every milestone: `cargo test --workspace`, a release build, an actual rendered screenshot inspected by
