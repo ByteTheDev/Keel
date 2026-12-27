@@ -14,6 +14,10 @@ pub struct GlyphInfo {
     pub glyph: cosmic_text::LayoutGlyph,
     /// Baseline of the line, relative to the paragraph's top.
     pub line_y: f32,
+    /// Top edge of the line, relative to the paragraph's top.
+    pub line_top: f32,
+    /// Line box height in px.
+    pub line_height: f32,
     pub run: usize,
 }
 
@@ -822,7 +826,13 @@ fn finish_paragraph(buffer: Buffer, text: &str, width: Option<f32>) -> Paragraph
                     cur = Some(Segment { run: seg_run, x: g.x, w: g.w, line_y: run.line_y, line_top: run.line_top, line_height: run.line_height });
                 }
             }
-            glyphs.push(GlyphInfo { glyph: g.clone(), line_y: run.line_y, run: seg_run });
+            glyphs.push(GlyphInfo {
+                glyph: g.clone(),
+                line_y: run.line_y,
+                line_top: run.line_top,
+                line_height: run.line_height,
+                run: seg_run,
+            });
         }
         if let Some(s) = cur.take() {
             segments.push(s);
@@ -881,7 +891,7 @@ fn shifted(p: &Paragraph, dx: f32) -> Paragraph {
     let glyphs = p.glyphs.iter().map(|g| {
         let mut glyph = g.glyph.clone();
         glyph.x += dx;
-        GlyphInfo { glyph, line_y: g.line_y, run: g.run }
+        GlyphInfo { glyph, line_y: g.line_y, line_top: g.line_top, line_height: g.line_height, run: g.run }
     }).collect();
     let segments = p.segments.iter().map(|s| Segment { x: s.x + dx, ..*s }).collect();
     Paragraph {
@@ -1218,13 +1228,19 @@ impl TextSystem {
                 }
                 let mut glyph = g.glyph.clone();
                 glyph.x += left;
-                glyph.y += y;
+                // `line_y` carries the slice's vertical offset; `glyph.y` stays line-relative.
                 // Byte offsets become absolute in the full text, so positional queries never
                 // need to know which slice a glyph came from.
                 glyph.start += offset;
                 glyph.end += offset;
                 max_w = max_w.max(glyph.x + glyph.w);
-                glyphs.push(GlyphInfo { glyph, line_y: g.line_y + y, run: g.run });
+                glyphs.push(GlyphInfo {
+                    glyph,
+                    line_y: g.line_y + y,
+                    line_top: g.line_top + y,
+                    line_height: g.line_height,
+                    run: g.run,
+                });
             }
             for s in &p.segments {
                 if s.line_y >= cut_baseline {
@@ -1680,11 +1696,15 @@ impl TextMeasurer for TextSystem {
         // (so it does not overflow its box), but that must not shrink intrinsic sizes: auto grid
         // and table columns and fit-content boxes start from min-content.
         let wraps = !matches!(content.container.white_space, WhiteSpace::NoWrap | WhiteSpace::Pre);
-        if max_width == Some(0.0) && wraps && content.container.word_break != WordBreak::BreakAll && content.container.overflow_wrap != rendrix_css::OverflowWrap::Anywhere && !content.container.writing_mode.is_vertical() {
+        if max_width == Some(0.0) && wraps && content.container.word_break != WordBreak::BreakAll && content.container.overflow_wrap != rendrix_css::OverflowWrap::Anywhere {
             let natural = self.paragraph(content, None);
             let longest = longest_word(&natural);
             let p = self.paragraph(content, Some(longest.ceil()));
-            return (p.width.ceil(), p.height.ceil());
+            return if content.container.writing_mode.is_vertical() {
+                (p.height.ceil(), p.width.ceil())
+            } else {
+                (p.width.ceil(), p.height.ceil())
+            };
         }
         let p = self.paragraph(content, max_width);
         // Vertical writing modes lay the inline axis down the page: `max_width` limits the
