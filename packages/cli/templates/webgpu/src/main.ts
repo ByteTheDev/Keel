@@ -4,6 +4,13 @@ const canvas = document.getElementById("stage") as HTMLCanvasElement;
 const speed = document.getElementById("speed") as HTMLInputElement;
 const status = document.getElementById("status") as HTMLElement;
 
+function fit(): void {
+  canvas.width = Math.round(innerWidth * devicePixelRatio);
+  canvas.height = Math.round(innerHeight * devicePixelRatio);
+}
+fit();
+addEventListener("resize", fit);
+
 async function start(): Promise<void> {
   const adapter = await navigator.gpu?.requestAdapter();
   if (!adapter) throw new Error("This machine has no usable GPU.");
@@ -32,7 +39,7 @@ async function start(): Promise<void> {
     device.queue.writeBuffer(scene, 0, new Float32Array([angle, canvas.width / canvas.height, 0, 0]));
     const encoder = device.createCommandEncoder();
     const pass = encoder.beginRenderPass({
-      colorAttachments: [{ view: context.getCurrentTexture().createView(), loadOp: "clear", storeOp: "store", clearValue: [0.05, 0.05, 0.08, 1] }],
+      colorAttachments: [{ view: context.getCurrentTexture().createView(), loadOp: "clear", storeOp: "store", clearValue: [0.078, 0.196, 0.227, 1] }],
     });
     pass.setPipeline(pipeline);
     pass.setBindGroup(0, group);

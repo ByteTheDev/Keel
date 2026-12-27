@@ -1,9 +1,6 @@
-:root { color-scheme: dark; }
-html, body { background: #0b0b0c; color: #f4f4f5; font-family: "Segoe UI", system-ui, sans-serif; }
-body { margin: 0; }
-main { display: flex; flex-direction: column; gap: 14px; padding: 20px; }
-h1 { margin: 0; font-size: 22px; }
-h2 { margin: 0; font-size: 14px; color: #a1a1aa; }
-canvas { display: block; border-radius: 10px; }
-.row { display: flex; gap: 14px; align-items: center; }
-.status { margin: 0; font-size: 12px; color: #a1a1aa; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: #14323a; color: #f4ead8; font: 15px/1.5 system-ui, sans-serif; }
+canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.controls { position: absolute; left: 20px; bottom: 18px; display: flex; align-items: center; gap: 12px; }
+.controls input { width: 200px; accent-color: #e06b33; }
+.controls output { width: 56px; font-variant-numeric: tabular-nums; }
+#status { position: absolute; right: 20px; bottom: 18px; margin: 0; }

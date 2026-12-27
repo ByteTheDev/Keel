@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+- **New templates.** All 16 `rendrix init` templates are rewritten around a concrete app with working controls: shop takings, a workshop board, a record shelf, a log viewer and others. The plain ones follow the system's light or dark setting.
+- **New themes in the design kit.** The seven theme names are the same, but their colours and fonts are new, and labels are no longer in small capitals. Existing projects keep their copy of the kit until `rendrix ui add` is run again.
+
 ### Added
 - **Liquid glass.** `backdrop-filter: liquid-glass(…)` refracts, tints and lights what is behind an element, with `bezel`, `refraction`, `dispersion`, `highlight`, `light` and `tint`, all animatable. `merge` makes an element's children one surface whose shapes flow together. `rendrix.glass` is the typed API over it, the design kit has `liquid-glass` and `liquid-glass-clear`, and `examples/liquid-glass` shows both. See `docs/LIQUID_GLASS.md`.
 - `@media (prefers-reduced-transparency)`, answered from `RENDRIX_REDUCED_TRANSPARENCY=1`.

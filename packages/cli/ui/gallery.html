@@ -10,92 +10,59 @@
     <title>Rendrix UI gallery</title>
     <link rel="stylesheet" href="rendrix-ui.css" />
     <link rel="stylesheet" href="themes/graphite.css" />
-    <style>
-      .chart { position: relative; height: 150px; }
-    </style>
   </head>
   <body>
     <div class="app-shell">
-      <aside class="sidebar">
-        <div class="brand"><span class="brand-mark"></span>Northwind</div>
-        <div class="nav-item active">Overview <span class="count">12</span></div>
-        <div class="nav-item">Projects <span class="count">48</span></div>
-        <div class="nav-item">Inbox <span class="count">3</span></div>
-        <div class="nav-item">Reports</div>
-        <div class="sidebar-section label">Teams</div>
-        <div class="nav-item"><span class="dot dot-accent"></span>Design</div>
-        <div class="nav-item"><span class="dot dot-success"></span>Platform</div>
-        <div class="nav-item"><span class="dot dot-warning"></span>Growth</div>
-        <div class="grow"></div>
-        <div class="card" style="padding: 12px">
-          <div class="row-between"><span class="small strong">Storage</span><span class="tiny num muted">72%</span></div>
-          <div class="progress" style="margin-top: 8px"><span style="width: 72%"></span></div>
-        </div>
-      </aside>
+      <nav class="sidebar">
+        <div class="brand">Garden centre</div>
+        <a class="nav-item active" aria-current="page">Orders <span class="count">12</span></a>
+        <a class="nav-item">Deliveries <span class="count">3</span></a>
+        <a class="nav-item">Plants</a>
+        <a class="nav-item">Customers</a>
+      </nav>
       <main class="app-main">
         <header class="topbar">
-          <div class="input-group" style="width: 280px"><span>⌕</span><input class="input" placeholder="Search projects, people…" /><span class="kbd">⌘K</span></div>
+          <input class="input" style="width: 280px" placeholder="Order, plant or customer" aria-label="Search" />
           <div class="grow"></div>
-          <div class="seg"><button class="active">Week</button><button>Month</button><button>Year</button></div>
-          <button class="btn btn-ghost btn-icon">☰</button>
-          <div class="avatar-stack"><span class="avatar avatar-sm">AL</span><span class="avatar avatar-sm">MK</span><span class="avatar avatar-sm">+4</span></div>
+          <div class="seg"><button class="active">Today</button><button>This week</button></div>
+          <button class="btn btn-primary">New order</button>
         </header>
-        <div class="app-content">
+        <div class="app-content stack-lg">
           <div class="page-header">
-            <div class="stack-sm">
-              <span class="eyebrow">Quarter 3 · Live</span>
-              <h1>Revenue overview</h1>
-              <p class="subtitle">Every signal from the last ninety days, in one place.</p>
-            </div>
-            <div class="row">
-              <button class="btn">Export</button>
-              <button class="btn btn-primary">New report</button>
-            </div>
+            <div class="stack-sm"><h1>Twelve orders to pack</h1><p class="subtitle">The van leaves at two.</p></div>
+            <div class="row"><button class="btn">Print labels</button><button class="btn btn-ghost">Skip today</button></div>
           </div>
 
-          <div class="grid-4" style="margin-bottom: 16px">
-            <div class="card stat"><span class="stat-label">Revenue</span><span class="stat-value">$84.2k</span><span class="stat-delta up">▲ 12.4% vs Q2</span></div>
-            <div class="card stat"><span class="stat-label">Active users</span><span class="stat-value">9,431</span><span class="stat-delta up">▲ 3.1%</span></div>
-            <div class="card stat"><span class="stat-label">Churn</span><span class="stat-value">1.8%</span><span class="stat-delta down">▼ 0.4 pts</span></div>
-            <div class="card stat"><span class="stat-label">NPS</span><span class="stat-value">62</span><span class="stat-delta">— flat</span></div>
-          </div>
+          <table class="table">
+            <thead><tr><th>Customer</th><th>Order</th><th>State</th><th class="num">Total</th></tr></thead>
+            <tbody>
+              <tr><td>Marion Teague</td><td>Hornbeam hedge, 40 plants</td><td><span class="badge badge-success">Packed</span></td><td class="num">£312.00</td></tr>
+              <tr><td>St Anne’s School</td><td>Bulbs, compost, 6 trowels</td><td><span class="badge badge-warning">Short of compost</span></td><td class="num">£87.40</td></tr>
+              <tr><td>Oskar Lindqvist</td><td>Olive tree in a clay pot</td><td><span class="badge badge-danger">Pot broken</span></td><td class="num">£145.00</td></tr>
+            </tbody>
+          </table>
 
-          <div class="grid-3" style="grid-template-columns: 2fr 1fr; margin-bottom: 16px">
-            <div class="card">
-              <div class="card-header">
-                <h3>Weekly volume</h3>
-                <div class="tabs" style="border: 0; gap: 16px"><button class="tab active">Orders</button><button class="tab">Refunds</button></div>
+          <div class="grid-3">
+            <section class="card">
+              <div class="card-header"><h3>Orders by day</h3></div>
+              <div class="bars" style="height: 120px" aria-label="Orders by day, Monday to Sunday">
+                <span style="height: 34%"></span><span style="height: 52%"></span><span style="height: 41%"></span><span style="height: 66%"></span><span style="height: 58%"></span><span style="height: 92%"></span><span class="dim" style="height: 70%"></span>
               </div>
-              <div class="bars" style="height: 140px">
-                <span style="height: 34%"></span><span style="height: 52%"></span><span style="height: 41%"></span><span style="height: 66%"></span><span style="height: 58%"></span><span style="height: 79%"></span><span style="height: 71%"></span><span style="height: 88%"></span><span style="height: 63%"></span><span style="height: 92%"></span><span style="height: 84%"></span><span class="dim" style="height: 70%"></span>
-              </div>
-            </div>
-            <div class="card">
-              <div class="card-header"><h3>Settings</h3><span class="badge badge-accent">Beta</span></div>
-              <div class="setting"><div class="setting-text"><span class="setting-title">Live sync</span><span class="setting-desc">Stream changes as they land</span></div><button class="switch" aria-checked="true"><span></span></button></div>
-              <div class="setting"><div class="setting-text"><span class="setting-title">Digest email</span><span class="setting-desc">Every Monday at 9:00</span></div><button class="switch"><span></span></button></div>
-            </div>
+              <div class="row-between small" style="margin-top: 14px"><span>Van space used</span><span class="num">72%</span></div>
+              <div class="progress" style="margin-top: 6px"><span style="width: 72%"></span></div>
+            </section>
+            <section class="card stack">
+              <div class="field"><label class="field-label" for="note">Note for the driver</label><input id="note" class="input" value="Ring twice, dog is friendly" /><span class="field-hint">Printed on the label.</span></div>
+              <div class="field"><label class="field-label" for="code">Postcode</label><input id="code" class="input" value="BS3" /><span class="field-error">Enter the whole postcode.</span></div>
+              <div class="row-sm"><span class="tag">hedging</span><span class="tag">autumn</span></div>
+            </section>
+            <section class="card">
+              <div class="card-header"><h3>Deliveries</h3></div>
+              <div class="setting"><div class="setting-text"><span class="setting-title">Text the customer</span><span class="setting-desc">When the van sets off</span></div><button class="switch" aria-checked="true" aria-label="Text the customer"><span></span></button></div>
+              <div class="setting"><div class="setting-text"><span class="setting-title">Saturday round</span><span class="setting-desc">March to June</span></div><button class="switch" aria-checked="false" aria-label="Saturday round"><span></span></button></div>
+            </section>
           </div>
-
-          <div class="grid-3" style="grid-template-columns: 2fr 1fr">
-            <div class="card card-flush">
-              <table class="table">
-                <thead><tr><th>Customer</th><th>Status</th><th>Plan</th><th class="num">MRR</th></tr></thead>
-                <tbody>
-                  <tr><td><div class="row-sm"><span class="avatar avatar-sm">AC</span>Acme Corp</div></td><td><span class="badge badge-success"><span class="dot dot-success"></span>Active</span></td><td class="muted">Scale</td><td class="num">$4,200</td></tr>
-                  <tr><td><div class="row-sm"><span class="avatar avatar-sm">GL</span>Globex</div></td><td><span class="badge badge-warning"><span class="dot dot-warning"></span>Past due</span></td><td class="muted">Team</td><td class="num">$1,180</td></tr>
-                  <tr><td><div class="row-sm"><span class="avatar avatar-sm">IN</span>Initech</div></td><td><span class="badge badge-danger"><span class="dot dot-danger"></span>Churned</span></td><td class="muted">Starter</td><td class="num">$0</td></tr>
-                </tbody>
-              </table>
-            </div>
-            <div class="card stack">
-              <div class="field"><label class="field-label">Workspace name</label><input class="input" value="Northwind Labs" /><span class="field-hint">Shown on invoices and shared links.</span></div>
-              <div class="row-sm"><span class="check on"></span><span class="small">Require two-factor sign-in</span></div>
-              <div class="row-sm"><span class="tag">design</span><span class="tag">q3</span><span class="badge">draft</span></div>
-              <div class="row"><button class="btn btn-soft btn-sm">Invite</button><button class="btn btn-ghost btn-sm">Cancel</button><div class="grow"></div><button class="btn btn-primary btn-sm">Save</button></div>
-            </div>
-          </div>
-          <div class="toast" style="margin-top: 16px; width: max-content"><span class="dot dot-success"></span>Report exported to Downloads<span class="grow"></span><span class="kbd">esc</span></div>
+          <div class="toast" style="width: max-content">Labels sent to the printer <button class="btn btn-sm">Undo</button></div>
         </div>
       </main>
     </div>
