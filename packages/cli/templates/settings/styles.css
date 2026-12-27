@@ -1,15 +1,38 @@
-/* App-specific layout. Look and feel come from ui/ (tokens, components and the theme). */
+/* Layout for this app. Colour, type and controls come from ui/ (see `rendrix ui themes`). */
 
-.settings { display: grid; grid-template-columns: 240px minmax(0, 1fr); height: 100vh; overflow: hidden; }
-.content { overflow: auto; min-height: 0; }
-.content-inner { max-width: 720px; margin: 0 auto; padding: var(--space-8) var(--space-6) var(--space-9); display: flex; flex-direction: column; gap: var(--space-6); }
-.section-title { display: flex; flex-direction: column; gap: 4px; margin-bottom: var(--space-2); }
-.profile { display: grid; grid-template-columns: 88px minmax(0, 1fr); gap: var(--space-5); align-items: center; }
-.profile .avatar { width: 88px; height: 88px; font-size: 30px; background: radial-gradient(circle at 30% 30%, #c9dcc8, #4f7a5a); color: #fff; }
-.plan { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-4); align-items: center; background: linear-gradient(135deg, color-mix(in oklab, var(--accent) 16%, var(--surface)), var(--surface) 70%); }
-.plan .big { font-family: var(--font-display); font-size: var(--text-4xl); line-height: 1; }
-.swatches { display: flex; gap: var(--space-2); }
-.swatch { width: 28px; height: 28px; border-radius: 50%; border: 2px solid var(--surface); box-shadow: 0 0 0 1px var(--border); cursor: pointer; }
-.swatch.on { box-shadow: 0 0 0 2px var(--accent); }
-.danger { border-color: color-mix(in oklab, var(--danger) 40%, var(--border)); }
-.saved { position: fixed; right: 24px; bottom: 24px; }
+.prefs { display: grid; grid-template-columns: 208px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); height: 100vh; overflow: hidden; }
+.pages { padding: 16px 10px; background: var(--sidebar-bg); }
+.pages button { display: block; width: 100%; padding: 7px 12px; margin-bottom: 1px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text); font-family: inherit; font-size: 15px; text-align: left; cursor: pointer; }
+.pages button:hover { background: var(--surface-3); }
+.pages button[aria-current="page"] { background: var(--accent); color: var(--accent-text); }
+.pages button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+.sheet { min-height: 0; padding: 26px 40px 40px; overflow: auto; }
+.sheet h1 { margin-bottom: 24px; font-size: 26px; }
+
+/* Labels end where the controls begin, so the eye runs down one line. */
+.pref { display: grid; grid-template-columns: 188px minmax(0, 420px); gap: 0 20px; margin-bottom: 20px; }
+.pref > span, .pref > label { padding-top: 6px; color: var(--text-2); text-align: right; }
+.pref .choices { display: grid; gap: 8px; padding-top: 6px; }
+.pref .choices label { display: flex; align-items: center; gap: 9px; cursor: pointer; }
+.pref input[type="checkbox"], .pref input[type="radio"] { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+.pref .input, .pref .select { width: 100%; }
+.pref .hint { margin-top: 5px; color: var(--text-3); font-size: var(--text-sm); }
+.inline { display: flex; align-items: center; gap: 10px; }
+.inline .input, .inline .select { width: 104px; }
+.inline input[type="range"] { flex: 1; accent-color: var(--accent); }
+.inline output { width: 96px; font-variant-numeric: tabular-nums; }
+
+.folders { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.folders div { display: flex; align-items: center; gap: 12px; padding: 7px 8px 7px 12px; border-bottom: 1px solid var(--border); }
+.folders div span { flex: 1; }
+.folders form { display: flex; gap: 8px; padding: 8px; }
+.folders form .input { flex: 1; }
+
+.space { display: flex; gap: 2px; height: 34px; margin: 10px 0 18px; border-radius: var(--radius); overflow: hidden; background: var(--surface-3); }
+.usage { width: 100%; max-width: 628px; }
+.usage-row { display: flex; align-items: center; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--border); }
+.usage-row i { width: 14px; height: 14px; border-radius: 3px; }
+.usage-row span { flex: 1; }
+.usage-row b { width: 72px; font-weight: 500; text-align: right; font-variant-numeric: tabular-nums; }
+.usage .btn { margin-top: 18px; }
