@@ -323,9 +323,10 @@ struct LayerU {
     rect: [f32; 4],           // layer bounds in device px (x, y, w, h)
     params: [f32; 4],         // opacity, content sigma, backdrop sigma, radius (device px)
     filter: [f32; 4],         // grayscale, brightness, has-backdrop (0/1), polygon point count
-    fx2: [f32; 4],            // xy = backdrop grayscale / brightness (backdrop-filter ops)
+    fx2: [f32; 4],            // xy = backdrop grayscale / brightness; z = blend; w = mask flags
     mask: [f32; 4],           // mask box in layer-local device px (zw <= 0 = no mask)
     mask_uv: [f32; 4],        // xy = mask texture origin, zw = mask texture extent
+    mask_clip: [f32; 4],      // mask-clip box in layer-local device px (zw <= 0 = unclipped)
     /// Content colour matrix (`filter`), rows `[m0, m1, m2, offset]` for r/g/b, then `[alpha, ..]`.
     cm: [[f32; 4]; 4],
     /// Backdrop colour matrix (`backdrop-filter`), same layout.
@@ -2909,20 +2910,28 @@ impl Renderer {
         // the bind group valid either way.
         // Mask box in target-local device px: the shader subtracts the padded target origin, so
         // the box origin goes through the same transform as the clip polygon.
-        let mask_dst = |m: &MaskInfo| {
-            let (mx, my) = mat_apply(xf, r[0] + m.rect[0], r[1] + m.rect[1]);
-            [mx - x0, my - y0, m.rect[2] * scale, m.rect[3] * scale]
+        let mask_box_to_dev = |mr: [f32; 4]| {
+            if mr[2] <= 0.0 || mr[3] <= 0.0 {
+                return [0.0; 4];
+            }
+            let (mx, my) = mat_apply(xf, r[0] + mr[0], r[1] + mr[1]);
+            [mx - x0, my - y0, mr[2] * scale, mr[3] * scale]
         };
+        let mask_flags = info.mask.as_ref().map_or(0.0, |m| {
+            let bits = (m.repeat_x as u32) | ((m.repeat_y as u32) << 1) | ((m.luminance as u32) << 2);
+            bits as f32
+        });
+        let mask_clip = info.mask.as_ref().map_or([0.0; 4], |m| mask_box_to_dev(m.clip));
         let (mask_view, mask_key, mask_rect, mask_uv) = match info.mask.as_ref() {
             Some(m) => match self.images.get(&(m.image as ImageId)) {
-                Some(tex) => (tex.view.clone(), m.image, mask_dst(m), [0.0, 0.0, 1.0, 1.0]),
+                Some(tex) => (tex.view.clone(), m.image, mask_box_to_dev(m.rect), [0.0, 0.0, 1.0, 1.0]),
                 // Small images upload into the shared atlas; sample its slot's interior and
                 // leave the 1px gutter out.
                 None => match self.image_atlas.slots.get(&(m.image as ImageId)).copied() {
                     Some((x, y, w, h)) => {
                         let s = self.image_atlas.size as f32;
                         let uv = [(x as f32 + 1.0) / s, (y as f32 + 1.0) / s, w as f32 / s, h as f32 / s];
-                        (self.image_atlas.view.clone(), m.image, mask_dst(m), uv)
+                        (self.image_atlas.view.clone(), m.image, mask_box_to_dev(m.rect), uv)
                     }
                     // `mask-image` of a resource that was never uploaded hides the box.
                     None => (self.white_view.clone(), u64::MAX, [-1e9, -1e9, 1.0, 1.0], [0.0; 4]),
@@ -2956,9 +2965,10 @@ impl Renderer {
             // Content rounds itself and may reach out of the box; a backdrop is cut by `shape`.
             params: [info.opacity, csig, bsig, 0.0],
             filter: [gray, bright, if backdrop_needed { 1.0 } else { 0.0 }, poly_px.len().min(MAX_POLY_POINTS) as f32],
-            fx2: [bg_gray, bg_bright, blend_code as f32, 0.0],
+            fx2: [bg_gray, bg_bright, blend_code as f32, mask_flags],
             mask: mask_rect,
             mask_uv,
+            mask_clip,
             cm: rendrix_css::filter_color_matrix(&info.filter),
             bcm: rendrix_css::filter_color_matrix(&info.backdrop),
             shape: [corners[0].0, corners[0].1, r[2], r[3]],
@@ -3266,8 +3276,10 @@ impl Renderer {
                     }
                 }
                 Item::Text(t) => {
+                    let wm = t.content.container.writing_mode;
+                    let vertical = wm.is_vertical();
                     let simple = xf[1].abs() < 1e-6 && xf[2].abs() < 1e-6;
-                    if simple {
+                    if simple && !vertical {
                         // Lazy-shape offscreen paragraphs: skip shaping, atlas
                         // uploads and instances for text fully outside the clip.
                         let (dx0, dy0) = mat_apply(xf, t.x, t.y);
@@ -3277,13 +3289,23 @@ impl Renderer {
                     }
                     let para = text.paragraph(&t.content, Some(t.width));
                     let sc = (xf[0] * xf[3] - xf[1] * xf[2]).abs().sqrt().max(1e-3);
+                    let inline_len = if t.width > 0.0 && t.width < 1.0e4 { t.width } else { para.width };
+                    let inst_with_xf = |rect: [f32; 4], kind: f32, m: [f32; 6]| Inst {
+                        rect,
+                        xf0: [m[0], m[1], m[2], m[3]],
+                        xf1: [m[4], m[5], kind, 0.0],
+                        clip,
+                        uv: [1.0 / ATLAS_SIZE as f32, 1.0 / ATLAS_SIZE as f32, 0.0, 0.0],
+                        extra: [0.0, 0.0, clip_r, 0.0],
+                        clip_info: [clip_kind, f_gray, f_bright, 0.0],
+                        ..Default::default()
+                    };
                     for g in &para.glyphs {
                         let run = &t.content.runs[g.run.min(t.content.runs.len() - 1)];
                         let color = mul_alpha(run.style.text_fill_color.unwrap_or(run.style.color), op);
                         if color[3] <= 0.0 {
                             continue;
                         }
-                        let (ox, oy) = (t.x, t.y + g.line_y);
                         let phys = g.glyph.physical((0.0, 0.0), sc);
                         let Some(e) = self.atlas_entry(text, phys.cache_key) else { continue };
                         // UVs are fractions of the actual atlas edge (the test
@@ -3292,9 +3314,35 @@ impl Renderer {
                         let uv = [e.x as f32 / s, e.y as f32 / s, e.w as f32 / s, e.h as f32 / s];
                         let kind = if e.is_color { 4.0 } else { 3.0 };
                         let mut i;
-                        if simple {
+                        if vertical {
+                            let upright = !wm.is_sideways()
+                                && match run.style.text_orientation {
+                                    rendrix_css::TextOrientation::Upright => true,
+                                    rendrix_css::TextOrientation::Mixed => para
+                                        .text
+                                        .get(g.glyph.start..g.glyph.end)
+                                        .and_then(|s| s.chars().next())
+                                        .is_some_and(is_upright_vertical_char),
+                                    rendrix_css::TextOrientation::Sideways => false,
+                                };
+                            if upright {
+                                let col_left = if wm.is_rl() { t.x + para.height - (g.line_top + g.line_height) } else { t.x + g.line_top };
+                                let gw = e.w as f32 / sc;
+                                let gh = e.h as f32 / sc;
+                                let lx = col_left + (g.line_height - gw) * 0.5;
+                                let ly = t.y + g.glyph.x + (g.glyph.w - gh) * 0.5;
+                                i = base([lx, ly, gw, gh], kind);
+                            } else {
+                                let lxf = vertical_line_xf(wm, t.x, t.y, para.height, inline_len, g.line_top, g.line_height);
+                                let m = mat_mul(xf, lxf);
+                                let lx = (phys.x + e.left) as f32 / sc;
+                                let ly = g.line_y + (phys.y - e.top) as f32 / sc;
+                                i = inst_with_xf([lx, ly, e.w as f32 / sc, e.h as f32 / sc], kind, m);
+                            }
+                        } else if simple {
                             // Pixel-snapped placement in device space.
                             // `phys` already carries the glyph's own x/y offset within the line.
+                            let (ox, oy) = (t.x, t.y + g.line_y);
                             let (dx, dy) = mat_apply(xf, ox, oy);
                             let px = (dx.round() as i32 + phys.x + e.left) as f32;
                             let py = (dy.round() as i32 + phys.y - e.top) as f32;
@@ -3309,6 +3357,7 @@ impl Renderer {
                             i = Inst { rect: [px, py, e.w as f32, e.h as f32], xf0: [1.0, 0.0, 0.0, 1.0], xf1: [0.0, 0.0, kind, 0.0], clip, extra: [0.0, 0.0, clip_r, 0.0], clip_info: [clip_kind, f_gray, f_bright, 0.0], ..Default::default() };
                         } else {
                             // Rotated/skewed text: place the glyph quad in local space and let the matrix transform it.
+                            let (ox, oy) = (t.x, t.y + g.line_y);
                             let lx = ox + (phys.x + e.left) as f32 / sc;
                             let ly = oy + (phys.y - e.top) as f32 / sc;
                             i = base([lx, ly, e.w as f32 / sc, e.h as f32 / sc], kind);
@@ -3338,11 +3387,15 @@ impl Renderer {
                             lines.push(seg.line_y - fs * 0.85);
                         }
                         let color = mul_alpha(deco.color.unwrap_or(run.style.color), op);
-                        let (x0, w) = (t.x + seg.x, seg.w);
+                        let seg_m = vertical.then(|| mat_mul(xf, vertical_line_xf(wm, t.x, t.y, para.height, inline_len, seg.line_top, seg.line_height)));
+                        let (x0, w) = if vertical { (seg.x, seg.w) } else { (t.x + seg.x, seg.w) };
                         for y in lines {
-                            let y = t.y + y;
+                            let y = if vertical { y } else { t.y + y };
                             let mut put = |r: [f32; 4]| {
-                                let mut i = base(r, 0.0);
+                                let mut i = match seg_m {
+                                    Some(m) => inst_with_xf(r, 0.0, m),
+                                    None => base(r, 0.0),
+                                };
                                 i.c[0] = color;
                                 push_inst(insts, batches, Tex::Atlas, i, blur_local);
                             };
@@ -3998,6 +4051,47 @@ fn painted_bounds(open: &[Item], children: &[Item], text: &mut TextSystem, scale
         }
     }
     out
+}
+
+/// 2D affine matrix mapping horizontal paragraph coordinates of one line into physical
+/// vertical-writing-mode coordinates.
+fn vertical_line_xf(
+    wm: rendrix_css::WritingMode,
+    tx: f32,
+    ty: f32,
+    para_height: f32,
+    inline_len: f32,
+    line_top: f32,
+    line_height: f32,
+) -> [f32; 6] {
+    match wm {
+        rendrix_css::WritingMode::VerticalRl | rendrix_css::WritingMode::SidewaysRl => {
+            [0.0, 1.0, -1.0, 0.0, tx + para_height, ty]
+        }
+        rendrix_css::WritingMode::VerticalLr => {
+            [0.0, 1.0, -1.0, 0.0, tx + 2.0 * line_top + line_height, ty]
+        }
+        rendrix_css::WritingMode::SidewaysLr => [0.0, -1.0, 1.0, 0.0, tx, ty + inline_len],
+        rendrix_css::WritingMode::HorizontalTb => [1.0, 0.0, 0.0, 1.0, tx, ty],
+    }
+}
+
+/// Characters that stand upright in `text-orientation: mixed` vertical text (UAX #50 common CJK
+/// and wide ranges: CJK Unified Ideographs, Hiragana, Katakana, Hangul, CJK symbols/fullwidth).
+fn is_upright_vertical_char(c: char) -> bool {
+    let u = c as u32;
+    matches!(
+        u,
+        0x2E80..=0x303F
+            | 0x3040..=0x30FF
+            | 0x3100..=0x31FF
+            | 0x3200..=0x9FFF
+            | 0xAC00..=0xD7AF
+            | 0xF900..=0xFAFF
+            | 0xFF01..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x20000..=0x2FA1F
+    )
 }
 
 /// Index of the `PopLayer` matching the `PushLayer` at `start`.
@@ -4868,7 +4962,7 @@ mod tests {
             let mut l = DisplayList::new(64.0, 64.0, Color::from_u8(0, 255, 0, 1.0));
             l.push(Item::PushLayer(LayerInfo {
                 rect: [16.0, 16.0, 32.0, 32.0],
-                mask: Some(MaskInfo { image: 7, rect: mask_rect }),
+                mask: Some(MaskInfo { image: 7, rect: mask_rect, clip: [0.0; 4], repeat_x: false, repeat_y: false, luminance: false }),
                 radii: [0.0; 4],
                 opacity: 1.0,
                 filter: Vec::new(),

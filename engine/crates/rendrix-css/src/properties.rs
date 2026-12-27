@@ -90,6 +90,7 @@ pub fn is_inherited_property(name: &str) -> bool {
             | "word-spacing"
             | "text-align"
             | "writing-mode"
+            | "text-orientation"
             | "direction"
             | "text-transform"
             | "white-space"
@@ -454,6 +455,7 @@ fn copy_property(dst: &mut ComputedStyle, src: &ComputedStyle, name: &str) -> bo
         "word-spacing" => cp!(word_spacing),
         "text-align" => cp!(text_align),
         "writing-mode" => cp!(writing_mode),
+        "text-orientation" => cp!(text_orientation),
         "direction" => cp!(direction),
         "inline-size" => {
             if dst.writing_mode.is_vertical() {
@@ -1383,8 +1385,18 @@ fn apply_inner(
         "writing-mode" => {
             st.writing_mode = match v.to_ascii_lowercase().as_str() {
                 "horizontal-tb" => WritingMode::HorizontalTb,
-                "vertical-rl" | "sideways-rl" => WritingMode::VerticalRl,
-                "vertical-lr" | "sideways-lr" => WritingMode::VerticalLr,
+                "vertical-rl" => WritingMode::VerticalRl,
+                "vertical-lr" => WritingMode::VerticalLr,
+                "sideways-rl" => WritingMode::SidewaysRl,
+                "sideways-lr" => WritingMode::SidewaysLr,
+                _ => return None,
+            }
+        }
+        "text-orientation" => {
+            st.text_orientation = match v.to_ascii_lowercase().as_str() {
+                "mixed" => TextOrientation::Mixed,
+                "upright" => TextOrientation::Upright,
+                "sideways" | "sideways-right" => TextOrientation::Sideways,
                 _ => return None,
             }
         }
@@ -1795,12 +1807,27 @@ fn apply_inner(
             if v.trim().eq_ignore_ascii_case("none") {
                 st.mask_image = None;
                 st.mask_gradient = None;
+                st.mask_mode = MaskMode::MatchSource;
+                st.mask_origin = MaskBox::BorderBox;
+                st.mask_clip = MaskBox::BorderBox;
             } else {
-                // Mask-only keywords (mode, composite) are not part of the background grammar.
-                let kept: Vec<String> = split_ws(v)
-                    .into_iter()
-                    .filter(|t| !matches!(t.to_ascii_lowercase().as_str(), "alpha" | "luminance" | "match-source" | "add" | "subtract" | "intersect" | "exclude" | "no-clip"))
-                    .collect();
+                // Mask-only keywords (mode, composite, box keywords) are parsed alongside the
+                // background-like image/position/size/repeat tokens.
+                let mut mode = MaskMode::MatchSource;
+                let mut boxes: Vec<MaskBox> = Vec::new();
+                let mut kept: Vec<String> = Vec::new();
+                for t in split_ws(v) {
+                    let lower = t.to_ascii_lowercase();
+                    if let Some(m) = MaskMode::parse(&lower) {
+                        mode = m;
+                    } else if let Some(mb) = MaskBox::parse(&lower) {
+                        boxes.push(mb);
+                    } else if matches!(lower.as_str(), "add" | "subtract" | "intersect" | "exclude" | "no-clip") {
+                        // accepted mask-composite / no-clip keyword
+                    } else {
+                        kept.push(t);
+                    }
+                }
                 let mut bg = ComputedStyle::default();
                 apply_inner(&mut bg, &ComputedStyle::default(), "background", &kept.join(" "), cx, cx)?;
                 st.mask_image = None;
@@ -1813,12 +1840,22 @@ fn apply_inner(
                 st.mask_size = bg.background_size.first().copied().unwrap_or(BackgroundSize::Auto);
                 st.mask_position = bg.background_position.first().copied().unwrap_or((Dim::Percent(0.0), Dim::Percent(0.0)));
                 st.mask_repeat = bg.background_repeat.first().copied().unwrap_or(BackgroundRepeat::Repeat);
+                st.mask_mode = mode;
+                st.mask_origin = boxes.first().copied().unwrap_or(MaskBox::BorderBox);
+                st.mask_clip = boxes.get(1).copied().unwrap_or(st.mask_origin);
             }
         }
         "mask-size" | "-webkit-mask-size" => st.mask_size = parse_bg_size(split_commas(v).first()?, cx)?,
         "mask-position" | "-webkit-mask-position" => st.mask_position = parse_bg_position(&split_ws(split_commas(v).first()?), cx)?,
         "mask-repeat" | "-webkit-mask-repeat" => st.mask_repeat = parse_bg_repeat(split_commas(v).first()?)?,
-        "mask-mode" | "mask-composite" | "-webkit-mask-composite" | "mask-origin" | "mask-clip" | "-webkit-mask-clip" | "-webkit-mask-origin" | "mask-type" => {}
+        "mask-mode" => st.mask_mode = MaskMode::parse(split_commas(v).first()?)?,
+        "mask-origin" | "-webkit-mask-origin" => st.mask_origin = MaskBox::parse(split_commas(v).first()?)?,
+        "mask-clip" | "-webkit-mask-clip" => {
+            let parts = split_commas(v);
+            let tok = parts.first()?.trim();
+            st.mask_clip = if tok.eq_ignore_ascii_case("no-clip") { MaskBox::BorderBox } else { MaskBox::parse(tok)? };
+        }
+        "mask-composite" | "-webkit-mask-composite" | "mask-type" => {}
 
         // ----- motion -----
         "transition" => st.transitions = parse_transitions(v)?,
