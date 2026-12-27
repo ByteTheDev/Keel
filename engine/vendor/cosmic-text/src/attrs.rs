@@ -322,8 +322,9 @@ impl<'a> Attrs<'a> {
     /// Check if font matches
     pub fn matches(&self, face: &fontdb::FaceInfo) -> bool {
         //TODO: smarter way of including emoji
-        face.post_script_name.contains("Emoji")
-            || (face.style == self.style && face.stretch == self.stretch)
+        // RENDRIX: faces of another style match too, after those of the right one (see
+        // `FontMatchKey::style_differs`). Most scripts have no italic face at all.
+        face.post_script_name.contains("Emoji") || face.stretch == self.stretch
     }
 
     /// Check if this set of attributes can be shaped with another

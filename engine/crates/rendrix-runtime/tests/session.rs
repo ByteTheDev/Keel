@@ -423,3 +423,49 @@ fn start_view_transition_runs_the_update_and_settles() {
     s.frame();
     assert_eq!(eval(&mut s, "log.slice(4).join()"), "AbortError,f2");
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn command_moves_and_deletes_to_the_end_of_the_line_on_a_mac() {
+    let mut s = session(PAGE, JS);
+    let (x, y) = center(&mut s, "#name");
+    s.pointer_down(x, y, 0);
+    s.pointer_up(x, y, 0);
+    let cmd = |k: &str| KeyInput { mods: Mods { meta: true, ..Default::default() }, ..key(k) };
+    typed(&mut s, "one two");
+    s.key_down(cmd("ArrowLeft"));
+    typed(&mut s, "<");
+    s.key_down(cmd("ArrowRight"));
+    typed(&mut s, ">");
+    assert_eq!(eval(&mut s, "document.getElementById('name').value"), "<one two>");
+    s.key_down(key("ArrowLeft"));
+    s.key_down(cmd("Backspace"));
+    assert_eq!(eval(&mut s, "document.getElementById('name').value"), ">");
+    // In several lines, the arrows up and down reach the ends of the text.
+    let (x, y) = center(&mut s, "#ta");
+    s.pointer_down(x, y, 0);
+    s.pointer_up(x, y, 0);
+    typed(&mut s, "ab");
+    s.key_down(key("Enter"));
+    typed(&mut s, "cd");
+    s.key_down(cmd("ArrowUp"));
+    typed(&mut s, "<");
+    s.key_down(cmd("ArrowDown"));
+    typed(&mut s, ">");
+    s.key_down(cmd("Backspace"));
+    assert_eq!(eval(&mut s, "document.getElementById('ta').value"), "<ab\n");
+}
+
+#[test]
+fn the_system_appearance_reaches_styles_and_script() {
+    let mut s = session("<style>#a{width:10px} @media (prefers-color-scheme: dark){#a{width:20px}}</style><div id=a></div><script type=module src=main.js></script>",
+        "globalThis.seen = []; matchMedia('(prefers-color-scheme: dark)').addEventListener('change', e => seen.push(e.matches));
+         globalThis.gone = 0; const f = () => gone++; const q = matchMedia('(prefers-color-scheme: light)'); q.onchange = f; q.onchange = null; q.addListener(f); q.removeListener(f);
+         matchMedia('(prefers-color-scheme: light)').onchange = e => globalThis.light = e.matches;");
+    for (dark, width) in [(true, "20px"), (true, "20px"), (false, "10px")] {
+        s.set_dark(dark);
+        s.frame();
+        assert_eq!(eval(&mut s, "getComputedStyle(document.getElementById('a')).width"), width);
+    }
+    assert_eq!(eval(&mut s, "[seen, gone, light]"), "[[true,false],0,true]");
+}
