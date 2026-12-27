@@ -1,0 +1,23 @@
+[
+  { "type": "wait", "ms": 80 },
+  { "type": "expect", "js": "getComputedStyle(document.getElementById('spine')).writingMode", "equals": "vertical-rl" },
+  { "type": "expect", "js": "getComputedStyle(document.getElementById('tab')).writingMode", "equals": "sideways-lr" },
+  { "type": "expect", "js": "getComputedStyle(document.getElementById('stamp')).textOrientation", "equals": "upright" },
+  { "type": "expect", "js": "(() => { const r = document.getElementById('spine').getBoundingClientRect(); return String(r.height > 100 && r.width < 32); })()", "equals": "true" },
+  { "type": "expect", "js": "String(document.getElementById('media-wrap').getBoundingClientRect().height < 1)", "equals": "true" },
+  { "type": "expect", "js": "(() => { const fl = document.getElementById('pull-float').getBoundingClientRect(); const lead = document.getElementById('lead').getBoundingClientRect(); return String(Math.abs(lead.top - fl.top) < 2); })()", "equals": "true" },
+  { "type": "expect", "js": "(() => { const fl = document.getElementById('pull-float').getBoundingClientRect(); const foot = document.getElementById('clear-foot').getBoundingClientRect(); return String(foot.top >= fl.bottom - 1); })()", "equals": "true" },
+  { "type": "expect", "js": "getComputedStyle(document.getElementById('bfc-card')).display", "equals": "flow-root" },
+  { "type": "expect", "js": "(() => { const card = document.getElementById('bfc-card').getBoundingClientRect(); const fl = document.getElementById('inner-float').getBoundingClientRect(); return String(card.bottom >= fl.bottom - 1); })()", "equals": "true" },
+  { "type": "expect", "js": "(() => { const a = document.getElementById('col-a').getBoundingClientRect().width; const b = document.getElementById('col-b').getBoundingClientRect().width; const ratio = a / (a + b); return String(Math.abs(ratio - 0.3) < 0.03); })()", "equals": "true" },
+  { "type": "expect", "js": "getComputedStyle(document.getElementById('hero-mask')).maskMode", "equals": "luminance" },
+  { "type": "expect", "js": "getComputedStyle(document.getElementById('clip-badge')).maskClip", "equals": "content-box" },
+  { "type": "screenshot", "path": "editorial-initial.png" },
+  { "type": "click", "selector": "#toggle-mask" },
+  { "type": "click", "selector": "#toggle-wm" },
+  { "type": "wait", "ms": 80 },
+  { "type": "expect", "js": "getComputedStyle(document.getElementById('hero-mask')).maskRepeat", "equals": "repeat" },
+  { "type": "expect", "js": "getComputedStyle(document.getElementById('spine')).writingMode", "equals": "vertical-lr" },
+  { "type": "expect", "js": "String(rendrix.gfx.stats().errors.length)", "equals": "0" },
+  { "type": "screenshot", "path": "editorial-toggled.png" }
+]

@@ -948,7 +948,7 @@ fn has_block_child(engine: &Engine, id: NodeId) -> bool {
     engine.doc.child_elements(id).any(|c| match engine.style_of(c) {
         Some(s) => match s.display {
             Display::Block | Display::Flex | Display::Grid => true,
-            Display::Table | Display::TableCell | Display::TableCaption | Display::ListItem => true,
+            Display::Table | Display::TableCell | Display::TableCaption | Display::ListItem | Display::FlowRoot => true,
             Display::TableRow | Display::TableRowGroup | Display::TableHeaderGroup | Display::TableFooterGroup => true,
             Display::Inline => has_block_child(engine, c),
             _ => false,
