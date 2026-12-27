@@ -308,6 +308,9 @@ struct TargetTex {
     /// Reused whenever a later layer binds the same trio (typically the same backdrop
     /// accumulator across frames), avoiding a fresh descriptor allocation per layer.
     comp_bind: Option<([u64; 4], wgpu::BindGroup)>,
+    /// Cached 1:1 blit bind group (this target as source, white placeholder for unused slots),
+    /// reused across retained frames to avoid per-frame bind group allocations.
+    blit_bind: Option<wgpu::BindGroup>,
 }
 
 /// Fixed-size uniform block for the composite shader (7 vec4s, 112 bytes).
@@ -377,6 +380,7 @@ struct DrawSlot {
     /// this buffer would make the last chunk's viewport win for every pass.
     globals_buf: wgpu::Buffer,
     globals_bind: wgpu::BindGroup,
+    globals_size: Option<(u32, u32)>,
     td_frame_buf: wgpu::Buffer,
     td_mesh_buf: wgpu::Buffer,
     td_bind: wgpu::BindGroup,
@@ -422,6 +426,9 @@ struct Composite {
     t_layout: wgpu::BindGroupLayout,
     u_buf: wgpu::Buffer,
     u_bind: wgpu::BindGroup,
+    /// Last `(target_size, frame_size)` uploaded to `u_buf` for 1:1 blits; avoids
+    /// redundant `queue.write_buffer` staging copies on steady-state frames.
+    blit_u_key: Option<((u32, u32), (u32, u32))>,
     sampler: wgpu::Sampler,
     /// One uniform/polygon buffer pair per GPU pass in the current frame. Distinct slots
     /// let every layer's blur/composite passes share a single encoder and submit: all the
@@ -572,7 +579,7 @@ fn make_composite(device: &wgpu::Device, format: wgpu::TextureFormat) -> Composi
         address_mode_v: wgpu::AddressMode::ClampToEdge,
         ..Default::default()
     });
-    Composite { pipeline, replace_pipeline, src_in_pipeline, dst_out_pipeline, blur_pipeline, blit_pipeline, u_layout, t_layout, u_buf, u_bind, sampler, slots: Vec::new(), slot_used: 0 }
+    Composite { pipeline, replace_pipeline, src_in_pipeline, dst_out_pipeline, blur_pipeline, blit_pipeline, u_layout, t_layout, u_buf, u_bind, blit_u_key: None, sampler, slots: Vec::new(), slot_used: 0 }
 }
 
 /// Order resident glyphs newest-first for LRU repack (pure helper, unit-tested).
@@ -2022,13 +2029,22 @@ impl Renderer {
     ///
     /// The retained page is ours, so nothing here relies on what a swapchain image still holds.
     fn plan_flat(&mut self, insts: &[Inst], batches: &[Batch], size: (u32, u32), background: Color) -> Option<(TargetTex, Option<[u32; 4]>)> {
-        let textures: Vec<Tex> = batches.iter().map(|b| b.tex).collect();
         let atlas = self.atlas.generation;
-        let area = self.last_flat.as_ref().filter(|f| f.size == size && f.background == background && f.atlas == atlas && f.textures == textures).map(|f| damage(&f.insts, insts, size));
-        let f = self.last_flat.get_or_insert_with(|| FlatFrame { insts: Vec::new(), textures: Vec::new(), size, background, atlas });
-        f.insts.clear();
-        f.insts.extend_from_slice(insts);
-        (f.textures, f.size, f.background, f.atlas) = (textures, size, background, atlas);
+        let area = self
+            .last_flat
+            .as_ref()
+            .filter(|f| f.size == size && f.background == background && f.atlas == atlas && f.textures.len() == batches.len() && f.textures.iter().zip(batches).all(|(t, b)| *t == b.tex))
+            .map(|f| damage(&f.insts, insts, size));
+        // When damage is empty the previous FlatFrame already holds the exact same
+        // instances, textures, size, background and atlas generation; skip the copy.
+        if area != Some([0, 0, 0, 0]) {
+            let f = self.last_flat.get_or_insert_with(|| FlatFrame { insts: Vec::new(), textures: Vec::new(), size, background, atlas });
+            f.insts.clear();
+            f.insts.extend_from_slice(insts);
+            f.textures.clear();
+            f.textures.extend(batches.iter().map(|b| b.tex));
+            (f.size, f.background, f.atlas) = (size, background, atlas);
+        }
         let Some(area) = area.filter(|a| a[2] as u64 * a[3] as u64 * 5 < size.0 as u64 * size.1 as u64 * 2 && background.a >= 1.0) else {
             self.drop_retained();
             return None;
@@ -2189,8 +2205,8 @@ impl Renderer {
                 }
             }
         }
-        if let Some((frame, acc)) = own {
-            self.blit_frame(enc, &frame, target, size_px);
+        if let Some((mut frame, acc)) = own {
+            self.blit_frame(enc, &mut frame, target, size_px);
             self.release_target(acc);
             self.release_target(frame);
         }
@@ -2265,44 +2281,50 @@ impl Renderer {
         let flat = clear && !self.rendering_layer && !list.has_layers && !list.has_3d && !self.webgl2 && !self.no_reuse;
         let retained = if flat { self.plan_flat(&insts, &batches, size_px, list.background) } else { None };
         let area = retained.as_ref().and_then(|r| r.1);
+        let needs_draw = area.is_none_or(|a| a[2] > 0 && a[3] > 0);
         let page = insts.len() as u32;
-        if area.is_some() {
-            // The background of the area being redrawn, in place of a clear.
-            insts.push(Inst {
-                rect: [0.0, 0.0, size_px.0 as f32, size_px.1 as f32],
-                xf0: [1.0, 0.0, 0.0, 1.0],
-                clip: NO_CLIP,
-                uv: [1.0 / ATLAS_SIZE as f32, 1.0 / ATLAS_SIZE as f32, 0.0, 0.0],
-                clip_info: [0.0, 0.0, 1.0, 0.0],
-                c: [mul_alpha(list.background, 1.0), [0.0; 4], [0.0; 4], [0.0; 4]],
-                ..Default::default()
-            });
-        }
-
-        if insts.len() > slot.inst_cap {
-            // Headroom growth: 25% + 256 instances of slack, rounded up, so a
-            // frame that jitters around a power of two does not reallocate
-            // every time it crosses the boundary.
-            let want = insts.len() + insts.len() / 4 + 256;
-            let mut cap = slot.inst_cap.max(1024);
-            while cap < want {
-                cap *= 2;
+        if needs_draw {
+            if area.is_some() {
+                // The background of the area being redrawn, in place of a clear.
+                insts.push(Inst {
+                    rect: [0.0, 0.0, size_px.0 as f32, size_px.1 as f32],
+                    xf0: [1.0, 0.0, 0.0, 1.0],
+                    clip: NO_CLIP,
+                    uv: [1.0 / ATLAS_SIZE as f32, 1.0 / ATLAS_SIZE as f32, 0.0, 0.0],
+                    clip_info: [0.0, 0.0, 1.0, 0.0],
+                    c: [mul_alpha(list.background, 1.0), [0.0; 4], [0.0; 4], [0.0; 4]],
+                    ..Default::default()
+                });
             }
-            slot.inst_cap = cap;
-            slot.inst_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("rendrix instances"),
-                size: inst_buffer_size(slot.inst_cap, self.webgl2),
-                usage: inst_buffer_usage(self.webgl2),
-                mapped_at_creation: false,
-            });
-            // The globals bind group references the instance buffer, so it must
-            // be recreated — once per regrow, not once per frame.
-            slot.globals_bind = Self::make_globals_bind(&self.device, &self.g_layout, &slot.globals_buf, &slot.inst_buf, self.webgl2);
+
+            if insts.len() > slot.inst_cap {
+                // Headroom growth: 25% + 256 instances of slack, rounded up, so a
+                // frame that jitters around a power of two does not reallocate
+                // every time it crosses the boundary.
+                let want = insts.len() + insts.len() / 4 + 256;
+                let mut cap = slot.inst_cap.max(1024);
+                while cap < want {
+                    cap *= 2;
+                }
+                slot.inst_cap = cap;
+                slot.inst_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("rendrix instances"),
+                    size: inst_buffer_size(slot.inst_cap, self.webgl2),
+                    usage: inst_buffer_usage(self.webgl2),
+                    mapped_at_creation: false,
+                });
+                // The globals bind group references the instance buffer, so it must
+                // be recreated — once per regrow, not once per frame.
+                slot.globals_bind = Self::make_globals_bind(&self.device, &self.g_layout, &slot.globals_buf, &slot.inst_buf, self.webgl2);
+            }
+            if !insts.is_empty() {
+                self.queue.write_buffer(&slot.inst_buf, 0, bytemuck::cast_slice(&insts));
+            }
+            if slot.globals_size != Some(size_px) {
+                self.queue.write_buffer(&slot.globals_buf, 0, bytemuck::bytes_of(&Globals { viewport: [size_px.0 as f32, size_px.1 as f32], pad: [0.0; 2] }));
+                slot.globals_size = Some(size_px);
+            }
         }
-        if !insts.is_empty() {
-            self.queue.write_buffer(&slot.inst_buf, 0, bytemuck::cast_slice(&insts));
-        }
-        self.queue.write_buffer(&slot.globals_buf, 0, bytemuck::bytes_of(&Globals { viewport: [size_px.0 as f32, size_px.1 as f32], pad: [0.0; 2] }));
 
         let out = retained.as_ref().map_or(target, |r| &r.0.view);
         if let Some([x, y, w, h]) = area {
@@ -2357,8 +2379,8 @@ impl Renderer {
             let clear = clear.then_some(wgpu::Color { r: bg.r as f64, g: bg.g as f64, b: bg.b as f64, a: bg.a as f64 });
             self.queue_draws(enc, out, clear, draws);
         }
-        if let Some((t, _)) = retained {
-            self.blit_frame(enc, &t, target, size_px);
+        if let Some((mut t, _)) = retained {
+            self.blit_frame(enc, &mut t, target, size_px);
             self.retained = Some(t);
         }
         // 3D viewports composite on top of the 2D frame in the same encoder, so
@@ -2439,7 +2461,7 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
             ],
         });
-        TargetTex { texture, view, bind, width: w, height: h, uid, last_use: now, comp_bind: None }
+        TargetTex { texture, view, bind, width: w, height: h, uid, last_use: now, comp_bind: None, blit_bind: None }
     }
 
     /// Return a target to the bounded LRU pool.
@@ -2542,7 +2564,7 @@ impl Renderer {
             (&dir_view, &cube_view),
             &self.td_shadow_sampler,
         );
-        DrawSlot { inst_buf, inst_cap: self.inst_cap, globals_buf, globals_bind, td_frame_buf, td_mesh_buf, td_bind }
+        DrawSlot { inst_buf, inst_cap: self.inst_cap, globals_buf, globals_bind, globals_size: None, td_frame_buf, td_mesh_buf, td_bind }
     }
 
     /// Copy the finished offscreen frame into the sampleable backdrop accumulator.
@@ -2561,21 +2583,31 @@ impl Renderer {
     /// The caller's view is write-only from this renderer's perspective, so a REPLACE
     /// textured triangle is the only safe way to publish the frame without needing the
     /// underlying `wgpu::Texture` handle for a texture-to-texture copy.
-    fn blit_frame(&mut self, enc: &mut wgpu::CommandEncoder, frame: &TargetTex, target: &wgpu::TextureView, size_px: (u32, u32)) {
+    fn blit_frame(&mut self, enc: &mut wgpu::CommandEncoder, frame: &mut TargetTex, target: &wgpu::TextureView, size_px: (u32, u32)) {
         self.flush_pass(enc);
-        let u = LayerU::plain([size_px.0 as f32, size_px.1 as f32, 0.0, 2.0], (frame.width, frame.height)); // plain REPLACE
-        self.queue.write_buffer(&self.comp.u_buf, 0, bytemuck::bytes_of(&u));
+        let key = (size_px, (frame.width, frame.height));
+        if self.comp.blit_u_key != Some(key) {
+            let u = LayerU::plain([size_px.0 as f32, size_px.1 as f32, 0.0, 2.0], (frame.width, frame.height)); // plain REPLACE
+            self.queue.write_buffer(&self.comp.u_buf, 0, bytemuck::bytes_of(&u));
+            self.comp.blit_u_key = Some(key);
+        }
         self.stats.passes += 1;
-        let tb = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("rendrix blit bind"),
-            layout: &self.comp.t_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&frame.view) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&self.white_view) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.white_view) },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.comp.sampler) },
-                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&self.white_view) },
-            ],
+        let device = &self.device;
+        let t_layout = &self.comp.t_layout;
+        let white_view = &self.white_view;
+        let sampler = &self.comp.sampler;
+        let tb = frame.blit_bind.get_or_insert_with(|| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("rendrix blit bind"),
+                layout: t_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&frame.view) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(white_view) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(white_view) },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(sampler) },
+                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(white_view) },
+                ],
+            })
         });
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -2583,7 +2615,9 @@ impl Renderer {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: target,
                     resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                    // Full-screen REPLACE overwrites every pixel; Clear avoids an unnecessary
+                    // tile load from memory on TBDR GPUs (Apple Silicon / mobile).
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
                 })],
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
@@ -2591,7 +2625,7 @@ impl Renderer {
             });
             pass.set_pipeline(&self.comp.blit_pipeline);
             pass.set_bind_group(0, &self.comp.u_bind, &[]);
-            pass.set_bind_group(1, &tb, &[]);
+            pass.set_bind_group(1, &*tb, &[]);
             pass.draw(0..3, 0..1);
             self.stats.draws += 1;
         }
