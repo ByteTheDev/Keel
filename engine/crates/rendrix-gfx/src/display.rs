@@ -145,9 +145,17 @@ pub struct Scene3DItem {
 pub struct MaskInfo {
     /// Image uploaded through [`Renderer::upload_image_as`](crate::Renderer::upload_image_as).
     pub image: u64,
-    /// Mask box in logical pixels relative to [`LayerInfo::rect`]'s origin. The mask
-    /// image is stretched to fill it.
+    /// Mask tile box in logical pixels relative to [`LayerInfo::rect`]'s origin.
     pub rect: [f32; 4],
+    /// Mask clipping box in logical pixels relative to [`LayerInfo::rect`]'s origin (`mask-clip`).
+    /// `[0.0; 4]` disables the extra clip box.
+    pub clip: [f32; 4],
+    /// Whether the mask tiles horizontally (`mask-repeat: repeat | repeat-x`).
+    pub repeat_x: bool,
+    /// Whether the mask tiles vertically (`mask-repeat: repeat | repeat-y`).
+    pub repeat_y: bool,
+    /// Whether to mask by Rec. 709 luminance instead of alpha (`mask-mode: luminance`).
+    pub luminance: bool,
 }
 
 /// The most shapes one `liquid-glass(merge …)` container draws.
