@@ -1,3 +1,33 @@
-body { font-family: system-ui, sans-serif; margin: 24px; background: #0f1115; color: #e8ecf1; }
-h1 { font-size: 20px; margin-bottom: 12px; }
-pre { background: #171a21; padding: 12px; border-radius: 8px; }
+/* Follows the system's light or dark setting. */
+:root {
+  color-scheme: light dark;
+  --page: light-dark(#ffffff, #1d1e20);
+  --side: light-dark(#f0f1f2, #27292c);
+  --text: light-dark(#1b1c1e, #ececed);
+  --quiet: light-dark(#5a5e64, #a9adb3);
+  --line: light-dark(#d5d8db, #3d4045);
+  --accent: light-dark(#0f5f73, #86cfe0);
+  --on-accent: light-dark(#ffffff, #14161a);
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--page); color: var(--text); font: 15px/1.5 system-ui, sans-serif; }
+h1, h2, p { margin: 0; }
+button { height: 34px; padding: 0 14px; border: 1px solid var(--line); border-radius: 6px; background: var(--page); color: var(--text); font-family: inherit; font-size: 15px; cursor: pointer; }
+button:hover { background: var(--side); }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button.primary { border-color: var(--accent); background: var(--accent); color: var(--on-accent); font-weight: 600; }
+button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, black); }
+
+main { display: flex; flex-direction: column; height: 100vh; }
+header { display: flex; align-items: center; gap: 8px; padding: 22px 28px; background: var(--side); }
+header div { flex: 1; min-width: 0; }
+h1 { font-size: 15px; font-weight: 400; color: var(--quiet); }
+.address { font: 21px/1.4 ui-monospace, Menlo, Consolas, monospace; user-select: text; }
+.log { flex: 1; min-height: 0; padding: 14px 28px; overflow: auto; }
+.log p { max-width: 56ch; color: var(--quiet); }
+.request { padding: 9px 0; border-bottom: 1px solid var(--line); font: 14px/1.5 ui-monospace, Menlo, Consolas, monospace; }
+.request div { display: flex; gap: 14px; }
+.request b { width: 48px; font-weight: 600; color: var(--accent); }
+.request span { flex: 1; }
+.request time { color: var(--quiet); }
+.request pre { margin: 2px 0 0 62px; color: var(--quiet); font: inherit; white-space: pre-wrap; }
