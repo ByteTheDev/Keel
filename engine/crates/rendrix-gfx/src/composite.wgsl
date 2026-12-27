@@ -24,9 +24,10 @@ struct LayerU {
     rect: vec4<f32>,           // layer bounds in device px
     params: vec4<f32>,         // opacity, content sigma, backdrop sigma, corner radius
     fx: vec4<f32>,         // grayscale, brightness, has-backdrop, polygon point count
-    fx2: vec4<f32>,            // xy = backdrop grayscale / brightness from backdrop-filter; z = mix-blend-mode code
-    mask: vec4<f32>,           // mask box in layer-local device px (xy = origin, zw = size); zw <= 0 = no mask
+    fx2: vec4<f32>,            // xy = backdrop grayscale / brightness; z = mix-blend-mode code; w = mask flags (bit0=repX, bit1=repY, bit2=luma)
+    mask: vec4<f32>,           // mask tile box in layer-local device px (xy = origin, zw = size); zw <= 0 = no mask
     mask_uv: vec4<f32>,        // xy = mask texture origin, zw = extent (atlas slots land inside)
+    mask_clip: vec4<f32>,      // mask-clip box in layer-local device px (zw <= 0 = unclipped)
     // Colour matrices for `filter` (cm) and `backdrop-filter` (bcm): rows 0..2 are
     // [m0, m1, m2, offset] for r/g/b on unpremultiplied colour, row 3.x multiplies alpha.
     cm: array<vec4<f32>, 4>,
@@ -339,19 +340,41 @@ fn filtered_backdrop(pos: vec2<f32>, p: vec2<f32>, d: f32) -> vec4<f32> {
     return c;
 }
 
-// Alpha mask (`mask-image`): the mask box is in layer-local device px, so the sample UV is
-// the fragment's offset from that box. Outside the box alpha is 0; inside it the mask's
-// alpha multiplies the premultiplied layer colour (the caller uploads a white 1x1 when no
-// mask is set, and `u.mask.zw <= 0` skips the sample entirely).
+// Alpha/luminance mask (`mask-image` + `mask-size`/`mask-position`/`mask-repeat`/`mask-mode`/`mask-clip`):
+// the mask tile and clip boxes are in layer-local device px. Outside `mask_clip` or a non-repeating
+// tile, alpha is 0; inside, the mask's alpha (or Rec. 709 luminance on premultiplied RGBA) multiplies
+// the premultiplied layer colour. `u.mask.zw <= 0` skips sampling entirely.
 fn mask_alpha(v: VOut) -> f32 {
     if (u.mask.z <= 0.0 || u.mask.w <= 0.0) {
         return 1.0;
     }
-    let local = (v.pos.xy - u.rect.xy - u.mask.xy) / u.mask.zw;
-    if (local.x < 0.0 || local.y < 0.0 || local.x > 1.0 || local.y > 1.0) {
+    let p = v.pos.xy - u.rect.xy;
+    if (u.mask_clip.z > 0.0 && u.mask_clip.w > 0.0) {
+        if (p.x < u.mask_clip.x || p.y < u.mask_clip.y || p.x > u.mask_clip.x + u.mask_clip.z || p.y > u.mask_clip.y + u.mask_clip.w) {
+            return 0.0;
+        }
+    }
+    var local = (p - u.mask.xy) / u.mask.zw;
+    let flags = u32(u.fx2.w + 0.5);
+    let rep_x = (flags & 1u) != 0u;
+    let rep_y = (flags & 2u) != 0u;
+    let luma = (flags & 4u) != 0u;
+    if (rep_x) {
+        local.x = fract(local.x);
+    } else if (local.x < 0.0 || local.x > 1.0) {
         return 0.0;
     }
-    return textureSampleLevel(mask_tex, samp, u.mask_uv.xy + local * u.mask_uv.zw, 0.0).a;
+    if (rep_y) {
+        local.y = fract(local.y);
+    } else if (local.y < 0.0 || local.y > 1.0) {
+        return 0.0;
+    }
+    let s = textureSampleLevel(mask_tex, samp, u.mask_uv.xy + local * u.mask_uv.zw, 0.0);
+    if (luma) {
+        // Uploaded mask textures are premultiplied, so rgb already carries `* a`.
+        return clamp(dot(s.rgb, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+    }
+    return s.a;
 }
 
 fn coverage(v: VOut) -> f32 {
