@@ -4,6 +4,7 @@ use crate::boxtree::ANON;
 use crate::Engine;
 use rendrix_css::animation::{mat4_backfacing, mat4_flatten, mat4_homography, mat4_is_affine_2d, mat4_mul, mat4_perspective, mat4_translate, mat_apply, mat_invert, mat_mul, transform_matrix, transform_matrix4, Mat4, Matrix, IDENTITY, IDENTITY4};
 use rendrix_css::{BackgroundClip, BackgroundImage, BackgroundRepeat, BackgroundSize, BorderStyle, RadialSize, ClipPath, Color, ComputedStyle, Dim, ObjectFit, Overflow, PointerEvents, Position, Visibility, WhiteSpace};
+use rendrix_css::{BackgroundTiling, RepeatAxis};
 use rendrix_dom::NodeId;
 use rendrix_gfx::{canvas_image_id, Border, DisplayList, Fill, GlassShape, Gradient, GradientShape, ImageItem, Item, LayerInfo, MaskInfo, RectItem, Scene3DItem, ShadowItem, TextItem};
 use rendrix_layout::{BoxLayout, InlineContent, InlineRun, LayoutKind, LayoutNode, LayoutResult};
@@ -809,7 +810,16 @@ impl<'a> Painter<'a> {
         } else {
             None
         };
-        let colour_clip = layer_of(&style.background_clip, style.background_images.len().max(1) - 1, BackgroundClip::BorderBox);
+        // CSS paints the first layer on top, so draw the list back to front.
+        // `background-blend-mode` blends each layer with the ones beneath it (and the colour)
+        // inside an isolated group, so the element's backdrop is left out.
+        let blending = style.background_blend_mode.iter().any(|m| *m != rendrix_css::BlendMode::Normal) && !style.background_images.is_empty();
+        if blending {
+            self.list.push(Item::PushLayer(LayerInfo { rect, opacity: 1.0, isolate: true, ..Default::default() }));
+        }
+        // With image layers the border must paint last, above the background.
+        let (border, overlay) = if style.background_images.is_empty() { (border, None) } else { (None, border) };
+        let colour_clip = layer_of(&style.background_clip, style.background_layer_count().max(1) - 1, BackgroundClip::BorderBox);
         if !propagated {
             let fill = if Self::color_visible(style.background_color) && colour_clip != BackgroundClip::Text { Fill::Solid(style.background_color) } else { Fill::None };
             if colour_clip == BackgroundClip::BorderBox || matches!(fill, Fill::None) {
@@ -839,14 +849,8 @@ impl<'a> Painter<'a> {
         } else {
             ([px, py, pw, ph], radii)
         };
-        // CSS paints the first layer on top, so draw the list back to front.
-        // `background-blend-mode` blends each layer with the ones beneath it (and the colour)
-        // inside an isolated group, so the element's backdrop is left out.
-        let blending = style.background_blend_mode.iter().any(|m| *m != rendrix_css::BlendMode::Normal) && !style.background_images.is_empty();
-        if blending {
-            self.list.push(Item::PushLayer(LayerInfo { rect, opacity: 1.0, isolate: true, ..Default::default() }));
-        }
-        for (li, img) in style.background_images.iter().enumerate().rev() {
+        for li in (0..style.background_layer_count()).rev() {
+            let Some(img) = style.background_layer(li) else { continue };
             let clip = layer_of(&style.background_clip, li, BackgroundClip::BorderBox);
             if clip == BackgroundClip::Text {
                 continue;
@@ -855,23 +859,8 @@ impl<'a> Painter<'a> {
             if blending && mode != rendrix_css::BlendMode::Normal {
                 self.list.push(Item::PushLayer(LayerInfo { rect, opacity: 1.0, blend: mode, ..Default::default() }));
             }
-            let (la, lr) = if clip == BackgroundClip::ContentBox && !propagated { clip_box(clip, style, rect, radii) } else { (area, img_radii) };
-            // `background-attachment: fixed`: the layer is sized and positioned against the
-            // viewport, then clipped to the box, so it stays put while the page scrolls.
-            let fixed = layer_of(&style.background_attachment, li, rendrix_css::BackgroundAttachment::Scroll) == rendrix_css::BackgroundAttachment::Fixed;
-            let (la, lr) = if fixed {
-                self.list.push(Item::PushClip { rect: la, radius: lr[0].max(0.0) });
-                ([0.0, 0.0, self.list.width, self.list.height], [0.0; 4])
-            } else {
-                (la, lr)
-            };
-            match img {
-                BackgroundImage::Url(url) => self.paint_background_image(url, style, li, la, lr),
-                _ => self.paint_gradient_layer(img, style, li, la, lr),
-            }
-            if fixed {
-                self.list.push(Item::PopClip);
-            }
+            let (bounds, corners) = if propagated { (area, img_radii) } else { clip_box(clip, style, rect, radii) };
+            self.paint_background_layer(img, style, li, if propagated { area } else { rect }, bounds, corners, propagated);
             if blending && mode != rendrix_css::BlendMode::Normal {
                 self.list.push(Item::PopLayer);
             }
@@ -892,6 +881,9 @@ impl<'a> Painter<'a> {
                     hole_radii: [0.0; 4],
                 }));
             }
+        }
+        if let Some(border) = overlay {
+            self.list.push(Item::Rect(RectItem { rect, radii, fill: Fill::None, border: Some(border) }));
         }
         if border_image {
             self.paint_border_image(style, rect);
@@ -1045,18 +1037,16 @@ impl<'a> Painter<'a> {
             }
         }
         self.list.push(Item::PushLayer(LayerInfo { rect, opacity: 1.0, blend: rendrix_css::BlendMode::SourceIn, ..Default::default() }));
-        let n = style.background_images.len();
+        let n = style.background_layer_count();
         if layer_of(&style.background_clip, n.max(1) - 1, BackgroundClip::BorderBox) == BackgroundClip::Text && Self::color_visible(style.background_color) {
             self.list.push(Item::Rect(RectItem { rect, radii, fill: Fill::Solid(style.background_color), border: None }));
         }
-        for (li, img) in style.background_images.iter().enumerate().rev() {
+        for li in (0..style.background_layer_count()).rev() {
+            let Some(img) = style.background_layer(li) else { continue };
             if layer_of(&style.background_clip, li, BackgroundClip::BorderBox) != BackgroundClip::Text {
                 continue;
             }
-            match img {
-                BackgroundImage::Url(url) => self.paint_background_image(url, style, li, rect, radii),
-                _ => self.paint_gradient_layer(img, style, li, rect, radii),
-            }
+            self.paint_background_layer(img, style, li, rect, rect, radii, false);
         }
         self.list.push(Item::PopLayer);
         self.list.push(Item::PopLayer);
@@ -1113,48 +1103,44 @@ impl<'a> Painter<'a> {
         }
     }
 
-    fn paint_background_image(&mut self, url: &str, style: &ComputedStyle, layer: usize, area: [f32; 4], radii: [f32; 4]) {
-        let Some(img) = self.engine.image_entry(url) else { return };
-        let (iw, ih) = (img.width as f32, img.height as f32);
-        if iw <= 0.0 || ih <= 0.0 || area[2] <= 0.0 || area[3] <= 0.0 {
-            return;
-        }
-        let id = img.id;
-        let (tw, th) = bg_tile_size(layer_of(&style.background_size, layer, BackgroundSize::Auto), area, Some((iw, ih)));
-        let tiles = bg_tiles(style, layer, area, tw, th);
-        self.list.push(Item::PushClip { rect: area, radius: radii[0] });
-        for (x, y) in tiles {
-            self.list.push(Item::Image(ImageItem { image: id, rect: [x, y, tw, th], radii: [0.0; 4], uv: [0.0, 0.0, 1.0, 1.0] }));
-        }
-        self.list.push(Item::PopClip);
-    }
-
-    /// One gradient background layer: sized, positioned and tiled like an image whose
-    /// natural size is the painting area (`background-size` / `-position` / `-repeat`).
-    fn paint_gradient_layer(&mut self, img: &BackgroundImage, style: &ComputedStyle, layer: usize, area: [f32; 4], radii: [f32; 4]) {
-        if area[2] <= 0.0 || area[3] <= 0.0 {
-            return;
-        }
-        let (tw, th) = bg_tile_size(layer_of(&style.background_size, layer, BackgroundSize::Auto), area, None);
-        if tw <= 0.0 || th <= 0.0 {
-            return;
-        }
-        let tiles = bg_tiles(style, layer, area, tw, th);
-        // A single tile that exactly covers the area keeps the box's rounded corners; any
-        // other arrangement draws square tiles under a clip.
-        let exact = tiles.len() == 1 && (tiles[0].0 - area[0]).abs() < 0.01 && (tiles[0].1 - area[1]).abs() < 0.01 && (tw - area[2]).abs() < 0.01 && (th - area[3]).abs() < 0.01;
+    fn paint_background_layer(&mut self, img: &BackgroundImage, style: &ComputedStyle, layer: usize,
+                              rect: [f32; 4], clip: [f32; 4], radii: [f32; 4], propagated: bool) {
+        use rendrix_css::BackgroundAttachment::{Fixed, Scroll};
+        let origin = layer_of(&style.background_origin, layer, BackgroundClip::PaddingBox);
+        let area = if layer_of(&style.background_attachment, layer, Scroll) == Fixed {
+            [0.0, 0.0, self.list.width, self.list.height]
+        } else if propagated {
+            rect
+        } else {
+            clip_box(origin, style, rect, [0.0; 4]).0
+        };
+        let image = match img {
+            BackgroundImage::Url(url) => {
+                let Some(entry) = self.engine.image_entry(url) else { return };
+                if entry.width == 0 || entry.height == 0 { return; }
+                Some((entry.id, (entry.width as f32, entry.height as f32)))
+            }
+            _ => None,
+        };
+        let tiles = Tiles::new(area, clip,
+            layer_of(&style.background_size, layer, BackgroundSize::Auto),
+            layer_of(&style.background_position, layer, (Dim::Percent(0.0), Dim::Percent(0.0))),
+            style.background_tiles(layer),
+            image.map(|(_, size)| size));
+        if tiles.xs.is_empty() || tiles.ys.is_empty() { return; }
+        let exact = tiles.xs.len() == 1 && tiles.ys.len() == 1 && [tiles.xs[0], tiles.ys[0], tiles.w, tiles.h] == clip;
         if !exact {
-            self.list.push(Item::PushClip { rect: area, radius: radii[0] });
+            self.list.push(Item::PushClip { rect: clip, radius: radii[0] });
         }
-        for (x, y) in tiles {
-            let rect = [x, y, tw, th];
-            if let Some(g) = resolve_gradient(img, rect) {
-                self.list.push(Item::Rect(RectItem { rect, radii: if exact { radii } else { [0.0; 4] }, fill: Fill::Gradient(g), border: None }));
+        let corners = if exact { radii } else { [0.0; 4] };
+        for rect in tiles.rects() {
+            if let Some((id, _)) = image {
+                self.list.push(Item::Image(ImageItem { image: id, rect, radii: corners, uv: [0.0, 0.0, 1.0, 1.0] }));
+            } else if let Some(g) = resolve_gradient(img, rect) {
+                self.list.push(Item::Rect(RectItem { rect, radii: corners, fill: Fill::Gradient(g), border: None }));
             }
         }
-        if !exact {
-            self.list.push(Item::PopClip);
-        }
+        if !exact { self.list.push(Item::PopClip); }
     }
 
     fn paint_content(&mut self, node: &LayoutNode, style: &ComputedStyle, b: &BoxLayout, rect: [f32; 4], visible: bool) {
@@ -1593,6 +1579,7 @@ fn shaded_border_colors(styles: [BorderStyle; 4], colors: [Color; 4]) -> [Color;
 
 /// The padding or content box of a border box (`background-clip`), with radii shrunk to match.
 fn clip_box(clip: BackgroundClip, style: &ComputedStyle, rect: [f32; 4], radii: [f32; 4]) -> ([f32; 4], [f32; 4]) {
+    if clip == BackgroundClip::BorderBox { return (rect, radii); }
     let bw = style.border_width;
     let pad = |i: usize, basis: f32| if clip == BackgroundClip::ContentBox { style.padding[i].resolve(basis).unwrap_or(0.0) } else { 0.0 };
     let (t, r, bt, l) = (bw[0] + pad(0, rect[2]), bw[1] + pad(1, rect[2]), bw[2] + pad(2, rect[2]), bw[3] + pad(3, rect[2]));
@@ -1655,42 +1642,68 @@ fn bg_tile_size(size: BackgroundSize, area: [f32; 4], natural: Option<(f32, f32)
     }
 }
 
-/// Tile origins for a layer of `tw`×`th` tiles positioned by `background-position` and
-/// repeated by `background-repeat`, limited to tiles that intersect the area.
-fn bg_tiles(style: &ComputedStyle, layer: usize, area: [f32; 4], tw: f32, th: f32) -> Vec<(f32, f32)> {
-    const MAX_TILES: usize = 4096;
-    let (posx, posy) = layer_of(&style.background_position, layer, (Dim::Percent(0.0), Dim::Percent(0.0)));
-    let ox = area[0] + posx.resolve(area[2] - tw).unwrap_or(0.0);
-    let oy = area[1] + posy.resolve(area[3] - th).unwrap_or(0.0);
-    let (rx, ry) = match layer_of(&style.background_repeat, layer, BackgroundRepeat::Repeat) {
-        BackgroundRepeat::Repeat => (true, true),
-        BackgroundRepeat::RepeatX => (true, false),
-        BackgroundRepeat::RepeatY => (false, true),
-        BackgroundRepeat::NoRepeat => (false, false),
-    };
-    let span = |o: f32, start: f32, len: f32, t: f32, rep: bool| -> Vec<f32> {
-        if !rep || t <= 0.0 {
-            return vec![o];
+/// CSS sizes and positions against the origin box, then repeats out to the clip.
+#[derive(Default)]
+struct Tiles {
+    xs: Vec<f32>,
+    ys: Vec<f32>,
+    w: f32,
+    h: f32,
+}
+
+impl Tiles {
+    fn new(area: [f32; 4], clip: [f32; 4], size: BackgroundSize, pos: (Dim, Dim),
+           repeat: BackgroundTiling, natural: Option<(f32, f32)>) -> Self {
+        const LIMIT: usize = 4096;
+        let (mut w, mut h) = bg_tile_size(size, area, natural);
+        if [w, h, area[2], area[3], clip[2], clip[3]].iter().any(|v| !v.is_finite() || *v <= 0.0) {
+            return Self::default();
         }
-        let first = o - ((o - start) / t).ceil() * t;
-        let n = (((start + len - first) / t).ceil() as usize).max(1);
-        (0..n).map(|k| first + k as f32 * t).collect()
-    };
-    let xs = span(ox, area[0], area[2], tw, rx);
-    let ys = span(oy, area[1], area[3], th, ry);
-    if xs.len() * ys.len() > MAX_TILES {
-        // Far too many tiles (a sub-pixel pattern): paint a single tile rather than stall.
-        return vec![(ox, oy)];
-    }
-    let mut out = Vec::with_capacity(xs.len() * ys.len());
-    for &y in &ys {
-        for &x in &xs {
-            if x < area[0] + area[2] && x + tw > area[0] && y < area[1] + area[3] && y + th > area[1] {
-                out.push((x, y));
+        let round_x = repeat.0 == RepeatAxis::Round;
+        let round_y = repeat.1 == RepeatAxis::Round;
+        if round_x { w = area[2] / (area[2] / w).round().max(1.0); }
+        if round_y { h = area[3] / (area[3] / h).round().max(1.0); }
+        if let Some((iw, ih)) = natural {
+            if round_x && !round_y && matches!(size, BackgroundSize::Auto | BackgroundSize::Explicit(_, Dim::Auto)) {
+                h = w * ih / iw;
+            }
+            if round_y && !round_x && matches!(size, BackgroundSize::Auto | BackgroundSize::Explicit(Dim::Auto, _)) {
+                w = h * iw / ih;
             }
         }
+        let span = |i: usize, t: f32, p: Dim, mode: RepeatAxis| {
+            let len = area[i + 2];
+            let offset = area[i] + p.resolve(len - t).unwrap_or(0.0);
+            let count = (len / t).floor();
+            let (origin, step) = match mode {
+                RepeatAxis::NoRepeat => (offset, None),
+                RepeatAxis::Space if count < 2.0 => (offset, None),
+                RepeatAxis::Space => (area[i], Some((len - t) / (count - 1.0))),
+                _ => (offset, Some(t)),
+            };
+            let start = clip[i];
+            let end = start + clip[i + 2];
+            let Some(step) = step else { return (origin, 0.0, 1usize) };
+            let first = origin + ((start - origin) / step).floor() * step;
+            let n = ((end - first) / step).ceil() as usize;
+            (first, step, n)
+        };
+        let x = span(0, w, pos.0, repeat.0);
+        let y = span(1, h, pos.1, repeat.1);
+        // Bound allocations even for subpixel sizes or extreme CSS lengths.
+        let single = x.2.saturating_mul(y.2) > LIMIT;
+        let starts = |i: usize, t: f32, (first, step, n): (f32, f32, usize)| {
+            (0..if single { 1 } else { n.min(LIMIT) })
+                .map(|k| first + k as f32 * step)
+                .filter(|&v| v < clip[i] + clip[i + 2] && v + t > clip[i])
+                .collect()
+        };
+        Self { xs: starts(0, w, x), ys: starts(1, h, y), w, h }
     }
-    out
+
+    fn rects(&self) -> impl Iterator<Item = [f32; 4]> + '_ {
+        self.ys.iter().flat_map(move |&y| self.xs.iter().map(move |&x| [x, y, self.w, self.h]))
+    }
 }
 
 /// Resolve a CSS gradient against its tile `rect`: geometry in rect coordinates and stop
@@ -1760,7 +1773,7 @@ fn resolve_gradient(img: &BackgroundImage, rect: [f32; 4]) -> Option<Gradient> {
 /// of unpositioned stops are spread evenly between their positioned neighbours.
 fn fixup_stops(stops: &[rendrix_css::GradientStop], len: f32, repeating: bool) -> Vec<(Color, f32)> {
     let n = stops.len();
-    let mut pos: Vec<Option<f32>> = stops.iter().map(|s| s.px.map(|px| px / len).or(s.pos)).collect();
+    let mut pos: Vec<Option<f32>> = stops.iter().map(|s| s.px.map(|px| px / len + s.pos.unwrap_or(0.0)).or(s.pos)).collect();
     if n == 0 {
         return Vec::new();
     }
@@ -1793,7 +1806,40 @@ fn fixup_stops(stops: &[rendrix_css::GradientStop], len: f32, repeating: bool) -
         }
         i += 1;
     }
-    stops.iter().zip(pos).map(|(s, p)| (s.color, p.unwrap_or(0.0))).collect()
+    // The GPU consumes piecewise sRGB ramps. Only expand segments with a
+    // non-default interpolation method or a midpoint hint. Keep hard stops exact.
+    let mut ramp = Vec::with_capacity(n);
+    for (i, stop) in stops.iter().enumerate() {
+        let start = pos[i].unwrap();
+        ramp.push((stop.color, start));
+        let Some(next) = stops.get(i + 1) else { break };
+        let width = pos[i + 1].unwrap() - start;
+        let space = stop.interpolation.filter(|space| !space.is_srgb());
+        if width <= 0.0 || (space.is_none() && stop.hint.is_none()) { continue; }
+        let midpoint = stop.hint.map_or(0.5, |h| ((h.resolve(len) / len - start) / width).clamp(0.0, 1.0));
+        if midpoint == 0.0 {
+            ramp.push((next.color, start));
+            continue;
+        }
+        if midpoint == 1.0 {
+            ramp.push((stop.color, pos[i + 1].unwrap()));
+            continue;
+        }
+        // CSS Images uses weight = distance ^ log_midpoint(0.5). Sample
+        // both halves separately so the exact halfway colour is always present.
+        let power = 0.5_f32.ln() / midpoint.ln();
+        for k in 1..16 {
+            let f = k as f32 / 8.0;
+            let x = if k <= 8 { midpoint * f } else { midpoint + (1.0 - midpoint) * (f - 1.0) };
+            let t = x.powf(power);
+            let color = match space {
+                Some(method) => method.mix(stop.color, next.color, t),
+                None => stop.color.lerp(next.color, t),
+            };
+            ramp.push((color, start + x * width));
+        }
+    }
+    ramp
 }
 
 #[cfg(test)]
