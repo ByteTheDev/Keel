@@ -69,6 +69,78 @@ fn svg_available() -> bool {
     rendrix_gfx::svg::rasterize_at_intrinsic(RED_SVG).is_some()
 }
 
+// ---- Background layers --------------------------------------------------------------
+
+#[test]
+fn gradient_border_and_spaced_pattern() {
+    let e = engine("<div></div><section></section>", "
+        body { margin:0; background:white }
+        div { width:100px; height:40px; box-sizing:border-box; border:5px solid transparent; border-radius:12px;
+              background:linear-gradient(black,black) padding-box, linear-gradient(red,red) border-box }
+        section { width:100px; height:30px; background:linear-gradient(blue,blue) 0 0/30px 12px space round }
+    ", 100.0, 70.0);
+    let rects: Vec<_> = e.display_list().items.iter().filter_map(|item| match item {
+        Item::Rect(r) if matches!(r.fill, rendrix_gfx::Fill::Gradient(_)) => Some(r.rect),
+        _ => None,
+    }).collect();
+    assert_eq!(rects.len(), 11);
+    assert_eq!(rects[0], [0.0, 0.0, 100.0, 40.0]);
+    assert_eq!(rects[1], [5.0, 5.0, 90.0, 30.0]);
+    assert_eq!(rects[6], [35.0, 50.0, 30.0, 10.0]);
+    let Some(img) = render_frame(&e) else { eprintln!("no GPU adapter"); return };
+    assert_eq!(px(&img, 100, 0, 0), [255; 4]);
+    assert_eq!(px(&img, 100, 2, 20), [255, 0, 0, 255]);
+    assert_eq!(px(&img, 100, 50, 20), [0, 0, 0, 255]);
+    assert_eq!(px(&img, 100, 32, 55), [255; 4]);
+    assert_eq!(px(&img, 100, 50, 55), [0, 0, 255, 255]);
+}
+
+#[test]
+fn gradient_interpolation_and_midpoints_reach_the_renderer() {
+    let e = engine("<div></div><section></section>", "
+        body { margin:0 }
+        div, section { width:100px; height:20px }
+        div { background:linear-gradient(to right in srgb-linear, black, 25%, white) }
+        section { background:linear-gradient(to right in hsl longer hue, red, blue) }
+    ", 100.0, 40.0);
+    let ramps: Vec<_> = e.display_list().items.iter().filter_map(|item| match item {
+        Item::Rect(r) => match &r.fill { rendrix_gfx::Fill::Gradient(g) => Some(&g.stops), _ => None },
+        _ => None,
+    }).collect();
+    assert_eq!(ramps.len(), 2);
+    let gray = ramps[0].iter().find(|(_, t)| *t == 0.25).unwrap().0;
+    assert!((gray.r - 0.735).abs() < 0.002);
+    let green = ramps[1].iter().find(|(_, t)| *t == 0.5).unwrap().0;
+    assert!(green.g > 0.99 && green.r < 0.01 && green.b < 0.01);
+    let Some(img) = render_frame(&e) else { eprintln!("no GPU adapter"); return };
+    let gray = px(&img, 100, 25, 10);
+    assert!((183..=193).contains(&gray[0]), "{gray:?}");
+    let green = px(&img, 100, 50, 30);
+    assert!(green[1] > 245 && green[0] < 15 && green[2] < 15, "{green:?}");
+}
+
+#[test]
+fn background_origin_survives_empty_layers_and_independent_clipping() {
+    let e = engine("<div id='box'></div>", "
+        body { margin:0 }
+        div { box-sizing:border-box; width:120px; height:60px; padding:10px; border:4px solid transparent;
+              background-image:none, linear-gradient(to right, red calc(50% - 2px), blue calc(50% + 2px));
+              background-origin:border-box, content-box; background-clip:padding-box;
+              background-repeat:round, no-repeat }
+    ", 120.0, 60.0);
+    let id = by_id(&e, "box");
+    assert_eq!(e.computed_value(id, "background-origin"), "border-box, content-box");
+    assert_eq!(e.computed_value(id, "background-repeat"), "round, no-repeat");
+    assert!(e.computed_value(id, "background-image").starts_with("none, linear-gradient("));
+    let (rect, stops) = e.display_list().items.iter().find_map(|item| match item {
+        Item::Rect(r) => match &r.fill { rendrix_gfx::Fill::Gradient(g) => Some((r.rect, &g.stops)), _ => None },
+        _ => None,
+    }).unwrap();
+    assert_eq!(rect, [14.0, 14.0, 92.0, 32.0]);
+    assert!((stops[0].1 * 92.0 - 44.0).abs() < 0.01);
+    assert!((stops[1].1 * 92.0 - 48.0).abs() < 0.01);
+}
+
 // ---- SVG ----------------------------------------------------------------------------
 
 #[test]
