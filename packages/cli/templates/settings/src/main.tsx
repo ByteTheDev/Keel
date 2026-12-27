@@ -1,131 +1,148 @@
 import { render } from "rendrix/jsx-runtime";
 
-const sections = ["Profile", "Notifications", "Appearance", "Plan & billing", "Security"];
-let section = "Profile";
-const prefs: Record<string, boolean> = { digest: true, mentions: true, product: false, sounds: true, compact: false, reduce: false };
-let swatch = 0;
-let density = "Comfortable";
-let toast: string | null = null;
+// ---- settings of a backup app: replace with your own --------------------------------------
+const defaults = {
+  name: "Kitchen laptop", atLogin: true, menuBar: true, closing: "keep",
+  folders: ["Documents", "Pictures", "Projects"], every: "hour", keep: "90",
+  limited: true, limit: 12, wifiOnly: true, onBattery: false,
+  notify: "problems", weekly: true, email: "", quiet: true, from: "22:00", to: "07:00",
+  oldVersions: 41.2,
+};
+type Settings = typeof defaults;
 
-const navHost = (<nav class="stack-sm"></nav>) as HTMLElement;
-const contentHost = (<div class="content-inner"></div>) as HTMLElement;
-const toastHost = (<div class="saved"></div>) as HTMLElement;
+let settings: Settings = { ...defaults };
+try { settings = { ...defaults, ...JSON.parse(localStorage.getItem("settings") ?? "{}") }; } catch { /* unreadable: use the defaults */ }
 
-function flash(msg: string): void {
-  toast = msg;
-  drawToast();
-  setTimeout(() => { toast = null; drawToast(); }, 1800);
+/** Save one setting. Pass `redraw` when other controls on the page depend on it. */
+function set<K extends keyof Settings>(key: K, value: Settings[K], redraw = false): void {
+  settings[key] = value;
+  localStorage.setItem("settings", JSON.stringify(settings));
+  if (redraw) draw();
 }
 
-function drawToast(): void {
-  render(toast ? <div class="toast"><span class="dot dot-success"></span>{toast}</div> : <></>, toastHost);
-}
+// ---- controls -----------------------------------------------------------------------------
+type Keys<T> = { [K in keyof Settings]: Settings[K] extends T ? K : never }[keyof Settings];
 
-function Toggle(props: { k: string; title: string; desc: string }) {
-  return (
-    <div class="setting">
-      <div class="setting-text"><span class="setting-title">{props.title}</span><span class="setting-desc">{props.desc}</span></div>
-      <button class="switch" aria-checked={String(prefs[props.k])} onClick={() => { prefs[props.k] = !prefs[props.k]; draw(); flash("Preference saved"); }}><span></span></button>
-    </div>
-  );
-}
+const Row = (props: { label: string; hint?: string; children?: unknown }) => (
+  <div class="pref"><span>{props.label}</span><div>{props.children as Node}{props.hint ? <p class="hint">{props.hint}</p> : null}</div></div>
+);
+const Tick = (props: { name: Keys<boolean>; label: string; redraw?: boolean }) => (
+  <label><input type="checkbox" checked={settings[props.name]} onChange={(e: Event) => set(props.name, (e.target as HTMLInputElement).checked, props.redraw)} />{props.label}</label>
+);
+const Radio = (props: { name: Keys<string>; value: string; label: string }) => (
+  <label><input type="radio" name={props.name} checked={settings[props.name] === props.value} onChange={() => set(props.name, props.value)} />{props.label}</label>
+);
+const Text = (props: { name: Keys<string>; label: string; type?: string; placeholder?: string; disabled?: boolean }) => (
+  <input class="input" type={props.type ?? "text"} aria-label={props.label} placeholder={props.placeholder ?? ""} value={settings[props.name]} disabled={props.disabled ?? false}
+    onInput={(e: Event) => set(props.name, (e.target as HTMLInputElement).value)} />
+);
+const Choice = (props: { name: Keys<string>; label: string; options: { [value: string]: string } }) => (
+  <select class="select" aria-label={props.label} onChange={(e: Event) => set(props.name, (e.target as HTMLSelectElement).value)}>
+    {Object.entries(props.options).map(([value, label]) => <option value={value} selected={settings[props.name] === value}>{label}</option>)}
+  </select>
+);
 
-function Heading(props: { title: string; desc: string }) {
-  return <div class="section-title"><h2>{props.title}</h2><p class="muted">{props.desc}</p></div>;
-}
+// ---- pages --------------------------------------------------------------------------------
+const General = () => (
+  <>
+    <Row label="Name of this computer" hint="Shown next to its backups when you restore from another device."><Text name="name" label="Name of this computer" /></Row>
+    <Row label="When you log in"><div class="choices"><Tick name="atLogin" label="Start backing up" /><Tick name="menuBar" label="Show the icon in the menu bar" /></div></Row>
+    <Row label="Closing the window"><div class="choices"><Radio name="closing" value="keep" label="Keeps backing up" /><Radio name="closing" value="quit" label="Quits the app" /></div></Row>
+  </>
+);
 
-function content() {
+function Backup() {
+  const folder = (<input class="input" aria-label="Folder to add" placeholder="Another folder" />) as HTMLInputElement;
+  const add = (event: Event) => {
+    event.preventDefault();
+    const name = folder.value.trim();
+    folder.value = "";
+    if (name && !settings.folders.includes(name)) set("folders", [...settings.folders, name], true);
+  };
   return (
     <>
-      <div class="stack-sm">
-        <span class="eyebrow">Settings</span>
-        <h1>{section}</h1>
-      </div>
-
-      <section class="card stack">
-        <Heading title="Your profile" desc="This is how teammates see you across the workspace." />
-        <div class="profile">
-          <span class="avatar">EV</span>
-          <div class="stack-sm">
-            <div class="row"><button class="btn btn-sm">Upload photo</button><button class="btn btn-ghost btn-sm">Remove</button></div>
-            <span class="tiny faint">PNG or JPG, at least 256 × 256.</span>
-          </div>
+      <Row label="Folders">
+        <div class="folders">
+          {settings.folders.map((f) => <div><span>{f}</span><button class="btn btn-ghost btn-sm" aria-label={`Remove ${f}`} onClick={() => set("folders", settings.folders.filter((x) => x !== f), true)}>Remove</button></div>)}
+          <form onSubmit={add}>{folder}<button class="btn" type="submit">Add</button></form>
         </div>
-        <div class="grid-2">
-          <label class="field"><span class="field-label">Full name</span><input class="input" value="Elena Vasquez" /></label>
-          <label class="field"><span class="field-label">Display name</span><input class="input" value="elena" /></label>
-        </div>
-        <label class="field"><span class="field-label">Bio</span><textarea class="textarea">Product designer. Plants, film cameras, slow mornings.</textarea><span class="field-hint">Shown on your profile card. 140 characters max.</span></label>
-        <div class="card-footer" style="margin-top: 0"><button class="btn btn-ghost">Cancel</button><button class="btn btn-primary" onClick={() => flash("Profile updated")}>Save changes</button></div>
-      </section>
-
-      <section class="card">
-        <Heading title="Notifications" desc="Choose what reaches you, and how loudly." />
-        <Toggle k="digest" title="Weekly digest" desc="A Monday summary of everything you follow." />
-        <Toggle k="mentions" title="Mentions and replies" desc="Notify me when someone @mentions me." />
-        <Toggle k="product" title="Product news" desc="Occasional notes about new features." />
-        <Toggle k="sounds" title="Sounds" desc="Play a soft chime for direct messages." />
-      </section>
-
-      <section class="card stack">
-        <Heading title="Appearance" desc="Accent and density apply to this device only." />
-        <div class="setting" style="padding-top: 0">
-          <div class="setting-text"><span class="setting-title">Accent</span><span class="setting-desc">Used for buttons, links and focus rings.</span></div>
-          <div class="swatches">
-            {["#4f7a5a", "#b5654a", "#5a6fa8", "#8a6aa8", "#2f2f2a"].map((c, i) => (
-              <span class={["swatch", i === swatch ? "on" : ""]} style={{ background: c }} onClick={() => { swatch = i; draw(); }}></span>
-            ))}
-          </div>
-        </div>
-        <div class="setting">
-          <div class="setting-text"><span class="setting-title">Density</span><span class="setting-desc">How much fits on screen.</span></div>
-          <div class="seg">{["Compact", "Comfortable", "Roomy"].map((d) => <button class={d === density ? "active" : ""} onClick={() => { density = d; draw(); }}>{d}</button>)}</div>
-        </div>
-        <Toggle k="reduce" title="Reduce motion" desc="Tone down transitions and animated effects." />
-      </section>
-
-      <section class="card plan">
-        <div class="stack-sm">
-          <span class="eyebrow">Current plan</span>
-          <div class="row" style="align-items: baseline"><span class="big">Studio</span><span class="muted">$18 / seat / month</span></div>
-          <span class="small muted">6 of 10 seats used · renews 1 March</span>
-          <div class="progress" style="width: 260px; margin-top: 6px"><span style="width: 60%"></span></div>
-        </div>
-        <div class="stack-sm"><button class="btn btn-primary">Upgrade</button><button class="btn btn-ghost btn-sm">Invoices</button></div>
-      </section>
-
-      <section class="card danger">
-        <div class="row-between">
-          <div class="setting-text"><span class="setting-title">Delete workspace</span><span class="setting-desc">Removes every project, file and member. This cannot be undone.</span></div>
-          <button class="btn btn-danger">Delete…</button>
-        </div>
-      </section>
+      </Row>
+      <Row label="Back up"><Choice name="every" label="Back up" options={{ hour: "Every hour", day: "Once a day, at noon", change: "Whenever a file changes" }} /></Row>
+      <Row label="Keep old versions for" hint="The latest version of a file is always kept."><Choice name="keep" label="Keep old versions for" options={{ 30: "30 days", 90: "90 days", 365: "A year" }} /></Row>
     </>
   );
 }
 
-function draw(): void {
-  render(
+function Network() {
+  const speed = (<output>{settings.limit} MB/s</output>) as HTMLElement;
+  return (
     <>
-      {sections.map((s) => <div class={["nav-item", s === section ? "active" : ""]} onClick={() => { section = s; draw(); }}>{s}</div>)}
-    </>,
-    navHost,
+      <Row label="Upload speed">
+        <div class="choices">
+          <Tick name="limited" label="Limit it, so calls and films don’t stutter" redraw />
+          <div class="inline">
+            <input type="range" min="1" max="50" value={String(settings.limit)} disabled={!settings.limited} aria-label="Upload limit"
+              onInput={(e: Event) => { set("limit", (e.target as HTMLInputElement).valueAsNumber); speed.textContent = `${settings.limit} MB/s`; }} />
+            {speed}
+          </div>
+        </div>
+      </Row>
+      <Row label="Wait when" hint="Backups carry on by themselves afterwards."><div class="choices"><Tick name="wifiOnly" label="Connected to a phone hotspot" /><Tick name="onBattery" label="Running on battery" /></div></Row>
+    </>
   );
-  render(content(), contentHost);
 }
 
-render(
-  <div class="settings">
-    <aside class="sidebar">
-      <div class="brand"><span class="brand-mark" style="border-radius: 50%"></span>Grove</div>
-      <div class="input-group" style="margin-bottom: 12px"><span class="faint">⌕</span><input class="input" placeholder="Search settings" /></div>
-      {navHost}
-      <div class="grow"></div>
-      <div class="callout small"><span>New: shared spaces are here. <a>Learn more</a></span></div>
-    </aside>
-    <main class="content">{contentHost}</main>
-    {toastHost}
-  </div>,
-  document.getElementById("root")!,
+const Notifications = () => (
+  <>
+    <Row label="Tell me about"><div class="choices"><Radio name="notify" value="problems" label="Problems only" /><Radio name="notify" value="all" label="Every finished backup" /><Radio name="notify" value="none" label="Nothing" /></div></Row>
+    <Row label="Quiet hours">
+      <div class="choices">
+        <Tick name="quiet" label="Hold notifications overnight" redraw />
+        <div class="inline"><Text name="from" label="Quiet from" disabled={!settings.quiet} /> to <Text name="to" label="Quiet until" disabled={!settings.quiet} /></div>
+      </div>
+    </Row>
+    <Row label="Email"><div class="choices"><Tick name="weekly" label="Send a summary every Monday" redraw /><Text name="email" label="Email address" type="email" placeholder="you@example.com" disabled={!settings.weekly} /></div></Row>
+  </>
 );
+
+function Storage() {
+  const total = 500;
+  const parts = [
+    { name: "Pictures", size: 186.4, colour: "var(--accent)" },
+    { name: "Projects", size: 73.9, colour: "var(--accent-2)" },
+    { name: "Documents", size: 12.6, colour: "var(--chart-3)" },
+    { name: "Old versions", size: settings.oldVersions, colour: "var(--chart-4)" },
+  ];
+  const used = parts.reduce((sum, p) => sum + p.size, 0);
+  return (
+    <div class="usage">
+      <p>{used.toFixed(1)} GB used, {(total - used).toFixed(1)} GB free</p>
+      <div class="space">{parts.map((p) => <span style={{ width: `${(p.size / total) * 100}%`, background: p.colour }}></span>)}</div>
+      {parts.map((p) => <div class="usage-row"><i style={{ background: p.colour }}></i><span>{p.name}</span><b>{p.size.toFixed(1)} GB</b></div>)}
+      {settings.oldVersions
+        ? <button class="btn" onClick={() => set("oldVersions", 0, true)}>Delete old versions</button>
+        : <button class="btn" onClick={() => set("oldVersions", defaults.oldVersions, true)}>Put old versions back</button>}
+    </div>
+  );
+}
+
+const pages = { General, Backup, Network, Notifications, Storage };
+let page: keyof typeof pages = "General";
+
+const root = (<main class="prefs"></main>) as HTMLElement;
+function draw(focusPage = false): void {
+  const Page = pages[page];
+  render(
+    <>
+      <nav class="pages" aria-label="Settings">
+        {(Object.keys(pages) as (keyof typeof pages)[]).map((name) => <button aria-current={name === page ? "page" : "false"} onClick={() => { page = name; draw(true); }}>{name}</button>)}
+      </nav>
+      <section class="sheet"><h1>{page}</h1><Page /></section>
+    </>,
+    root,
+  );
+  if (focusPage) (root.querySelector('[aria-current="page"]') as HTMLElement).focus();
+}
+
+render(root, document.getElementById("root")!);
 draw();
