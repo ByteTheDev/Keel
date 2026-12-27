@@ -530,24 +530,62 @@ impl<'a> Painter<'a> {
             }
             _ => None,
         };
-        // `mask-image`: the layer samples the image's alpha per pixel, so a spatially varying
-        // mask stays exact instead of collapsing to one average alpha. An unresolved image
-        // paints no mask.
-        // Without its pixels a mask would let everything through, so this waits for them.
-        let mask = style.mask_image.as_deref().and_then(|url| self.engine.image_pixels(url)).map(|img| MaskInfo {
-            image: u64::from(img.id),
-            // One tile placed by `mask-size`/`mask-position`. With both at their initial values the
-            // image covers the border box (a single image tile cannot repeat).
-            rect: if style.mask_size == BackgroundSize::Auto && style.mask_repeat == BackgroundRepeat::Repeat {
-                [0.0, 0.0, b.width, b.height]
+        // `mask-image`: the layer samples the image's alpha (or luminance) per pixel, with
+        // `mask-size`, `mask-position`, `mask-repeat`, `mask-origin`, `mask-clip` and `mask-mode`.
+        let mask_box_rect = |mb: rendrix_css::MaskBox| -> [f32; 4] {
+            match mb {
+                rendrix_css::MaskBox::BorderBox => [0.0, 0.0, b.width, b.height],
+                rendrix_css::MaskBox::PaddingBox => [
+                    b.border[3],
+                    b.border[0],
+                    (b.width - b.border[1] - b.border[3]).max(0.0),
+                    (b.height - b.border[0] - b.border[2]).max(0.0),
+                ],
+                rendrix_css::MaskBox::ContentBox => [
+                    b.border[3] + b.padding[3],
+                    b.border[0] + b.padding[0],
+                    (b.width - b.border[1] - b.border[3] - b.padding[1] - b.padding[3]).max(0.0),
+                    (b.height - b.border[0] - b.border[2] - b.padding[0] - b.padding[2]).max(0.0),
+                ],
+            }
+        };
+        let mask_origin_local = mask_box_rect(style.mask_origin);
+        let mask_clip_local = mask_box_rect(style.mask_clip);
+        let mask = style.mask_image.as_deref().and_then(|url| self.engine.image_pixels(url)).map(|img| {
+            let default_stretch = style.mask_size == BackgroundSize::Auto && style.mask_repeat == BackgroundRepeat::Repeat;
+            let (tile_rect, repeat_x, repeat_y) = if default_stretch {
+                (mask_origin_local, false, false)
             } else {
-                let (tw, th) = bg_tile_size(style.mask_size, [0.0, 0.0, b.width, b.height], Some((img.width as f32, img.height as f32)));
-                [style.mask_position.0.resolve(b.width - tw).unwrap_or(0.0), style.mask_position.1.resolve(b.height - th).unwrap_or(0.0), tw, th]
-            },
+                let (tw, th) = bg_tile_size(style.mask_size, mask_origin_local, Some((img.width as f32, img.height as f32)));
+                let rx = matches!(style.mask_repeat, BackgroundRepeat::Repeat | BackgroundRepeat::RepeatX);
+                let ry = matches!(style.mask_repeat, BackgroundRepeat::Repeat | BackgroundRepeat::RepeatY);
+                (
+                    [
+                        mask_origin_local[0] + style.mask_position.0.resolve(mask_origin_local[2] - tw).unwrap_or(0.0),
+                        mask_origin_local[1] + style.mask_position.1.resolve(mask_origin_local[3] - th).unwrap_or(0.0),
+                        tw,
+                        th,
+                    ],
+                    rx,
+                    ry,
+                )
+            };
+            MaskInfo {
+                image: u64::from(img.id),
+                rect: tile_rect,
+                clip: if style.mask_clip == rendrix_css::MaskBox::BorderBox && !repeat_x && !repeat_y { [0.0; 4] } else { mask_clip_local },
+                repeat_x,
+                repeat_y,
+                luminance: style.mask_mode == rendrix_css::MaskMode::Luminance,
+            }
         });
         // A gradient `mask-image` is drawn, alpha inverted, into a `destination-out` layer over
         // the box's isolated group, just before that group closes.
-        let mask_gradient = style.mask_gradient.as_ref().map(|g| self.mask_gradient_items(g, &style, rect));
+        let mask_gradient = style.mask_gradient.as_ref().map(|g| {
+            let origin_area = [rect[0] + mask_origin_local[0], rect[1] + mask_origin_local[1], mask_origin_local[2], mask_origin_local[3]];
+            let clip_area = [rect[0] + mask_clip_local[0], rect[1] + mask_clip_local[1], mask_clip_local[2], mask_clip_local[3]];
+            self.mask_gradient_items(g, &style, rect, origin_area, clip_area)
+        });
         let effect = if is_real { self.engine.effect(node.id as NodeId).cloned() } else { None };
         if let Some(e) = &effect {
             e.tick(self.engine.now);
@@ -708,11 +746,23 @@ impl<'a> Painter<'a> {
     }
 
     /// Items that cut a gradient `mask-image` out of the group below: a `destination-out`
-    /// layer holding the gradient with its alpha inverted, tiled by `mask-size`,
-    /// `mask-position` and `mask-repeat`. Area no tile covers is masked away.
-    fn mask_gradient_items(&self, g: &BackgroundImage, style: &ComputedStyle, area: [f32; 4]) -> Vec<Item> {
+    /// layer holding the gradient with its alpha (or luminance) inverted, tiled by `mask-size`,
+    /// `mask-position`, `mask-repeat`, `mask-origin`, and `mask-clip`. Area outside `clip_area`
+    /// or not covered by a tile is masked away.
+    fn mask_gradient_items(&self, g: &BackgroundImage, style: &ComputedStyle, border_area: [f32; 4], origin_area: [f32; 4], clip_area: [f32; 4]) -> Vec<Item> {
+        let luma = style.mask_mode == rendrix_css::MaskMode::Luminance;
         let invert = |stops: &[rendrix_css::GradientStop]| -> Vec<rendrix_css::GradientStop> {
-            stops.iter().map(|s| rendrix_css::GradientStop { color: Color::rgba(0.0, 0.0, 0.0, 1.0 - s.color.a), ..s.clone() }).collect()
+            stops
+                .iter()
+                .map(|s| {
+                    let keep = if luma {
+                        (0.2126 * s.color.r + 0.7152 * s.color.g + 0.0722 * s.color.b) * s.color.a
+                    } else {
+                        s.color.a
+                    };
+                    rendrix_css::GradientStop { color: Color::rgba(0.0, 0.0, 0.0, (1.0 - keep).clamp(0.0, 1.0)), ..s.clone() }
+                })
+                .collect()
         };
         let inv = match g {
             BackgroundImage::LinearGradient { angle, stops, repeating, corner } => BackgroundImage::LinearGradient { angle: *angle, stops: invert(stops), repeating: *repeating, corner: *corner },
@@ -720,10 +770,10 @@ impl<'a> Painter<'a> {
             BackgroundImage::ConicGradient { stops, from, center, repeating } => BackgroundImage::ConicGradient { stops: invert(stops), from: *from, center: *center, repeating: *repeating },
             BackgroundImage::Url(_) => return Vec::new(),
         };
-        let mut out = vec![Item::PushLayer(LayerInfo { rect: area, opacity: 1.0, blend: rendrix_css::BlendMode::DestinationOut, ..Default::default() })];
-        let (tw, th) = bg_tile_size(style.mask_size, area, None);
-        let ox = area[0] + style.mask_position.0.resolve(area[2] - tw).unwrap_or(0.0);
-        let oy = area[1] + style.mask_position.1.resolve(area[3] - th).unwrap_or(0.0);
+        let mut out = vec![Item::PushLayer(LayerInfo { rect: border_area, opacity: 1.0, blend: rendrix_css::BlendMode::DestinationOut, ..Default::default() })];
+        let (tw, th) = bg_tile_size(style.mask_size, origin_area, None);
+        let ox = origin_area[0] + style.mask_position.0.resolve(origin_area[2] - tw).unwrap_or(0.0);
+        let oy = origin_area[1] + style.mask_position.1.resolve(origin_area[3] - th).unwrap_or(0.0);
         let (rx, ry) = match style.mask_repeat {
             BackgroundRepeat::Repeat => (true, true),
             BackgroundRepeat::RepeatX => (true, false),
@@ -742,8 +792,17 @@ impl<'a> Painter<'a> {
             }
             v
         };
-        let (xs, ys) = (starts(ox, tw, area[0], area[2], rx), starts(oy, th, area[1], area[3], ry));
+        let (xs, ys) = (starts(ox, tw, clip_area[0], clip_area[2], rx), starts(oy, th, clip_area[1], clip_area[3], ry));
         let solid = |r: [f32; 4]| Item::Rect(RectItem { rect: r, radii: [0.0; 4], fill: Fill::Solid(Color::BLACK), border: None });
+        // Erase anything outside `clip_area` within `border_area`.
+        let (bx0, by0, bx1, by1) = (border_area[0], border_area[1], border_area[0] + border_area[2], border_area[1] + border_area[3]);
+        let (cx0, cy0, cx1, cy1) = (clip_area[0], clip_area[1], clip_area[0] + clip_area[2], clip_area[1] + clip_area[3]);
+        if cy0 > by0 { out.push(solid([bx0, by0, border_area[2], cy0 - by0])); }
+        if cy1 < by1 { out.push(solid([bx0, cy1, border_area[2], by1 - cy1])); }
+        if cx0 > bx0 && cy1 > cy0 { out.push(solid([bx0, cy0, cx0 - bx0, cy1 - cy0])); }
+        if cx1 < bx1 && cy1 > cy0 { out.push(solid([cx1, cy0, bx1 - cx1, cy1 - cy0])); }
+
+        out.push(Item::PushClip { rect: clip_area, radius: 0.0 });
         for &ty in &ys {
             for &tx in &xs {
                 if let Some(gr) = resolve_gradient(&inv, [tx, ty, tw, th]) {
@@ -751,27 +810,27 @@ impl<'a> Painter<'a> {
                 }
             }
         }
-        // Outside a non-repeating axis, nothing shows.
+        // Outside a non-repeating axis within `clip_area`, nothing shows.
         let (x0, x1) = (xs.first().copied().unwrap_or(ox), xs.last().copied().unwrap_or(ox) + tw);
         let (y0, y1) = (ys.first().copied().unwrap_or(oy), ys.last().copied().unwrap_or(oy) + th);
-        let (ax1, ay1) = (area[0] + area[2], area[1] + area[3]);
         if !ry {
-            if y0 > area[1] {
-                out.push(solid([area[0], area[1], area[2], y0 - area[1]]));
+            if y0 > cy0 {
+                out.push(solid([cx0, cy0, clip_area[2], y0 - cy0]));
             }
-            if y1 < ay1 {
-                out.push(solid([area[0], y1, area[2], ay1 - y1]));
+            if y1 < cy1 {
+                out.push(solid([cx0, y1, clip_area[2], cy1 - y1]));
             }
         }
         if !rx {
-            let (top, bot) = (y0.max(area[1]), y1.min(ay1));
-            if x0 > area[0] && bot > top {
-                out.push(solid([area[0], top, x0 - area[0], bot - top]));
+            let (top, bot) = (y0.max(cy0), y1.min(cy1));
+            if x0 > cx0 && bot > top {
+                out.push(solid([cx0, top, x0 - cx0, bot - top]));
             }
-            if x1 < ax1 && bot > top {
-                out.push(solid([x1, top, ax1 - x1, bot - top]));
+            if x1 < cx1 && bot > top {
+                out.push(solid([x1, top, cx1 - x1, bot - top]));
             }
         }
+        out.push(Item::PopClip);
         out.push(Item::PopLayer);
         out
     }
@@ -1188,14 +1247,26 @@ impl<'a> Painter<'a> {
                     }
                 }
                 let content_y = content_y + text_dy;
-                let width = if control.is_some() && engine.doc.tag(control.unwrap()) == Some("input") { 1.0e5 } else { content_w };
+                let vertical = style.writing_mode.is_vertical();
+                let width = if control.is_some() && engine.doc.tag(control.unwrap()) == Some("input") {
+                    1.0e5
+                } else if vertical {
+                    content_h
+                } else {
+                    content_w
+                };
                 // `text-overflow: ellipsis` truncates single-line text with `…` when it
                 // would overflow the content box (controls keep their own scrolling).
                 let display_content: Arc<InlineContent> = if control.is_none() {
-                    clamp_content(&ellipsize_content(content, content_w, engine), content_w, engine)
+                    clamp_content(&ellipsize_content(content, width, engine), width, engine)
                 } else {
                     content.clone()
                 };
+                // In `vertical-rl` / `sideways-rl`, block-start is the right edge of the box.
+                if vertical && style.writing_mode.is_rl() {
+                    let block_w = engine.text_borrow().paragraph(&display_content, Some(width)).height;
+                    tx = content_x + (content_w - block_w).max(0.0);
+                }
                 // So do buttons, whatever makes them taller than their label.
                 let button = dom.is_some_and(|d| engine.doc.tag(d) == Some("button")) && !matches!(style.display, rendrix_css::Display::Flex | rendrix_css::Display::InlineFlex | rendrix_css::Display::Grid | rendrix_css::Display::InlineGrid);
                 let content_y = if button {
@@ -1276,10 +1347,18 @@ impl<'a> Painter<'a> {
                 }
                 // Hit regions for inline elements nested in the paragraph.
                 let para = engine.text_borrow().paragraph(&display_content, Some(width));
+                let inline_len = if width > 0.0 && width < 1.0e4 { width } else { para.width };
                 for seg in &para.segments {
                     let Some(run) = display_content.runs.get(seg.run) else { continue };
                     if run.node != node.id && run.node & ANON == 0 {
-                        let r = [tx + seg.x, content_y + seg.line_top, seg.w, seg.line_height];
+                        let r = match style.writing_mode {
+                            rendrix_css::WritingMode::HorizontalTb => [tx + seg.x, content_y + seg.line_top, seg.w, seg.line_height],
+                            rendrix_css::WritingMode::VerticalRl | rendrix_css::WritingMode::SidewaysRl => {
+                                [tx + para.height - (seg.line_top + seg.line_height), content_y + seg.x, seg.line_height, seg.w]
+                            }
+                            rendrix_css::WritingMode::VerticalLr => [tx + seg.line_top, content_y + seg.x, seg.line_height, seg.w],
+                            rendrix_css::WritingMode::SidewaysLr => [tx + seg.line_top, content_y + inline_len - (seg.x + seg.w), seg.line_height, seg.w],
+                        };
                         self.add_hit(run.node as NodeId, r, &run.style);
                     }
                 }
