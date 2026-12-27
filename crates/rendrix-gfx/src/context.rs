@@ -135,26 +135,11 @@ impl GpuContext {
     }
 }
 
-/// Block until the GPU has finished what was submitted to it, or `done` says enough of it has.
+/// Block until the GPU has finished what was submitted to it.
 ///
-/// wgpu's own wait on Metal looks once a millisecond, several times what a frame takes here, so
-/// reading a canvas back cost over a millisecond however small it was. Look more often there.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn wait_for_gpu(device: &wgpu::Device, mut done: impl FnMut() -> bool) {
-    if cfg!(any(target_os = "macos", target_os = "ios")) {
-        let start = std::time::Instant::now();
-        // Long work gains nothing from precision; leave it to wgpu.
-        while start.elapsed() < std::time::Duration::from_millis(20) {
-            match device.poll(wgpu::PollType::Poll) {
-                Ok(s) if !s.is_queue_empty() && !done() => std::thread::sleep(std::time::Duration::from_micros(50)),
-                _ => return,
-            }
-        }
-    }
-    let _ = device.poll(wgpu::PollType::Wait);
-}
-
-#[cfg(target_arch = "wasm32")]
+/// On Metal, our vendored `wgpu-hal` waits natively on `MTLCommandBuffer::wait_until_completed()`
+/// (see `engine/vendor/wgpu-hal/RENDRIX-PATCHES.md`), so `PollType::Wait` wakes immediately
+/// without polling or timer wakeups.
 pub fn wait_for_gpu(device: &wgpu::Device, _done: impl FnMut() -> bool) {
     let _ = device.poll(wgpu::PollType::Wait);
 }
