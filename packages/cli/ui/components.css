@@ -491,6 +491,14 @@ hr, .divider { border: 0; height: var(--border-width); background: var(--border)
 /* ---------------------------------------------------------------- utility surfaces */
 
 .glass { background: color-mix(in oklab, var(--surface) 62%, transparent); backdrop-filter: blur(18px) saturate(160%); border: var(--border-width) solid color-mix(in oklab, var(--border) 70%, transparent); }
+/* Refracting glass (docs: liquid-glass). `liquid-glass` is frosted for text on top,
+ * `liquid-glass-clear` nearly sharp for controls over pictures. */
+.liquid-glass, .liquid-glass-clear { border-radius: var(--radius-xl); box-shadow: 0 10px 32px rgb(0 0 0 / 0.2); }
+.liquid-glass { backdrop-filter: blur(6px) saturate(150%) liquid-glass(bezel 22px, refraction 34px, dispersion 0.12, tint color-mix(in oklab, var(--surface) 40%, transparent)); }
+.liquid-glass-clear { backdrop-filter: blur(0.5px) saturate(110%) liquid-glass(bezel 22px, refraction 40px, dispersion 0.2, highlight 0.7); }
+@media (prefers-reduced-transparency: reduce) {
+  .liquid-glass, .liquid-glass-clear { background: var(--bg); backdrop-filter: none; border: var(--border-width) solid var(--border-strong); }
+}
 .hairline-top { border-top: var(--border-width) solid var(--border); }
 .hairline-bottom { border-bottom: var(--border-width) solid var(--border); }
 .rounded { border-radius: var(--radius); }

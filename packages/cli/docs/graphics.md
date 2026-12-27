@@ -52,6 +52,9 @@ group opacity, `filter`, `backdrop-filter`, blend modes, masks, polygon clips an
   owns, only where the display list differs, and that texture is copied to the window. The contents of
   swapchain images are never relied on. It starts after three small changes in a row, and a resize or a change
   over 40 % of the window draws everything. It is off for transparent windows and WebGL2.
+* **Backdrops.** A layer with `backdrop-filter` samples a copy of the frame painted so far. The composite shader evaluates
+  the element's outline as a signed distance in its own coordinates; [liquid glass](liquid-glass.md) derives its bend and
+  light from the same distance.
 * **Targets** are pooled, and each layer is cleared and drawn in a single pass.
 
 `opacity` and `transform` animations still run on the CPU timeline and produce a display list per frame; the
