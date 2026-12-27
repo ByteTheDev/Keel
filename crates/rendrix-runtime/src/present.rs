@@ -1,6 +1,6 @@
 //! Getting frames onto the screen.
 //!
-//! A [`Presenter`] owns a window's renderer and swapchain. On Windows and Linux it runs them on a
+//! A [`Presenter`] owns a window's renderer and swapchain. On the desktop it runs them on a
 //! thread of their own: the page's thread hands over a [`Frame`], a snapshot that shares the
 //! painted display list and its shaped text, and goes on running scripts while the frame waits for
 //! the display. Elsewhere, and with threading turned off, the same code runs in place.
@@ -210,10 +210,11 @@ pub struct Presenter {
 }
 
 /// Whether windows render on a thread of their own on this platform unless told otherwise.
-pub const THREADED: bool = cfg!(any(windows, target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"));
+pub const THREADED: bool = cfg!(any(windows, target_os = "macos", target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"));
 
 impl Presenter {
-    /// `wake` may be called from any thread and should make the page draw another frame.
+    /// `wake` may be called from any thread and should make the page draw another frame. It must not
+    /// wait for the page's thread, which may be waiting for this presenter.
     pub fn new(renderer: Renderer, screen: Box<dyn Screen>, size: (u32, u32), threaded: bool, wake: Box<dyn Fn() + Send + Sync>) -> Presenter {
         let state = State { interval: Duration::from_nanos(16_666_667), ..State::default() };
         let output = Output { renderer, screen: Some(screen), text: None, size };
