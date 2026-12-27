@@ -5,18 +5,17 @@
 //
 // Blur is separable: `fs_blur_h` runs a horizontal 1-D Gaussian into a layer-sized
 // intermediate target, then `fs_main` samples that intermediate with the matching
-// vertical 1-D Gaussian. This is 7+7 taps instead of a 7x7 (49-tap) product. Taps sit
-// at half-integer multiples of `texel * sigma` (symmetric +/-3.5 sigma): a tap grid
-// aligned on whole sigmas over-weights a sample exactly one sigma from a hard edge,
-// while the half-texel offsets give the correct Gaussian profile.
+// vertical 1-D Gaussian: at most 24+24 taps instead of their product. Taps are symmetric
+// around the pixel out to +/-3.25 sigma, spaced by `blur_taps`. One tap per sigma is not
+// enough: text about a sigma wide falls between the taps and shows up as ghost stripes.
 //
 // Backdrop-filter layers are drawn with a REPLACE blend target: the framebuffer already
 // contains the *unfiltered* backdrop, so adding a filtered copy of it a second time
 // (the old `out + backdrop*(1-out.a)` followed by premultiplied blending) double-applied
 // translucent page backgrounds. Instead the shader builds the complete final pixel and
-// writes it verbatim, cross-fading with the raw backdrop only at antialiased edges.
-// Opaque backdrops produce bit-identical output because the filtered copy has alpha 1
-// and fully replaces the destination there.
+// writes it verbatim. The filtered copy shows inside the element's rounded border box (or, for
+// merged glass, inside the union of its shapes) and the raw backdrop everywhere else, so the
+// layer's own content may reach outside that shape. Opacity and masks fade to the raw backdrop.
 
 struct LayerU {
     viewport: vec4<f32>,       // xy = target size in device px; z = blur sigma (blur pass); w = mode/source
@@ -39,20 +38,24 @@ struct LayerU {
     qy: vec4<f32>,
     qw: vec4<f32>,
     quv: vec4<f32>,            // uv inset of the content inside the padded texture (x0, y0, x1, y1)
+    // Backdrop area and `liquid-glass()`. "Box" coordinates are logical px from the element's
+    // top-left corner before its transform, so the lens turns and scales with the element.
+    shape: vec4<f32>,          // xy = box origin in device px, zw = box size
+    radii: vec4<f32>,          // top-left, top-right, bottom-right, bottom-left
+    fwd: vec4<f32>,            // box -> device, linear part, column by column
+    inv: vec4<f32>,            // device -> box
+    lens: vec4<f32>,           // bezel, refraction, dispersion, highlight
+    light: vec4<f32>,          // xy = direction to the light, z = merge distance, w = shape count
+                               // (-1 = the box itself)
+    tint: vec4<f32>,           // straight colour over the refracted backdrop
 };
-
-// `viewport.w` selects the compositing mode in fs_main:
-//   0.0 = premultiplied-alpha blend (normal layers, unchanged byte-for-byte)
-//   1.0 = REPLACE blend, backdrop already resolved into `out`
-//   2.0 = REPLACE blend, plain copy (blit / no edge cross-fade)
-const MODE_PREMUL: f32 = 0.0;
-const MODE_REPLACE_BACKDROP: f32 = 1.0;
-const MODE_REPLACE_PLAIN: f32 = 2.0;
 
 @group(0) @binding(0) var<uniform> u: LayerU;
 // Uniform rather than storage: WebGL2 has no SSBOs. vec4 gives the 16-byte
-// uniform-array stride WGSL requires; only .xy is used.
-@group(0) @binding(1) var<uniform> poly: array<vec4<f32>, 64>;
+// uniform-array stride WGSL requires. 0..64 are clip polygon points (.xy); from GLASS_AT on,
+// each glass shape takes two entries: rect and corner radii, in box coordinates.
+const GLASS_AT: i32 = 64;
+@group(0) @binding(1) var<uniform> poly: array<vec4<f32>, 128>;
 @group(1) @binding(0) var layer_tex: texture_2d<f32>;
 @group(1) @binding(1) var backdrop_tex: texture_2d<f32>;
 @group(1) @binding(2) var raw_backdrop_tex: texture_2d<f32>;
@@ -99,6 +102,12 @@ fn fs_blit(v: VOut) -> @location(0) vec4<f32> {
     return textureSampleLevel(layer_tex, samp, v.uv, 0.0);
 }
 
+// Taps on each side of the pixel. Two texels apart, bilinear filtering makes every texel count;
+// a wide blur is capped, where the gaps are small next to sigma.
+fn blur_taps(sigma: f32) -> i32 {
+    return clamp(i32(ceil(3.25 * sigma * 0.5)), 3, 12);
+}
+
 // Horizontal half of the separable Gaussian. `viewport.z` = sigma in source texels,
 // `viewport.w` = 0 to sample layer_tex, 1 to sample backdrop_tex. `layer_texel.xy`
 // carries the source texture's texel size. Explicit LOD keeps the discard-safe contract.
@@ -111,14 +120,14 @@ fn fs_blur_h(v: VOut) -> @location(0) vec4<f32> {
         }
         return textureSampleLevel(layer_tex, samp, v.uv, 0.0);
     }
-    let step = max(u.layer_texel.xy * sigma, u.layer_texel.xy);
+    let n = blur_taps(sigma);
+    let step = 3.25 * sigma / f32(n);
     var sum = vec4<f32>(0.0);
     var wsum = 0.0;
-    // Taps at -3.5 .. +3.5 sigma in one-sigma steps (half-integer offsets).
-    for (var x = -4; x <= 3; x = x + 1) {
-        let o = f32(x) + 0.5;
-        let w = exp(-o * o * 0.5);
-        let uv = v.uv + vec2<f32>(o * step.x, 0.0);
+    for (var x = -n; x < n; x = x + 1) {
+        let o = (f32(x) + 0.5) * step;
+        let w = exp(-o * o / (2.0 * sigma * sigma));
+        let uv = v.uv + vec2<f32>(o * u.layer_texel.x, 0.0);
         var c: vec4<f32>;
         if (u.viewport.w > 0.5) {
             c = textureSampleLevel(backdrop_tex, samp, uv, 0.0);
@@ -137,13 +146,14 @@ fn blur_v(tex: texture_2d<f32>, uv: vec2<f32>, texel: vec2<f32>, sigma: f32) -> 
     if (sigma <= 0.05) {
         return textureSampleLevel(tex, samp, uv, 0.0);
     }
-    let step = max(texel.y * sigma, texel.y);
+    let n = blur_taps(sigma);
+    let step = 3.25 * sigma / f32(n);
     var sum = vec4<f32>(0.0);
     var wsum = 0.0;
-    for (var y = -4; y <= 3; y = y + 1) {
-        let o = f32(y) + 0.5;
-        let w = exp(-o * o * 0.5);
-        sum = sum + textureSampleLevel(tex, samp, uv + vec2<f32>(0.0, o * step), 0.0) * w;
+    for (var y = -n; y < n; y = y + 1) {
+        let o = (f32(y) + 0.5) * step;
+        let w = exp(-o * o / (2.0 * sigma * sigma));
+        sum = sum + textureSampleLevel(tex, samp, uv + vec2<f32>(0.0, o * texel.y), 0.0) * w;
         wsum = wsum + w;
     }
     return sum / wsum;
@@ -183,7 +193,6 @@ fn fs_main(v: VOut) -> @location(0) vec4<f32> {
     // Polygon is stored in device px relative to the layer rect.
     if (!point_in_poly(v.uv * u.rect.zw, n)) { discard; }
 
-    let mode = u.viewport.w;
     // Layer content: horizontally blurred intermediate (or the raw layer when sigma~0)
     // sampled vertically. The pass already carries the content's pointwise filters.
     var out = color_matrix(blur_v(layer_tex, v.uv, u.layer_texel.xy, u.params.y), u.cm);
@@ -196,27 +205,138 @@ fn fs_main(v: VOut) -> @location(0) vec4<f32> {
     }
 
     if (u.fx.z > 0.5) {
-        let screen_uv = v.pos.xy / u.viewport.xy;
-        let backdrop = color_matrix(blur_v(backdrop_tex, screen_uv, u.backdrop_texel.xy, u.params.z), u.bcm);
-        // Composite the filtered backdrop under the layer content once. The framebuffer
-        // already holds the *unfiltered* backdrop, so this pass uses REPLACE blending and
-        // writes the resolved pixel verbatim. `raw_backdrop_tex` is only used for the
-        // antialiased rounded-corner cross-fade, never as a second backdrop layer.
-        out = out + backdrop * (1.0 - out.a);
-        if (mode > 0.5) {
-            let raw = textureSampleLevel(raw_backdrop_tex, samp, screen_uv, 0.0);
-            let resolved = out * u.params.x * mask_alpha(v);
-            let cov = coverage(v);
-            if (mode > 1.5) {
-                return resolved;
-            }
-            return mix(raw, resolved, cov);
+        let raw = textureSampleLevel(raw_backdrop_tex, samp, v.pos.xy / u.viewport.xy, 0.0);
+        let p = box_point(v.pos.xy);
+        let d = shape_distance(p);
+        // One device pixel of antialiasing, whatever the element's scale.
+        let cov = clamp(0.5 - d * sqrt(abs(u.fwd.x * u.fwd.w - u.fwd.y * u.fwd.z)), 0.0, 1.0);
+        var behind = raw;
+        if (cov > 0.0) {
+            behind = mix(raw, filtered_backdrop(v.pos.xy, p, d), cov);
         }
+        out = out + behind * (1.0 - out.a);
+        return mix(raw, out, u.params.x * mask_alpha(v));
     }
 
     // Rounded corners: symmetric SDF in device space.
     let cov = coverage(v);
     return out * u.params.x * cov * mask_alpha(v);
+}
+
+// ---------------------------------------------------------------------------------------
+// Backdrop shape and liquid glass
+// ---------------------------------------------------------------------------------------
+
+fn box_point(pos: vec2<f32>) -> vec2<f32> {
+    let q = pos - u.shape.xy;
+    return vec2<f32>(u.inv.x * q.x + u.inv.z * q.y, u.inv.y * q.x + u.inv.w * q.y);
+}
+
+// The radius of the corner in `c`'s quadrant (tl, tr, br, bl), at most half the short side.
+fn corner_radius(c: vec2<f32>, half: vec2<f32>, radii: vec4<f32>) -> f32 {
+    let side = select(vec2<f32>(radii.x, radii.w), vec2<f32>(radii.y, radii.z), c.x > 0.0);
+    return min(select(side.x, side.y, c.y > 0.0), min(half.x, half.y));
+}
+
+// Signed distance to a rounded box, negative inside. Radii: tl, tr, br, bl.
+fn rounded_box(p: vec2<f32>, rect: vec4<f32>, radii: vec4<f32>) -> f32 {
+    let half = rect.zw * 0.5;
+    let c = p - rect.xy - half;
+    let r = corner_radius(c, half, radii);
+    let q = abs(c) - half + vec2<f32>(r);
+    return min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0))) - r;
+}
+
+fn shape_distance(p: vec2<f32>) -> f32 {
+    let n = i32(u.light.w);
+    if (n < 0) {
+        return rounded_box(p, vec4<f32>(0.0, 0.0, u.shape.zw), u.radii);
+    }
+    var d = 1e6;
+    var nearest = 0;
+    for (var i = 0; i < n; i = i + 1) {
+        let e = rounded_box(p, poly[GLASS_AT + i * 2], poly[GLASS_AT + i * 2 + 1]);
+        if (e < d) { d = e; nearest = i; }
+    }
+    // Surfaces pull towards each other like a quadratic smooth minimum, scaled so that two
+    // facing edges meet when their gap is the merge distance. The pull only fades where the edges
+    // face nearly the same way: overlapping or stacked shapes must not swell.
+    let k = u.light.z * 2.0;
+    if (k <= 0.0) { return d; }
+    let facing = box_normal(p, nearest);
+    var pull = 0.0;
+    for (var i = 0; i < n; i = i + 1) {
+        if (i == nearest) { continue; }
+        let e = rounded_box(p, poly[GLASS_AT + i * 2], poly[GLASS_AT + i * 2 + 1]);
+        let h = max(k - (e - d), 0.0) / k;
+        if (h > 0.0) {
+            let same = 0.5 + 0.5 * dot(facing, box_normal(p, i));
+            pull = max(pull, h * h * (1.0 - same * same * same * same));
+        }
+    }
+    return d - pull * k * 0.25;
+}
+
+// Outward normal of glass shape `i` at `p`.
+fn box_normal(p: vec2<f32>, i: i32) -> vec2<f32> {
+    let rect = poly[GLASS_AT + i * 2];
+    let radii = poly[GLASS_AT + i * 2 + 1];
+    let half = rect.zw * 0.5;
+    let c = p - rect.xy - half;
+    let q = abs(c) - half + vec2<f32>(corner_radius(c, half, radii));
+    let s = vec2<f32>(select(-1.0, 1.0, c.x >= 0.0), select(-1.0, 1.0, c.y >= 0.0));
+    if (q.x > 0.0 && q.y > 0.0) { return normalize(q) * s; }
+    if (q.x > q.y) { return vec2<f32>(s.x, 0.0); }
+    return vec2<f32>(0.0, s.y);
+}
+
+fn blurred_backdrop(pos: vec2<f32>) -> vec4<f32> {
+    return blur_v(backdrop_tex, pos / u.viewport.xy, u.backdrop_texel.xy, u.params.z);
+}
+
+// The backdrop as it shows through the element at device position `pos` (box point `p`, `d`
+// from the edge). Without a lens this is the blurred, colour-filtered pixel straight behind.
+fn filtered_backdrop(pos: vec2<f32>, p: vec2<f32>, d: f32) -> vec4<f32> {
+    let lit = u.lens.w > 0.0;
+    var c: vec4<f32>;
+    var normal = vec2<f32>(0.0);
+    var t = 0.0;
+    if (u.lens.x > 0.0) {
+        // 1 at the edge, 0 where the bezel ends.
+        t = clamp(1.0 + d / u.lens.x, 0.0, 1.0);
+    }
+    if (t > 0.0 || (lit && d > -2.0)) {
+        // Outward normal. The wide step rounds off the creases where two edges are equally
+        // near; there the result is shorter than 1, which also weakens the bend.
+        let e = max(1.0, u.lens.x * 0.15);
+        normal = vec2<f32>(
+            shape_distance(p + vec2<f32>(e, 0.0)) - shape_distance(p - vec2<f32>(e, 0.0)),
+            shape_distance(p + vec2<f32>(0.0, e)) - shape_distance(p - vec2<f32>(0.0, e))) / (2.0 * e);
+    }
+    // A quarter-circle bevel: flat where it meets the pane, vertical at the edge.
+    let bend = 1.0 - sqrt(max(1.0 - t * t, 0.0));
+    let shift = -normal * bend * u.lens.y;
+    let offset = vec2<f32>(u.fwd.x * shift.x + u.fwd.z * shift.y, u.fwd.y * shift.x + u.fwd.w * shift.y);
+    c = blurred_backdrop(pos + offset);
+    if (u.lens.z > 0.0 && dot(offset, offset) > 0.01) {
+        c.r = blurred_backdrop(pos + offset * (1.0 - u.lens.z)).r;
+        c.b = blurred_backdrop(pos + offset * (1.0 + u.lens.z)).b;
+        // Over a translucent window the channels come from pixels of different alpha.
+        c = vec4<f32>(min(c.rgb, vec3<f32>(c.a)), c.a);
+    }
+    c = color_matrix(c, u.bcm);
+    c = vec4<f32>(u.tint.rgb * u.tint.a, u.tint.a) + c * (1.0 - u.tint.a);
+    if (lit) {
+        // A thin bright rim facing the light, a dimmer one where it leaves on the far side,
+        // and a soft glow across the bezel.
+        let facing = dot(normal, u.light.xy);
+        let near = pow(max(facing, 0.0), 2.0);
+        let far = pow(max(-facing, 0.0), 2.0);
+        let rim = clamp(1.0 + d / 1.5, 0.0, 1.0);
+        let shine = clamp(u.lens.w * (rim * (0.15 + 0.85 * near + 0.45 * far) + t * t * t * (0.22 * near + 0.1 * far)), 0.0, 1.0);
+        c = vec4<f32>(shine) + c * (1.0 - shine);
+    }
+    return c;
 }
 
 // Alpha mask (`mask-image`): the mask box is in layer-local device px, so the sample UV is

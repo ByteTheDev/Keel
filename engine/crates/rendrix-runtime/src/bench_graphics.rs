@@ -115,6 +115,14 @@ fn scenarios() -> Vec<Scenario> {
         Scenario { name: "40 translucent cards, all fade", size: (1280, 720), html: CARDS, js: cards("for (let k = 0; k < 40; k++) document.getElementById('c' + k).style.opacity = 0.5 + ((i + k) % 40) / 100") },
         Scenario { name: "40 translucent cards, idle", size: (1280, 720), html: CARDS, js: cards("") },
         Scenario {
+            name: "8 liquid glass panels, one moves",
+            size: (1280, 720),
+            html: "<style>body { margin: 0; background: linear-gradient(90deg, #e4572e, #17bebb) } div { position: absolute; width: 280px; height: 180px; border-radius: 28px; backdrop-filter: blur(6px) liquid-glass() }</style>",
+            js: "for (let i = 0; i < 8; i++) { const d = document.body.appendChild(document.createElement('div')); d.style.left = 20 + i % 4 * 310 + 'px'; d.style.top = i < 4 ? '60px' : '400px'; d.id = 'g' + i; }
+                 globalThis.step = f => { document.getElementById('g0').style.top = 60 + f % 40 + 'px'; };"
+                .into(),
+        },
+        Scenario {
             name: "* webgpu: compute over 1M floats + readback",
             size: (320, 200),
             html: "",
