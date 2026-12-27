@@ -666,6 +666,7 @@ impl DomHost {
     // `durable` only drives the native SQLite open; the web target keeps its areas in memory.
     #[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
     pub(crate) fn build(engine: Rc<RefCell<Engine>>, app_name: &str, permissions: Permissions, durable: bool) -> DomHost {
+        engine.borrow_mut().set_reduced_transparency(detect_reduced_transparency());
         let (fetch_tx, fetch_rx) = channel();
         let (cookie_tx, cookie_rx) = channel();
         // `mut` is needed only where a durable store is wired up (native, or the web hook).
@@ -1971,6 +1972,11 @@ fn detect_reduced_motion() -> bool {
     std::env::var_os("RENDRIX_REDUCED_MOTION").is_some_and(|v| v == "1" || v == "true")
 }
 
+/// Like [`detect_reduced_motion`], from `RENDRIX_REDUCED_TRANSPARENCY=1`.
+fn detect_reduced_transparency() -> bool {
+    std::env::var_os("RENDRIX_REDUCED_TRANSPARENCY").is_some_and(|v| v == "1" || v == "true")
+}
+
 fn detect_contrast_more() -> bool {
     std::env::var_os("RENDRIX_CONTRAST_MORE").is_some_and(|v| v == "1" || v == "true")
 }
@@ -2470,6 +2476,7 @@ impl Host for DomHost {
                 Some(i) => Val::List(vec![Val::Num(i.width as f64), Val::Num(i.height as f64), Val::Bool(i.is_decoded())]),
                 None => Val::Null,
             },
+            "css_supports" => Val::Bool(if matches!(a.get(1), None | Some(Val::Undefined)) { rendrix_css::cascade::supports(&s(a, 0)) } else { rendrix_css::cascade::supports_declaration(&s(a, 0), &s(a, 1)) }),
             "add_stylesheet" => {
                 doc!().add_stylesheet(&s(a, 0));
                 Val::Undefined

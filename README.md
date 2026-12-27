@@ -99,6 +99,8 @@ CLI: `init`, `dev`, `build`, `run`, `check`, `package`, `render`, `doctor`. Deta
 * **GPU access.** [WebGPU](docs/WEBGPU.md) through `navigator.gpu` and `canvas.getContext("webgpu")`, native
   over wgpu, and [`rendrix.gfx`](docs/SHADERS.md): draw any element through a WGSL function, or run a compute shader on
   typed arrays. New in 0.6.7 and run on one GPU so far (NVIDIA, Windows, Vulkan).
+* **Liquid glass.** [`backdrop-filter: liquid-glass()`](docs/LIQUID_GLASS.md) and `rendrix.glass`: surfaces that refract, tint
+  and light what is behind them, and flow together when they come close.
 * **Web APIs.** `fetch` (with a cookie jar and `FormData`), `WebSocket`, `URL`, `localStorage`,
   `AbortController`, `TextEncoder`/`Decoder`, `matchMedia`, `structuredClone`, `crypto.getRandomValues`
   and `crypto.subtle.digest`, `<audio>` playback (WAV, FLAC, Ogg Vorbis, MP3 and AAC-in-MP4 through a
@@ -133,10 +135,11 @@ feature-level status and test evidence and the [roadmap](docs/ROADMAP.md) for ve
 | `examples/app-3d/` | 3D scene example |
 | `examples/webgpu/` | WebGPU triangle, compute-driven particles under DOM controls, several canvases on one device |
 | `examples/shaders/` | Procedural and post-processing shaders on elements, a canvas as a texture, a compute kernel |
+| `examples/liquid-glass/` | A glass panel with live controls, and a dock whose buttons flow together |
 | `examples/canvas-2d/` | Up to 50,000 animated Canvas 2D shapes |
 | `website/` | Marketing site, in-page documentation tabs (synced from `docs/`) and the full documentation page (`documentation.html`, built from `packages/cli/docs/` by `node website/build-docs.mjs`) |
 | `video/` | Optional Remotion project that renders launch videos from the Render/frame-sequence pipeline (not part of the engine) |
-| `docs/` | [Architecture](docs/ARCHITECTURE.md), [graphics](docs/GRAPHICS.md), [WebGPU](docs/WEBGPU.md), [shaders](docs/SHADERS.md), [adapters](docs/ADAPTERS.md), [compatibility](docs/COMPATIBILITY.md), [building](docs/BUILDING.md), [mobile](docs/MOBILE.md), [safety](docs/SAFETY.md), [performance](docs/PERFORMANCE_AUDIT.md), [binary size](docs/PERF_BINARY_SIZE.md), [roadmap](docs/ROADMAP.md), [accessibility plan](docs/ACCESSIBILITY_PLAN.md) |
+| `docs/` | [Architecture](docs/ARCHITECTURE.md), [graphics](docs/GRAPHICS.md), [WebGPU](docs/WEBGPU.md), [shaders](docs/SHADERS.md), [liquid glass](docs/LIQUID_GLASS.md), [adapters](docs/ADAPTERS.md), [compatibility](docs/COMPATIBILITY.md), [building](docs/BUILDING.md), [mobile](docs/MOBILE.md), [safety](docs/SAFETY.md), [performance](docs/PERFORMANCE_AUDIT.md), [binary size](docs/PERF_BINARY_SIZE.md), [roadmap](docs/ROADMAP.md), [accessibility plan](docs/ACCESSIBILITY_PLAN.md) |
 
 Earlier versions of this project compiled a static HTML subset to a native view tree and shipped an Electron
 compatibility layer. That direction was replaced; the old code remains in git history

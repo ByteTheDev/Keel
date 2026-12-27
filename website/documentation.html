@@ -341,7 +341,7 @@ Plain class names, no JavaScript. The same markup looks completely different per
 | Type | `display` `title` `subtitle` `eyebrow` `muted` `faint` `small` `tiny` `strong` `num` `accent` `truncate` `clamp-2` |
 | Buttons | `btn` + `btn-primary` `btn-soft` `btn-ghost` `btn-danger`, sizes `btn-sm` `btn-lg` `btn-icon` `btn-block`, `btn-group` |
 | Forms | `field` `field-label` `field-hint` `field-error` `input` `input-sm` `textarea` `input-group` `switch` `check` `radio` `seg` `tabs` / `tab` |
-| Surfaces | `card` `card-header` `card-title` `card-footer` `card-flush` `card-interactive` `panel` `inset` `well` `glass` `elevated` |
+| Surfaces | `card` `card-header` `card-title` `card-footer` `card-flush` `card-interactive` `panel` `inset` `well` `glass` `liquid-glass` `liquid-glass-clear` `elevated` |
 | Data | `badge` (+ `-accent` `-success` `-warning` `-danger` `-solid`) `dot` `tag` `kbd` `avatar` (`-sm` `-lg`) `avatar-stack` `stat` `stat-label` `stat-value` `stat-delta` (`.up` `.down`) `progress` `bars` `list` `list-item` `table` `kv` |
 | Overlays | `scrim` `dialog` `dialog-title` `dialog-actions` `menu` `menu-item` `menu-sep` `toast` `toast-stack` `tooltip` `callout` (`-warning` `-danger`) `empty` `empty-mark` `skeleton` `spinner` |
 
@@ -480,6 +480,9 @@ Do not report a design as finished from the code alone.
   `mask-size`, `mask-position` and `mask-repeat`. For a hover effect, transition `box-shadow`
   from `none` to a layered shadow. Keep filter functions in the same order across states
   so `filter` and `backdrop-filter` interpolate smoothly.
+* **Liquid glass.** `backdrop-filter: blur(6px) liquid-glass()` bends and lights what is behind an element, and
+  `merge` lets neighbouring shapes flow together. It needs something to bend: put it over pictures, colour or
+  scrolling content, on one or two floating controls, not on every card. See [Liquid glass](liquid-glass.md).
 * **Editorial layouts.** Use `float: left; shape-outside: circle(50%)` on a square portrait
   to wrap text around its outline. Use `clip-path` to crop the image itself. Explicit-radius
   ellipses, polygons and insets also work as float shapes. For a transparent cutout, use
@@ -709,6 +712,9 @@ group opacity, `filter`, `backdrop-filter`, blend modes, masks, polygon clips an
   owns, only where the display list differs, and that texture is copied to the window. The contents of
   swapchain images are never relied on. It starts after three small changes in a row, and a resize or a change
   over 40 % of the window draws everything. It is off for transparent windows and WebGL2.
+* **Backdrops.** A layer with `backdrop-filter` samples a copy of the frame painted so far. The composite shader evaluates
+  the element's outline as a signed distance in its own coordinates; [liquid glass](liquid-glass.md) derives its bend and
+  light from the same distance.
 * **Targets** are pooled, and each layer is cleared and drawn in a single pass.
 
 `opacity` and `transform` animations still run on the CPU timeline and produce a display list per frame; the
@@ -813,7 +819,7 @@ always allowed.
 # Native API: the rendrix module
 
 ```ts
-import rendrix, { window, clipboard, fs, dialog, shell, update, globalShortcut, tray, gfx, quit } from "rendrix";
+import rendrix, { window, clipboard, fs, dialog, shell, update, globalShortcut, tray, gfx, glass, quit } from "rendrix";
 ```
 
 | Member | Signature | Permission |
@@ -829,6 +835,7 @@ import rendrix, { window, clipboard, fs, dialog, shell, update, globalShortcut, 
 | `globalShortcut` | `register(accelerator, callback)`, `unregister(accelerator)`, `unregisterAll()`, `isRegistered(accelerator)` | `shortcuts`, desktop only |
 | `tray` | `create({ tooltip, icon, menu })` → handle with `update`, `destroy`, `click` and `select` events | `tray`, desktop only |
 | `gfx` | `createShader`, `createCompute`, `stats()`, `supported`, `adapter`, `memoryBudget`; see [Shaders](shaders.md) | native targets |
+| `glass` | `apply(element, options)`, `css(options)`; see [Liquid glass](liquid-glass.md) | everywhere |
 
 Paths given to `fs` are canonicalised and must lie inside a granted directory.
 
@@ -1039,6 +1046,114 @@ device, shaders are compiled and applied again with their current uniforms and t
 * On `<body>`, the page background is not part of the content: it belongs to the root.
 * One effect per element. Nest elements to chain shaders.
 </script>
+<script type="text/markdown" data-id="liquid-glass" data-title="Liquid glass" data-group="Reference">
+# Liquid glass
+
+A glass surface bends, tints and lights what is behind it. Rendrix draws it in its own renderer, so it looks
+the same on every platform; it is not Apple's system material. There are two ways in, over one
+implementation: a CSS function for stylesheets and `rendrix.glass` for TypeScript.
+
+```css
+.toolbar {
+  border-radius: 28px;
+  backdrop-filter: blur(6px) saturate(150%) liquid-glass(refraction 34px, tint rgb(255 255 255 / 0.2));
+}
+```
+
+```ts
+import { glass } from "rendrix";
+
+const g = glass.apply(document.querySelector<HTMLElement>(".toolbar")!, { variant: "clear" });
+g.set({ refraction: 60 });
+g.dispose(); // the element has its own backdrop-filter again
+```
+
+The element stays an element: layout, focus, clicks and assistive technology see no difference.
+`examples/liquid-glass` has a panel with live controls and a dock whose buttons flow together.
+
+## `liquid-glass()`
+
+A function for `backdrop-filter`, next to the standard ones. It describes the lens only. Frost is `blur()`, vibrancy is
+`saturate()`, the outline is `border-radius` (each corner on its own), and depth is `box-shadow`.
+
+Arguments are `<name> <value>` pairs, separated by commas, in any order. All are optional.
+
+| Argument | Default | Meaning |
+|---|---|---|
+| `bezel <length>` | `20px` | Width of the curved edge. Inside it the glass is flat. At most half the element is used. |
+| `refraction <length>` | `28px` | How far the outermost pixel is displaced. Positive shows what lies further in, negative what lies further out. |
+| `dispersion <number>` | `0.15` | Colour fringing at the edge, 0 to 1. |
+| `highlight <number>` | `0.6` | Strength of the light on the rim, 0 to 1. |
+| `light <angle>` | `-45deg` | Where the light comes from, clockwise from the top. |
+| `tint <color>` | `transparent` | Laid over the backdrop, below the content. |
+| `merge <length>` | none | Makes the children the glass, see below. |
+
+An unknown, repeated or invalid argument makes the declaration invalid. Browsers do not know the function, so
+write a fallback first when a stylesheet is shared, or test for it:
+
+```css
+.toolbar { backdrop-filter: blur(16px); }
+@supports (backdrop-filter: liquid-glass()) {
+  .toolbar { backdrop-filter: blur(6px) liquid-glass(); }
+}
+```
+
+Every argument is animatable, in transitions, `@keyframes` and against `none`. Keep the functions in the same order in
+both states. A press that makes the glass bulge:
+
+```css
+.button { transition: backdrop-filter 200ms, transform 200ms; backdrop-filter: blur(4px) liquid-glass(refraction 24px); }
+.button:active { transform: scale(0.96); backdrop-filter: blur(4px) liquid-glass(refraction 48px, highlight 1); }
+```
+
+## Shapes that flow together
+
+With `merge`, the element draws no glass for its own box. Its element children are the glass, each with
+its position, size, `border-radius` and `transform`. Two facing edges join when the gap between them is smaller than the
+distance, and start reaching for each other earlier. Move the children and the surface follows:
+
+```css
+.dock { position: relative; backdrop-filter: blur(2px) liquid-glass(merge 26px); }
+.dock button { border-radius: 32px; background: transparent; transition: transform 500ms; }
+.dock.open button:nth-child(2) { transform: translateX(74px); }
+```
+
+Colour merged glass with `tint`: a child's `background` stops at the child's own edge. A child that is
+`display: none` or `visibility: hidden` is not glass. At most 32 children are drawn, and a rotated child counts with its
+bounding box.
+
+## `rendrix.glass`
+
+| Member | |
+|---|---|
+| `glass.apply(element, options)` | Sets the element's inline `backdrop-filter`. Applying again replaces the first. Returns an object with `set(options)`, `dispose()` and `element`. |
+| `glass.css(options)` | The `backdrop-filter` value, for your own rules. |
+
+Options are `variant`, `blur`, `saturation`, `bezel`, `refraction`, `dispersion`, `highlight`, `light` and `merge` as numbers (px,
+degrees, or 0 to 1), and `tint` as a CSS colour. `regular`, the default variant, is frosted and tinted for text on top;
+`clear` is nearly sharp, for controls over pictures. An unknown name or a value out of range throws.
+
+The design kit (`rendrix/ui`) has the same two as classes: `liquid-glass` and `liquid-glass-clear`.
+
+## Accessibility
+
+`@media (prefers-reduced-transparency: reduce)` matches when `RENDRIX_REDUCED_TRANSPARENCY=1` is set; Rendrix does not
+read the operating system's setting yet, as with reduced motion. `glass.apply` and the kit's classes
+then draw a solid surface with the same shape. `glass.apply` looks when it is called and on each `set`. In your own
+rules, write the media query. Check contrast over the busiest backdrop the glass can meet: nothing
+adapts the text colour to it.
+
+## Limits
+
+* Glass sees what is painted before it in the same group. Inside an element with `opacity`, `filter`, another `backdrop-filter`,
+  `mask` or a blend mode, that is only the group's own content, as in browsers. Glass on glass is therefore
+  best avoided, or built from siblings.
+* Under a 3D transform with perspective there is no backdrop.
+* An ancestor's `overflow` clips the glass to its rectangle, not to its rounded corners.
+* It sees the window's own pixels, not the desktop behind a transparent window.
+* Each glass surface copies the frame and, when frosted, blurs it: use `merge` for many small shapes
+  close together rather than one surface each. A page with glass is not redrawn partially.
+</script>
 <script type="text/markdown" data-id="cli" data-title="CLI reference" data-group="Reference">
 # CLI reference
 
@@ -1085,7 +1200,7 @@ hardware.
 | `RENDRIX_HOME` | Directory holding `runtime/<platform>-<arch>/` |
 | `RENDRIX_DUMP_FRAME=file.png` | Write the frame the window presents |
 | `RENDRIX_TRACE_EVENTS=1` | Log window events |
-| `RENDRIX_REDUCED_MOTION=1`, `RENDRIX_CONTRAST_MORE=1` | Answer those media queries |
+| `RENDRIX_REDUCED_MOTION=1`, `RENDRIX_CONTRAST_MORE=1`, `RENDRIX_REDUCED_TRANSPARENCY=1` | Answer those media queries |
 </script>
 <script type="text/markdown" data-id="headless" data-title="Headless testing and screenshots" data-group="Reference">
 # Headless testing and screenshots
@@ -1287,7 +1402,7 @@ triple, but no Linux build of any architecture has been manually run with GPU-vi
 | `@property`, `attr()` in any property | ✅ | Registered custom properties check their `syntax`, use `initial-value`, honour `inherits: false` and compute typed values (number, length, angle, time, colour), so they interpolate. `attr(name type, fallback)` substitutes in any property with `string`, `url`, `raw-string`, `ident`, `number`, unit and `type()` types |
 | `resize`, `appearance`, form theming | ✅ | `resize` draws a grip and drags the box's size (textareas resize by default). `appearance: none` drops the native check mark and slider drawing. `accent-color` and `color-scheme` theme checkboxes, radios, range inputs and text fields |
 | Accepted with no visual effect | ✅ | `will-change`, `contain`, `content-visibility`, `transition-behavior`, `overscroll-behavior`, `scrollbar-gutter`, `print-color-adjust`, font smoothing and `text-rendering` parse and are ignored, so `CSS.supports()` and the cascade treat them as known |
-| `filter`, `backdrop-filter`, `clip-path`, `mask` | 🟡 | Effects that read pixels run through an isolated offscreen compositing layer: `filter: blur()` is a separable two-pass Gaussian (~±3.5σ, 14 taps); `brightness`, `contrast`, `grayscale`, `saturate`, `sepia`, `invert`, `hue-rotate` and `opacity` fold into one exact colour matrix; `drop-shadow()` paints the layer's alpha again beneath it, offset, blurred and recoloured, so it follows the shape (text, rounded or clipped content, transparent images), several shadows allowed, `backdrop-filter` really filters the painted backdrop (also with translucent page backgrounds, without double-compositing), and `clip-path: polygon()` clips per pixel. `inset()`/`circle()`/`ellipse()` clips remain exact. `mask-image: url()` masks per pixel: the layer samples the image's alpha across the box, so a gradient or shaped mask is exact. No `mask-size`/`mask-position`/`mask-repeat`/`mask-mode` yet — the image stretches over the border box. All four establish a stacking context. Nesting (`&` + descendant + `@media`-in-rule scoping) ✅ and `@import` ✅ are implemented. `@supports` conditions are really evaluated against the property parser (`and`/`or`/`not()`, `selector()`); `@layer` ordering ✅ (normal order, reversed for `!important`); `@container` size queries ✅ against the nearest `container-type` ancestor's box (the size map is refreshed from layout and settles before the frame is painted; the `cq*` units are the row above) |
+| `filter`, `backdrop-filter`, `clip-path`, `mask` | 🟡 | Effects that read pixels run through an isolated offscreen compositing layer: `filter: blur()` is a separable two-pass Gaussian (±3.25σ, up to 48 taps); `brightness`, `contrast`, `grayscale`, `saturate`, `sepia`, `invert`, `hue-rotate` and `opacity` fold into one exact colour matrix; `drop-shadow()` paints the layer's alpha again beneath it, offset, blurred and recoloured, so it follows the shape (text, rounded or clipped content, transparent images), several shadows allowed, `backdrop-filter` really filters the painted backdrop (also with translucent page backgrounds, without double-compositing), inside the element's rounded border box, and fades with `opacity`; `liquid-glass()` is a Rendrix extension to it ([LIQUID_GLASS.md](liquid-glass.md)), and `clip-path: polygon()` clips per pixel. `inset()`/`circle()`/`ellipse()` clips remain exact. `mask-image: url()` masks per pixel: the layer samples the image's alpha across the box, so a gradient or shaped mask is exact. No `mask-size`/`mask-position`/`mask-repeat`/`mask-mode` yet — the image stretches over the border box. All four establish a stacking context. Nesting (`&` + descendant + `@media`-in-rule scoping) ✅ and `@import` ✅ are implemented. `@supports` conditions are really evaluated against the property parser (`and`/`or`/`not()`, `selector()`); `@layer` ordering ✅ (normal order, reversed for `!important`); `@container` size queries ✅ against the nearest `container-type` ancestor's box (the size map is refreshed from layout and settles before the frame is painted; the `cq*` units are the row above) |
 
 ## Web platform APIs
 
@@ -1309,6 +1424,7 @@ triple, but no Linux build of any architecture has been manually run with GPU-vi
 | Canvas 2D | ✅ (subset) | `getContext('2d')` is drawn on the GPU for canvases of 128×128 pixels and more, and by a CPU rasterizer that matches it below that or without a GPU (tests compare the two; edges are not antialiased in either). Drawing is batched and nothing is read back until script asks: paths/fill (`nonzero`/`evenodd`)/stroke, transforms, linear/radial/conic gradients, `Path2D` (own path object for `fill`/`stroke`/`clip`; no SVG-string constructor), `clip()` (intersecting, restored on `save`/`restore`), `fillText`/`strokeText`/`measureText` with `font`/`textAlign`/`textBaseline` (shaped through the shared `TextSystem`; glyphs stay axis-aligned under rotation/skew), shadows (`shadowColor`/`Blur`/`OffsetX`/`OffsetY`, box-blur approximation; `drawImage` casts no shadow), `drawImage`, `get/putImageData`, `toDataURL`, `toBlob` (PNG), and `globalCompositeOperation` (Porter-Duff modes plus separable blends; non-separable hue/saturation/color/luminosity fall back to source-over). `OffscreenCanvas` ✅ (backed by a detached canvas, `convertToBlob`/`transferToImageBitmap`); video sources, patterns, filters and `bitmaprenderer` (null) remain ❌. Canvas draws mark only the canvas element dirty |
 | WebGPU (`navigator.gpu`, `getContext('webgpu')`) | ✅ (subset, native only) | Buffers, textures, samplers, WGSL, render and compute pipelines, bundles, queries, error scopes, asynchronous mapping, device loss and canvases, over wgpu. Unsupported: external textures, `depthSlice`, unbinding vertex buffers, wide-gamut canvases, workers and the web target. Full list in [WEBGPU.md](webgpu.md). Tested on Windows/NVIDIA/Vulkan |
 | `rendrix.gfx` (Rendrix API) | ✅ (native only) | WGSL effects on elements, compute with typed arrays, GPU statistics and a memory budget. See [SHADERS.md](shaders.md) |
+| `rendrix.glass`, `backdrop-filter: liquid-glass()` (Rendrix API) | ✅ | Refraction, dispersion, rim light, tint and merging shapes, drawn by the engine; animatable. Not the operating system's material. Pixel-tested; run on hardware on macOS (Apple M6, Metal). See [LIQUID_GLASS.md](liquid-glass.md) |
 | Canvas 3D (WebGL subset + `RendrixScene`) | 🟡 (subset) | One JS desc API, **two rendering paths**. `RendrixScene.createScene(canvas, desc)` / `setCamera` / `addBox` / `addPlane` / `update` / `remove` / `loadGltf` (+ `Rendrix3D.createBoxScene`); alias `canvas.getContext('webgl'|'webgl2')` supports `clearColor`/`clear`/`enable(DEPTH_TEST)`/`viewport`, `createBuffer`/`bindBuffer`/`bufferData`, `drawArrays(TRIANGLES)` and a `{position,color}` uniform path. **Plain `<canvas>`**: CPU-rasterized into the bitmap (flat Lambert + ambient, painter's algorithm, no depth buffer or clipping; `instances` draws once and `shadows` is ignored). **`<rendrix-scene>` / `<canvas data-3d>`**: GPU wgpu forward pass (`scene3d.wgsl`) with Depth24Plus testing, indexed meshes, frustum culling, **metallic/roughness PBR** (GGX distribution, Smith-Schlick visibility, Schlick Fresnel) lit by up to 4 directional + 4 point lights with optional range falloff, plus a summed-ambient environment term (the analytic UE4 split-sum approximation — no IBL probe capture, no BRDF LUT, no area lights, no tonemapping or sRGB encode). **Instancing**: `meshes[].instances: [{pos,rotEulerDeg,scale}, …]` draws N copies from one instance buffer in **one draw call** (bench: 1000 boxes = 1 draw vs 1000). **Shadow maps** (`"shadows": true` or `{enabled,mapSize,bias,point}`): the first directional light renders a single-cascade 2048² (configurable, power-of-two) depth map fitted to the scene bounds and sampled with 3×3 PCF and a one-texel normal offset; the first point light renders a cube map of `mapSize/2` per face with a single comparison tap. Directional texel size is `2·sceneRadius/mapSize` (softness ~1 texel), there is no cascade split and no PCSS. **glTF 2.0** via `RendrixScene.loadGltf(host, 'file.glb'|.gltf, {camera, lights, shadows})`: static triangle meshes, node hierarchy (world matrices), `pbrMetallicRoughness` factors, `baseColorTexture` (data: or bufferView PNG/JPEG), `emissiveFactor`, `alphaMode: BLEND` and `doubleSided`; buffers must be embedded (`data:` URI) or in the GLB chunk. No skinning, morph targets, animation, glTF cameras/lights, sparse accessors, Draco/meshopt/KTX2 or external `.bin`. Material: `base_color`/`metal`/`rough`/`emissive`/`cull`/`textureId`; `material.color[3] < 1` alpha-blends with back-to-front sorting; per-scene/per-mesh dynamic uniform slots. Desc: `camera{ fovY,near,far,position,lookAt }`, `meshes[{ geo{ kind:"box"|"plane"|"sphere"|"tris",size|verts|uvs }, material{…}, transform{ pos,rotEulerDeg,scale }|matrix, instances }]`, `lights[{ kind:"dir"|"ambient"|"point",… }]`, `shadows`, `background`. `RendrixScene.setTexture(id, rgba, w, h)` stages an RGBA texture for `material.textureId`. Still ❌: skeletal animation, morph targets, glTF animation, IBL probes, area lights, cascaded shadows, real WebGL shaders/framebuffers/`drawElements`, `webgpu` context — unsupported WebGL calls log `console.warn` and no-op (never crash) |
 | Dedicated Workers, Service Workers | 🟡/❌ | Dedicated `Worker` ✅: isolated `JsRuntime` per thread, `postMessage`/`onmessage`, binary/`structuredClone` payloads, error events, `terminate()`/`close()`, timers/console (data: `fetch` only), 16-msg/frame pump cap, 500 ms bounded shutdown. No `SharedArrayBuffer`, no DOM/window access, no nested workers, `transfer` is cloned. Service Workers ❌ |
 | `Notification` | 🟡 | Needs `permissions.notifications`. Desktop shells report `granted` without a prompt; browsers and bundled macOS/iOS applications can report `default` until `requestPermission()` is answered. Constructor, `tag` replacement, `close()`, the prompt flow and `show`/`click`/`close`/`error` events are tested against the headless backend. Backends: Windows toasts, `org.freedesktop.Notifications` (Linux/BSD), `UNUserNotificationCenter` (macOS/iOS; unbundled macOS programs use `osascript` and report no `click`/`close`) and the page's `Notification` (web). None has been run to show a real notification; the macOS, Linux, iOS and web ones are only type-checked. `icon` accepts bundled assets and `data:` URLs (ignored on macOS/iOS). No actions or service-worker notifications. Android ❌ |
@@ -1317,7 +1433,7 @@ triple, but no Linux build of any architecture has been manually run with GPU-vi
 | `<audio>` (media element API) | 🟡 | `HTMLAudioElement`, and the media half of `HTMLVideoElement`, decode and play WAV, FLAC, Ogg Vorbis, MP3 and AAC-in-MP4 through the new `rendrix-media` crate (pure-Rust decoding via symphonia 0.5, MPL-2.0). `src` takes a bundled asset path, a `data:` URL or an `http(s)` URL (the last under `permissions.network`; bundled assets and `data:` URLs need no permission). Properties: `src`/`currentSrc`, `play()` (rejects with `NotSupportedError` when the resource cannot play), `pause()`, `load()`, `currentTime` (read and seek), `duration`, `volume`/`muted`/`loop`, `paused`, `ended`, `readyState`, `networkState`, `error` (`MediaError.code`), `canPlayType`, `preload`/`autoplay`/`controls` (reflected only). Events: `loadstart`, `loadedmetadata`, `canplay`, `canplaythrough`, `play`, `pause`, `timeupdate`, `seeking`, `seeked`, `ended`, `error`. **The clock is the output device's consumed-frame count**, not a timer, so `currentTime` is monotonic while playing and lands exactly on a seek target; tests drive it through an in-memory sink and never open a device. Output is WASAPI/CoreAudio/ALSA through cpal on Windows, macOS and Linux desktop; Android, iOS and the web target build and run the clock but make no sound yet (a `play()` there reports an actionable `error`). Every claimed format (WAV, MP3, AAC-in-MP4, FLAC, Ogg Vorbis) has a committed fixture and a decode/duration/seek test. Approximations: no native controls widget; `play()` settles on request rather than on the first rendered frame; `timeupdate` every 0.25 s of media time; a seek is sample-accurate for PCM/WAV and packet-trimmed for other containers; sample-rate conversion to the device rate is linear interpolation with no anti-aliasing filter; `volume` is applied by the output stage, so a muted element still advances its clock |
 | `<video>` (pictures) | 🟡 | H.264 in a progressive MP4 decodes to pictures on Windows, macOS and Linux: OpenH264 (Cisco's decoder, built from source, BSD-2-Clause) behind the `h264` feature of `rendrix-media`, with `mp4parse` (MPL-2.0) demuxing the container. `videoWidth`/`videoHeight` and `duration` come from the video track, a picture is the newest frame due at the playback clock, and `currentTime = t` seeks to the nearest keyframe at or before `t` and rolls forward to the picture playing at `t`. A decoded frame becomes a GPU texture keyed by the element and paints through the same quad as `<img>` (intrinsic size from the frame, `object-fit`, border radii, clips, opacity); a new frame repaints without re-solving layout (measured at 1280×720: ~3 µs median paint per picture, first picture ~+25 µs for its one layout). A file with no audio track plays against a silent stream. Real-world files: B-frames are reordered through the `ctts` composition offsets (a seek compares pixel-identical with sequential playback), rotation metadata in the `tkhd` matrix is applied so portrait clips play upright and `videoWidth`/`videoHeight` are the displayed size, and a non-square sample aspect ratio is recovered from `tkhd`'s stated presentation size and resampled to square pixels. Each of those three has a committed ffmpeg-encoded fixture and a regression test. Known gaps: progressive MP4 only — no fragmented MP4, HLS, VP9/AV1/WebM, edit lists, mirrored track matrices, or multiple video tracks; WebVTT/SRT subtitle parsing and audio waveform analysis exist at the `rendrix-media` crate level; Android, iOS and the web target have no decoder yet (`<video>` there plays audio only and `videoWidth` stays `0`); no audio/video sync adjustment beyond the shared clock |
 | Drag and drop | 🟡 | Native OS file drops deliver `dragenter`/`dragover`/`drop`/`dragleave` with a `DataTransfer` whose `files` carry `name` + Rendrix-extension `path` (read bytes only via `rendrix.fs` with permission). No draggable-element DnD, no `dragstart` synthesis from script yet |
-| `matchMedia` refinement | 🟡 | `prefers-reduced-motion` and `prefers-contrast` are answered on all native targets from `RENDRIX_REDUCED_MOTION=1` / `RENDRIX_CONTRAST_MORE=1`; real per-OS preference queries are not implemented on any platform yet |
+| `matchMedia` refinement | 🟡 | `prefers-reduced-motion`, `prefers-contrast` and `prefers-reduced-transparency` are answered on all native targets from `RENDRIX_REDUCED_MOTION=1` / `RENDRIX_CONTRAST_MORE=1` / `RENDRIX_REDUCED_TRANSPARENCY=1`; real per-OS preference queries are not implemented on any platform yet |
 | `rendrix` module | ✅/🟡 | `version`, `quit`, `window` (expanded desktop controls), `clipboard`, `store` (now also a named export), `fs` (binary, atomic, stat, chmod, flock, mmap, streaming, watching, checksums, dirSize, walkDir, trash, gzip, zip/tar), `dialog`, `shell`, `update`, `globalShortcut`, `tray`, `sys`, `env`, `process`, `ipc`, `app`, `db` (async SQLite), `kv`, `preferences`, `credentials`, `net`, `http`, `ws`, `mobile` (truthful capability reporting), `security`, `permissions`, `runtime`, `features`. See [SAFETY.md](safety.md) for permission gates |
 
 ## Measured performance (M0 harness)

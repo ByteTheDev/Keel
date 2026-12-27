@@ -5,7 +5,7 @@ use crate::Engine;
 use rendrix_css::animation::{mat4_backfacing, mat4_flatten, mat4_homography, mat4_is_affine_2d, mat4_mul, mat4_perspective, mat4_translate, mat_apply, mat_invert, mat_mul, transform_matrix, transform_matrix4, Mat4, Matrix, IDENTITY, IDENTITY4};
 use rendrix_css::{BackgroundClip, BackgroundImage, BackgroundRepeat, BackgroundSize, BorderStyle, RadialSize, ClipPath, Color, ComputedStyle, Dim, ObjectFit, Overflow, PointerEvents, Position, Visibility, WhiteSpace};
 use rendrix_dom::NodeId;
-use rendrix_gfx::{canvas_image_id, Border, DisplayList, Fill, Gradient, GradientShape, ImageItem, Item, LayerInfo, MaskInfo, RectItem, Scene3DItem, ShadowItem, TextItem};
+use rendrix_gfx::{canvas_image_id, Border, DisplayList, Fill, GlassShape, Gradient, GradientShape, ImageItem, Item, LayerInfo, MaskInfo, RectItem, Scene3DItem, ShadowItem, TextItem};
 use rendrix_layout::{BoxLayout, InlineContent, InlineRun, LayoutKind, LayoutNode, LayoutResult};
 use std::sync::Arc;
 
@@ -87,6 +87,8 @@ pub(crate) struct Painter<'a> {
     /// The 3D context the next children paint in, in the coordinates they are emitted in:
     /// the parent's `perspective`, and the accumulated matrix of a `preserve-3d` parent.
     ctx3d: Vec<Option<Mat4>>,
+    /// Painting the children of a `liquid-glass(merge …)` container.
+    in_glass: bool,
     /// Elements with a `view-transition-name` and the display items each painted.
     pub vt_ranges: Vec<crate::viewtx::NamedRange>,
     /// Motion shown by the items painted so far.
@@ -262,7 +264,7 @@ fn clamp_content(content: &Arc<InlineContent>, max_width: f32, engine: &Engine) 
 impl<'a> Painter<'a> {
     pub fn new(engine: &'a Engine, res: &'a LayoutResult, list: DisplayList, root: NodeId) -> Self {
         let (list_w, list_h) = (list.width, list.height);
-        Painter { engine, res, list, hits: Vec::new(), scrolls: Vec::new(), xf: vec![IDENTITY], clips: vec![[0.0, 0.0, list_w, list_h]], skip_body_bg: None, root, text_mask: false, ctx3d: vec![None], vt_ranges: Vec::new(), motions: Vec::new() }
+        Painter { engine, res, list, hits: Vec::new(), scrolls: Vec::new(), xf: vec![IDENTITY], clips: vec![[0.0, 0.0, list_w, list_h]], skip_body_bg: None, root, text_mask: false, ctx3d: vec![None], in_glass: false, vt_ranges: Vec::new(), motions: Vec::new() }
     }
 
     /// Paint the constraint-validation bubble: a soft-shadowed rounded surface in the app's own
@@ -278,6 +280,7 @@ impl<'a> Painter<'a> {
             color: Color { a: 0.30, ..Color::BLACK },
             inset: false,
             hole: rect,
+            hole_radii: radii,
         }));
         self.list.push(Item::Rect(RectItem { rect, radii, fill: Fill::Solid(surface), border: Some(Border::solid([1.0; 4], Color { a: 0.12, ..ink })) }));
         self.list.push(Item::Text(TextItem { content: std::sync::Arc::new(content.clone()), x: rect[0] + 12.0, y: rect[1] + 9.0, width: rect[2] - 24.0 }));
@@ -417,6 +420,7 @@ impl<'a> Painter<'a> {
         // `position: sticky` behaves as relative clamped inside the nearest scrollport.
         let rect = self.sticky_rect(node.id, &style, [x, y, b.width, b.height]);
         let is_real = node.id & ANON == 0;
+        let merges = rendrix_css::liquid_glass(&style.backdrop_filter).is_some_and(|g| g.merge.is_some());
         let ctx3d = self.ctx3d.last().copied().flatten();
         let three_d = ctx3d.is_some() || style.full_transform().iter().any(|o| o.is_3d());
 
@@ -464,7 +468,9 @@ impl<'a> Painter<'a> {
         let mut f3 = IDENTITY4;
         // Motion a presenter can continue needs its transform and its layer in the list even
         // while they do nothing.
-        let mut moving = if self.engine.record_motion && is_real && !three_d && style.offset_path.is_none() { self.engine.moving(node.id as NodeId) } else { None };
+        // The shapes of merged glass are its children's boxes as painted: a presenter that moved a
+        // child on its own would leave the glass behind.
+        let mut moving = if self.engine.record_motion && is_real && !three_d && style.offset_path.is_none() && !self.in_glass { self.engine.moving(node.id as NodeId) } else { None };
         if let Some(m) = &mut moving {
             m.motion.rect = [x, y, b.width, b.height];
         }
@@ -568,7 +574,8 @@ impl<'a> Painter<'a> {
                 isolate: style.isolation,
                 rect,
                 mask,
-                radius: resolve_radii(&style, b.width, b.height)[0],
+                radii: resolve_radii(&style, b.width, b.height),
+                glass: if merges { self.glass_shapes(node, &b, rect) } else { Vec::new() },
                 opacity: style.opacity,
                 filter: style.filter.clone(),
                 backdrop: style.backdrop_filter.clone(),
@@ -781,7 +788,10 @@ impl<'a> Painter<'a> {
                     blur: sh.blur,
                     color: sh.color,
                     inset: false,
-                    hole: [0.0; 4],
+                    // CSS draws no outer shadow inside the border box, which shows when the box is
+                    // translucent. Under an opaque one it is left whole: no seam at soft edges.
+                    hole: if style.background_color.a >= 1.0 { [0.0; 4] } else { rect },
+                    hole_radii: radii,
                 }));
             }
         }
@@ -879,6 +889,7 @@ impl<'a> Painter<'a> {
                     color: sh.color,
                     inset: true,
                     hole: [inner[0] + sh.dx + sh.spread, inner[1] + sh.dy + sh.spread, inner[2] - 2.0 * sh.spread, inner[3] - 2.0 * sh.spread],
+                    hole_radii: [0.0; 4],
                 }));
             }
         }
@@ -1392,6 +1403,30 @@ impl<'a> Painter<'a> {
         }
     }
 
+    /// The boxes of the element children of a `liquid-glass(merge …)` container, relative to it.
+    /// A rotated child counts with its bounding box.
+    fn glass_shapes(&self, node: &LayoutNode, b: &BoxLayout, rect: [f32; 4]) -> Vec<GlassShape> {
+        let (max_x, max_y) = ((b.content_width - b.width).max(0.0), (b.content_height - b.height).max(0.0));
+        let (sx, sy) = if node.style.clips_overflow() { self.engine.scroll_offset(node.id as NodeId, max_x, max_y) } else { (0.0, 0.0) };
+        node.children
+            .iter()
+            .filter(|c| c.id & ANON == 0 && c.style.visibility == Visibility::Visible)
+            .filter_map(|c| {
+                let k = self.res.boxes.get(&c.id)?;
+                let placed = self.sticky_rect(c.id, &c.style, [rect[0] - sx + k.x, rect[1] - sy + k.y, k.width, k.height]);
+                let (x, y) = (placed[0] - rect[0], placed[1] - rect[1]);
+                let (mut shape, mut radii) = ([x, y, k.width, k.height], resolve_radii(&c.style, k.width, k.height));
+                if c.style.has_transform() {
+                    let m = crate::motion::box_transform(&c.style, shape);
+                    shape = aabb(m, shape);
+                    let scale = (m[0] * m[3] - m[1] * m[2]).abs().sqrt();
+                    radii = radii.map(|r| r * scale);
+                }
+                (shape[2] > 0.0 && shape[3] > 0.0).then_some(GlassShape { rect: shape, radii })
+            })
+            .collect()
+    }
+
     fn paint_children(&mut self, node: &LayoutNode, style: &ComputedStyle, b: &BoxLayout, rect: [f32; 4], _origin: (f32, f32)) {
         if node.children.is_empty() {
             return;
@@ -1434,9 +1469,12 @@ impl<'a> Painter<'a> {
             order.push((group, if group == 0 || group == 3 { z } else { 0 }, i));
         }
         order.sort();
+        let merges = rendrix_css::liquid_glass(&style.backdrop_filter).is_some_and(|g| g.merge.is_some());
+        let outer = std::mem::replace(&mut self.in_glass, merges);
         for (_, _, i) in order {
             self.paint_node(&node.children[i], child_origin, (b.width, b.height));
         }
+        self.in_glass = outer;
 
         if pushed_clip {
             // Overlay scrollbar thumb.

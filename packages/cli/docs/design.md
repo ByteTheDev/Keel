@@ -62,7 +62,7 @@ Plain class names, no JavaScript. The same markup looks completely different per
 | Type | `display` `title` `subtitle` `eyebrow` `muted` `faint` `small` `tiny` `strong` `num` `accent` `truncate` `clamp-2` |
 | Buttons | `btn` + `btn-primary` `btn-soft` `btn-ghost` `btn-danger`, sizes `btn-sm` `btn-lg` `btn-icon` `btn-block`, `btn-group` |
 | Forms | `field` `field-label` `field-hint` `field-error` `input` `input-sm` `textarea` `input-group` `switch` `check` `radio` `seg` `tabs` / `tab` |
-| Surfaces | `card` `card-header` `card-title` `card-footer` `card-flush` `card-interactive` `panel` `inset` `well` `glass` `elevated` |
+| Surfaces | `card` `card-header` `card-title` `card-footer` `card-flush` `card-interactive` `panel` `inset` `well` `glass` `liquid-glass` `liquid-glass-clear` `elevated` |
 | Data | `badge` (+ `-accent` `-success` `-warning` `-danger` `-solid`) `dot` `tag` `kbd` `avatar` (`-sm` `-lg`) `avatar-stack` `stat` `stat-label` `stat-value` `stat-delta` (`.up` `.down`) `progress` `bars` `list` `list-item` `table` `kv` |
 | Overlays | `scrim` `dialog` `dialog-title` `dialog-actions` `menu` `menu-item` `menu-sep` `toast` `toast-stack` `tooltip` `callout` (`-warning` `-danger`) `empty` `empty-mark` `skeleton` `spinner` |
 
@@ -201,6 +201,9 @@ Do not report a design as finished from the code alone.
   `mask-size`, `mask-position` and `mask-repeat`. For a hover effect, transition `box-shadow`
   from `none` to a layered shadow. Keep filter functions in the same order across states
   so `filter` and `backdrop-filter` interpolate smoothly.
+* **Liquid glass.** `backdrop-filter: blur(6px) liquid-glass()` bends and lights what is behind an element, and
+  `merge` lets neighbouring shapes flow together. It needs something to bend: put it over pictures, colour or
+  scrolling content, on one or two floating controls, not on every card. See [Liquid glass](liquid-glass.md).
 * **Editorial layouts.** Use `float: left; shape-outside: circle(50%)` on a square portrait
   to wrap text around its outline. Use `clip-path` to crop the image itself. Explicit-radius
   ellipses, polygons and insets also work as float shapes. For a transparent cutout, use

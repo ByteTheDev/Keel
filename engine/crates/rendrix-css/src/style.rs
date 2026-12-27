@@ -432,6 +432,55 @@ pub struct Shadow {
     pub inset: bool,
 }
 
+/// `liquid-glass()`, a Rendrix extension to `backdrop-filter`: the box becomes a lens with a
+/// rounded edge that bends, splits and lights what is behind it. It only describes the optics;
+/// frost and vibrancy come from the `blur()` and `saturate()` next to it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LiquidGlass {
+    /// Width of the curved edge in px. Inside it the glass is flat and does not bend light.
+    pub bezel: f32,
+    /// How far the outermost pixel is displaced, in px. Positive samples from further inside
+    /// (convex glass), negative from outside (concave).
+    pub refraction: f32,
+    /// Colour fringing at the edge, 0..1: how much more blue bends than red.
+    pub dispersion: f32,
+    /// Strength of the light on the rim, 0..1.
+    pub highlight: f32,
+    /// Where the light comes from, radians clockwise from the top.
+    pub light: f32,
+    /// Colour laid over the refracted backdrop.
+    pub tint: crate::Color,
+    /// Set on a container: its element children are the glass, and shapes closer than this
+    /// many px flow together. `None` makes the box itself the glass.
+    pub merge: Option<f32>,
+}
+
+impl Default for LiquidGlass {
+    fn default() -> Self {
+        LiquidGlass {
+            bezel: 20.0,
+            refraction: 28.0,
+            dispersion: 0.15,
+            highlight: 0.6,
+            light: -std::f32::consts::FRAC_PI_4,
+            tint: crate::Color::TRANSPARENT,
+            merge: None,
+        }
+    }
+}
+
+impl LiquidGlass {
+    /// The same shape without any optical effect: what a missing entry animates from.
+    pub fn flat(self) -> Self {
+        LiquidGlass { refraction: 0.0, dispersion: 0.0, highlight: 0.0, tint: crate::Color { a: 0.0, ..self.tint }, ..self }
+    }
+}
+
+/// The `liquid-glass()` entry of a `backdrop-filter` list. One box is one lens: the first wins.
+pub fn liquid_glass(ops: &[FilterOp]) -> Option<LiquidGlass> {
+    ops.iter().find_map(|op| if let FilterOp::LiquidGlass(g) = op { Some(*g) } else { None })
+}
+
 /// A single `filter` / `backdrop-filter` function.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum FilterOp {
@@ -456,6 +505,8 @@ pub enum FilterOp {
     /// `drop-shadow()`: the content's alpha, offset, blurred (Gaussian `sigma` in px, half the
     /// blur radius) and painted in `color` beneath the content.
     DropShadow { dx: f32, dy: f32, sigma: f32, color: crate::Color },
+    /// `liquid-glass()`, valid in `backdrop-filter` only.
+    LiquidGlass(LiquidGlass),
 }
 
 impl FilterOp {
@@ -468,6 +519,7 @@ impl FilterOp {
             FilterOp::Grayscale(x) | FilterOp::Invert(x) | FilterOp::Sepia(x) => x <= 0.0,
             FilterOp::HueRotate(a) => a.abs() < 1e-6,
             FilterOp::DropShadow { color, .. } => color.a <= 0.0,
+            FilterOp::LiquidGlass(_) => false,
         }
     }
 
@@ -507,7 +559,7 @@ pub fn filter_color_matrix(ops: &[FilterOp]) -> [[f32; 4]; 4] {
     };
     for op in ops {
         match *op {
-            FilterOp::Blur(_) | FilterOp::DropShadow { .. } => {}
+            FilterOp::Blur(_) | FilterOp::DropShadow { .. } | FilterOp::LiquidGlass(_) => {}
             FilterOp::Brightness(b) => then(&mut m, [[b, 0.0, 0.0], [0.0, b, 0.0], [0.0, 0.0, b]], [0.0; 3]),
             FilterOp::Contrast(c) => {
                 let o = 0.5 - 0.5 * c;
