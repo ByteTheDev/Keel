@@ -1,3 +1,33 @@
-body { font-family: system-ui, sans-serif; margin: 24px; background: #0f1115; color: #e8ecf1; }
-h1 { font-size: 20px; margin-bottom: 12px; }
-pre { background: #171a21; padding: 12px; border-radius: 8px; }
+/* Follows the system's light or dark setting. */
+:root {
+  color-scheme: light dark;
+  --page: light-dark(#ffffff, #1d1e20);
+  --side: light-dark(#f0f1f2, #27292c);
+  --text: light-dark(#1b1c1e, #ececed);
+  --quiet: light-dark(#5a5e64, #a9adb3);
+  --line: light-dark(#d5d8db, #3d4045);
+  --accent: light-dark(#5b3a8c, #c7aef0);
+  --on-accent: light-dark(#ffffff, #14161a);
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--page); color: var(--text); font: 15px/1.5 system-ui, sans-serif; }
+h1, h2, p { margin: 0; }
+button { height: 34px; padding: 0 14px; border: 1px solid var(--line); border-radius: 6px; background: var(--page); color: var(--text); font-family: inherit; font-size: 15px; cursor: pointer; }
+button:hover { background: var(--side); }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button.primary { border-color: var(--accent); background: var(--accent); color: var(--on-accent); font-weight: 600; }
+button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, black); }
+input:not([type="checkbox"], [type="range"]), select, textarea { height: 34px; padding: 0 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--page); color: var(--text); font-family: inherit; font-size: 15px; }
+input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
+
+main { display: flex; flex-direction: column; height: 100vh; padding: 28px 32px 0; }
+h1 { font-size: 26px; line-height: 1.2; letter-spacing: -0.015em; }
+form { display: flex; gap: 8px; margin: 18px 0 14px; }
+form input:not([type="checkbox"], [type="range"]) { flex: 1; min-width: 0; }
+.rows { flex: 1; min-height: 0; overflow: auto; }
+table { width: 100%; border-collapse: collapse; }
+th, td { padding: 8px 12px 8px 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: middle; }
+th { color: var(--quiet); font-size: 13px; font-weight: 400; }
+td:last-child { width: 96px; padding-right: 0; text-align: right; }
+td button { height: 30px; }
+.status { padding: 12px 0 16px; color: var(--quiet); font-size: 13px; }

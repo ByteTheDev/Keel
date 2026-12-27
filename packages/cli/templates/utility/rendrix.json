@@ -1,5 +1,5 @@
 {
   "name": "__NAME__",
-  "window": { "title": "__NAME__ — System Utility", "width": 720, "height": 460 },
+  "window": { "title": "__NAME__ — System Utility", "width": 480, "height": 420 },
   "permissions": { "tray": false, "notifications": false }
 }

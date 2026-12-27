@@ -1139,6 +1139,50 @@ fn table_column_widths_come_from_cols_and_cells() {
     assert_eq!(widths(&e, ["d", "e"]), [200.0, 200.0], "the request is withdrawn");
 }
 
+#[test]
+fn auto_width_table_honours_percentage_columns() {
+    // Auto-width table with 30% / 70% columns: the wider 30% content (90px) drives the
+    // table's shrink-to-fit width to 90 / 0.3 = 300px, giving 90px and 210px columns.
+    let e = engine(
+        r#"<table id="t"><colgroup><col style="width:30%"><col style="width:70%"></colgroup>
+           <tr><td id="a"><div style="width:90px;height:10px"></div></td>
+               <td id="b"><div style="width:20px;height:10px"></div></td></tr></table>"#,
+        "body{margin:0} table,td{padding:0;margin:0;border-spacing:0}",
+        800.0,
+        600.0,
+    );
+    let (t, a, b) = (rect(&e, "t"), rect(&e, "a"), rect(&e, "b"));
+    assert!(near(t[2], 300.0), "table shrinks to 90 / 0.30 = 300px: {t:?}");
+    assert!(near(a[2], 90.0) && near(b[2], 210.0), "columns keep exact 30/70 ratio: {a:?} {b:?}");
+
+    // Mixed percentage + auto column inside an auto-width table: 25% + auto (75%).
+    let e2 = engine(
+        r#"<table id="t"><tr>
+             <td id="a" width="25%"><div style="width:50px;height:10px"></div></td>
+             <td id="b"><div style="width:40px;height:10px"></div></td>
+           </tr></table>"#,
+        "body{margin:0} table,td{padding:0;margin:0;border-spacing:0}",
+        800.0,
+        600.0,
+    );
+    let (t2, a2, b2) = (rect(&e2, "t"), rect(&e2, "a"), rect(&e2, "b"));
+    assert!(near(t2[2], 200.0), "table sizes to 50 / 0.25 = 200px: {t2:?}");
+    assert!(near(a2[2], 50.0) && near(b2[2], 150.0), "25% and 75% auto columns: {a2:?} {b2:?}");
+
+    // Percentage columns summing over 100% normalize proportionally without overflowing the container.
+    let e3 = engine(
+        r#"<div style="width:400px"><table id="t" style="width:100%">
+             <colgroup><col style="width:60%"><col style="width:60%"></colgroup>
+             <tr><td id="a"></td><td id="b"></td></tr>
+           </table></div>"#,
+        "body{margin:0} table,td{padding:0;margin:0;border-spacing:0;height:10px}",
+        800.0,
+        600.0,
+    );
+    let (a3, b3) = (rect(&e3, "a"), rect(&e3, "b"));
+    assert!(near(a3[2], 200.0) && near(b3[2], 200.0), "60%+60% normalizes to 50%/50%: {a3:?} {b3:?}");
+}
+
 
 /// The same bundled face, offered to `@font-face` in three containers. `@font-face` registers a face
 /// under the family name inside the font file, so the `font-family` here is the fixture's own.
@@ -1198,6 +1242,37 @@ fn stacked_floats_narrow_different_line_bands() {
     let alone = engine(html, inline_css, 800.0, 600.0);
     assert!(rect(&stacked, "txt")[3] > rect(&alone, "txt")[3], "the wrapped paragraph is taller than the unwrapped one");
     assert!(rect(&stacked, "fb")[1] >= rect(&stacked, "fa")[1] + 40.0 - 0.5, "the second float stacks below the first");
+}
+
+#[test]
+fn floats_wrap_text_and_clear_across_containing_blocks() {
+    // Pattern A: float inside a wrapper div narrows text in following sibling blocks and triggers
+    // `clear` on a later sibling.
+    let html = r#"<div id="article">
+        <div id="media"><div id="fl"></div></div>
+        <div id="body"><p id="p1">The quick brown fox jumps over the lazy dog and keeps running around the floated box across containers.</p></div>
+        <div id="foot">footer</div>
+    </div>"#;
+    let common = "body{margin:0} #article{width:240px} #p1{margin:0;font-size:16px;line-height:20px} #fl{width:120px;height:100px} #foot{height:20px}";
+    let plain = engine(html, common, 800.0, 600.0);
+    let floated = engine(html, &format!("{common} #fl{{float:left}} #foot{{clear:left}}"), 800.0, 600.0);
+    // The wrapper collapsed to 0, so #body/#p1 flowed up beside #fl and wrapped to more lines.
+    assert!(near(rect(&floated, "media")[3], 0.0), "non-BFC wrapper around a float collapses: {:?}", rect(&floated, "media"));
+    assert!(near(rect(&floated, "p1")[1], 0.0), "following sibling flows up beside the float: {:?}", rect(&floated, "p1"));
+    assert!(rect(&floated, "p1")[3] > rect(&plain, "p1")[3] + 10.0, "text in nested sibling wraps around float from earlier block: {} vs {}", rect(&floated, "p1")[3], rect(&plain, "p1")[3]);
+    assert!(rect(&floated, "foot")[1] >= 100.0 - 0.5, "clear:left clears float from earlier sibling wrapper: {:?}", rect(&floated, "foot"));
+}
+
+#[test]
+fn bfc_containers_contain_floats_and_prevent_cross_container_leak() {
+    // A `display: flow-root` (or `overflow: hidden`) BFC root expands its auto height to contain
+    // its float and prevents the float from intruding into following siblings.
+    let html = r#"<div id="bfc"><div id="fl"></div></div><p id="after">The quick brown fox jumps over the lazy dog.</p>"#;
+    let css = "body{margin:0;width:240px} #bfc{display:flow-root} #fl{float:left;width:120px;height:80px} #after{margin:0;font-size:16px;line-height:20px}";
+    let e = engine(html, css, 800.0, 600.0);
+    assert_eq!(e.computed_value(by_id(&e, "bfc"), "display"), "flow-root");
+    assert!(near(rect(&e, "bfc")[3], 80.0), "flow-root auto height contains its float: {:?}", rect(&e, "bfc"));
+    assert!(near(rect(&e, "after")[1], 80.0), "sibling starts below the BFC root: {:?}", rect(&e, "after"));
 }
 
 #[test]

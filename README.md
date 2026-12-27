@@ -137,7 +137,7 @@ feature-level status and test evidence and the [roadmap](docs/ROADMAP.md) for ve
 | `examples/shaders/` | Procedural and post-processing shaders on elements, a canvas as a texture, a compute kernel |
 | `examples/liquid-glass/` | A glass panel with live controls, and a dock whose buttons flow together |
 | `examples/canvas-2d/` | Up to 50,000 animated Canvas 2D shapes |
-| `website/` | Marketing site, in-page documentation tabs (synced from `docs/`) and the full documentation page (`documentation.html`, built from `packages/cli/docs/` by `node website/build-docs.mjs`) |
+| `website/` | Marketing site (its app pictures in `assets/shots/` are `rendrix render` captures of the templates and examples) and the full documentation page (`documentation.html`, built from `packages/cli/docs/` by `node website/build-docs.mjs`) |
 | `video/` | Optional Remotion project that renders launch videos from the Render/frame-sequence pipeline (not part of the engine) |
 | `docs/` | [Architecture](docs/ARCHITECTURE.md), [graphics](docs/GRAPHICS.md), [WebGPU](docs/WEBGPU.md), [shaders](docs/SHADERS.md), [liquid glass](docs/LIQUID_GLASS.md), [adapters](docs/ADAPTERS.md), [compatibility](docs/COMPATIBILITY.md), [building](docs/BUILDING.md), [mobile](docs/MOBILE.md), [safety](docs/SAFETY.md), [performance](docs/PERFORMANCE_AUDIT.md), [binary size](docs/PERF_BINARY_SIZE.md), [roadmap](docs/ROADMAP.md), [accessibility plan](docs/ACCESSIBILITY_PLAN.md) |
 
