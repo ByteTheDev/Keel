@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### macOS platform
+- `prefers-color-scheme` and `rendrix.sys.theme()` follow the system's light or dark appearance, also while the application runs. Applies to every desktop platform that reports one; `RENDRIX_THEME` overrides it. Pages that support dark mode now start dark on a dark system.
+- A `matchMedia()` list with a `change` listener stays alive without a reference to it. Before, the listener was lost. Applies to every platform.
+- `rendrix.window.focus()` brings back a minimized window. Applies to every platform.
+- `rendrix.sys` reports host name, kernel, uptime, CPU model, load and use, memory, battery and network on macOS. Before, it said that the Mac was offline and had no battery.
+- Command with the arrow keys and Backspace works to the end of the line or text in text fields; Command+W, Command+M and Control+Command+F close, minimize and toggle full screen unless the page cancels the key.
+
+### 3D scenes on a 2D canvas
+- An opaque box or sphere no longer shows its far side through the near one at some angles, and spheres are lit from the side of the light. Applies to every platform.
+
+### Layers
+- Elements with opacity, blur, drop shadows, polygon clips, blend modes or shaders are drawn in the right place when the display scale is not 100 %. Before, they were displaced at 125 % and could vanish at 200 % (Retina). Applies to every platform.
+- Shadows, positioned children and long text that reach out of an element with opacity, blur, a blend mode or `isolation` are no longer cut off at its border box. Applies to every platform.
+
+### macOS rendering
+- Text uses the system fonts (San Francisco, Times, Menlo) at every weight. Before, any weight other than 400 fell back to an unrelated font.
+- Italic text in a family without italics is slanted instead of changing font; italic Chinese, Japanese, Korean and Arabic no longer draw as garbage. Applies to every platform.
+- A glyph of a variable font no longer inherits the weight of the glyph drawn before it. Applies to every platform.
+- The label of a text-only `<button>` that is taller than its text is centred vertically. Applies to every platform.
+- Waiting for the GPU no longer sleeps in 1 ms steps, frames are presented from a render thread as on Windows, and consecutive layers share a render pass (every platform). The first frame is slower, the cost of shaping the right fonts. Figures for an Apple M6 are in `docs/PERFORMANCE_AUDIT.md`.
+
 ### Native module SDK preview for 0.7.0
 
 - Added a versioned C ABI, Rust export macros, C++ helpers, typed package bindings and an
