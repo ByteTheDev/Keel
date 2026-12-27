@@ -50,6 +50,8 @@ struct WindowState {
     a11y_cache: Option<rendrix_js::host::a11y::TreeCache>,
     /// A file drag is hovering this window (for `dragenter` vs `dragover` synthesis).
     hovered_file: bool,
+    /// Whether the OS pointer is currently shown (`cursor: none` hides it).
+    cursor_visible: bool,
     /// Soft keyboard / IME currently requested (mobile toggles it with the focused control).
     /// Desktop-only builds never read this (the IME stays enabled); it exists on mobile only.
     #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -442,6 +444,28 @@ fn window_insets(_window: &Window) -> [f64; 4] {
     [0.0; 4]
 }
 
+/// Set or clear the macOS Dock icon badge label (empty string clears it).
+#[cfg(target_os = "macos")]
+fn set_macos_dock_badge(label: &str) {
+    use objc2::msg_send;
+    use objc2::runtime::{AnyClass, AnyObject};
+    use objc2_foundation::NSString;
+    let Some(cls) = AnyClass::get(c"NSApplication") else { return };
+    unsafe {
+        let app: *mut AnyObject = msg_send![cls, sharedApplication];
+        if app.is_null() {
+            return;
+        }
+        let tile: *mut AnyObject = msg_send![app, dockTile];
+        if tile.is_null() {
+            return;
+        }
+        let ns = if label.is_empty() { None } else { Some(NSString::from_str(label)) };
+        let ptr: *const NSString = ns.as_deref().map_or(std::ptr::null(), |s| s as *const NSString);
+        let _: () = msg_send![tile, setBadgeLabel: ptr];
+    }
+}
+
 /// Push the OS window insets into CSS `env(safe-area-inset-*)`. winit does not forward inset
 /// changes on Android, so this also runs every frame; `set_safe_area` no-ops when unchanged.
 fn refresh_safe_area(state: &mut WindowState) {
@@ -577,7 +601,7 @@ impl App {
         self.next_owner += 1;
         window.set_visible(true);
         window.request_redraw();
-        self.windows.insert(id, WindowState { owner, frame_wake: None, devtools, mods: ModifiersState::empty(), window, presenter, instance, config, session, pace, placement: None, cursor_pos: PhysicalPosition::new(0.0, 0.0), script_id, hovered_file: false, #[cfg(any(target_os = "android", target_os = "ios"))] ime_on: false, a11y, a11y_cache: None });
+        self.windows.insert(id, WindowState { owner, frame_wake: None, devtools, mods: ModifiersState::empty(), window, presenter, instance, config, session, pace, placement: None, cursor_pos: PhysicalPosition::new(0.0, 0.0), script_id, hovered_file: false, cursor_visible: true, #[cfg(any(target_os = "android", target_os = "ios"))] ime_on: false, a11y, a11y_cache: None });
         let state = self.windows.get_mut(&id).expect("just inserted");
         if MOBILE {
             state.session.set_max_touch_points(5);
@@ -749,7 +773,13 @@ impl App {
                         event_loop.exit();
                     }
                 }
-                WC::SetTaskbarProgress(_, _) | WC::SetBadge(_) | WC::SetTitle(_) | WC::Close | WC::Resize(_, _) | WC::Quit => {}
+                WC::SetBadge(label) => {
+                    #[cfg(target_os = "macos")]
+                    set_macos_dock_badge(label);
+                    #[cfg(not(target_os = "macos"))]
+                    let _ = label;
+                }
+                WC::SetTaskbarProgress(_, _) | WC::SetTitle(_) | WC::Close | WC::Resize(_, _) | WC::Quit => {}
             }
         }
         // Keep sys.monitors() and window.saveState() fresh. Asking the system takes longer than many
@@ -797,7 +827,14 @@ impl App {
             host.window_state_json = wstate.to_string();
         }
         if let Some(c) = info.cursor {
-            state.window.set_cursor(cursor_icon(c));
+            let visible = c != Cursor::None;
+            if visible != state.cursor_visible {
+                state.cursor_visible = visible;
+                state.window.set_cursor_visible(visible);
+            }
+            if visible {
+                state.window.set_cursor(cursor_icon(c));
+            }
         }
         // Mobile: show the soft keyboard exactly while a text control has focus. Desktop keeps the
         // IME enabled permanently (composition must work before the first keystroke).
