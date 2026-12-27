@@ -1,5 +1,5 @@
 {
   "name": "__NAME__",
-  "window": { "title": "__NAME__", "width": 560, "height": 620 },
+  "window": { "title": "__NAME__", "width": 600, "height": 560 },
   "permissions": { "network": false }
 }

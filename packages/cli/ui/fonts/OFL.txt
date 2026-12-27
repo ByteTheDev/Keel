@@ -1,18 +1,14 @@
-The fonts in this folder are redistributed unmodified (static WOFF instances) under the
+The fonts in this folder are redistributed unmodified as the static Latin subsets published by Fontsource under the
 SIL Open Font License, Version 1.1. Their copyright notices:
 
-Geist, Geist Mono        Copyright 2024 The Geist Project Authors (https://github.com/vercel/geist-font)
-Instrument Sans          Copyright 2022 The Instrument Sans Project Authors (https://github.com/Instrument/instrument-sans)
-Instrument Serif         Copyright 2022 The Instrument Serif Project Authors (https://github.com/Instrument/instrument-serif)
+Libre Franklin           Copyright 2020 The Libre Franklin Project Authors (https://github.com/googlefonts/Libre-Franklin)
+Literata                 Copyright 2017 The Literata Project Authors (https://github.com/googlefonts/literata)
+Public Sans              Copyright 2015 The Public Sans Project Authors (https://github.com/uswds/public-sans)
+Barlow                   Copyright 2017 The Barlow Project Authors (https://github.com/jpt/barlow)
+Albert Sans              Copyright 2021 The Albert Sans Project Authors (https://github.com/usted/Albert-Sans)
+Overpass                 Copyright 2021 The Overpass Project Authors (https://github.com/RedHatOfficial/Overpass)
+Hanken Grotesk           Copyright 2021 The Hanken Grotesk Project Authors (https://github.com/marcologous/hanken-grotesk)
 JetBrains Mono           Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)
-Bricolage Grotesque      Copyright 2022 The Bricolage Grotesque Project Authors (https://github.com/ateliertriay/bricolage)
-Space Grotesk            Copyright 2020 The Space Grotesk Project Authors (https://github.com/floriankarsten/space-grotesk)
-Space Mono               Copyright 2016 The Space Mono Project Authors (https://github.com/googlefonts/spacemono)
-DM Sans                  Copyright 2014 The DM Sans Project Authors (https://github.com/googlefonts/dm-fonts)
-DM Serif Display         Copyright 2014 - 2017 Adobe Systems Incorporated (http://www.adobe.com/), with Reserved
-                         Font Name 'Source'. Copyright 2019 Google LLC.
-Sora                     Copyright 2019 The Sora Project Authors (https://github.com/sora-xor/sora-font)
-Unbounded                Copyright 2022 The Unbounded Project Authors (https://github.com/googlefonts/unbounded)
 
 -----------------------------------------------------------
 SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
