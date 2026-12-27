@@ -316,6 +316,60 @@ keyword_enum!(GridAutoFlow {
 keyword_enum!(BackgroundRepeat {
     Repeat => "repeat", NoRepeat => "no-repeat", RepeatX => "repeat-x", RepeatY => "repeat-y",
 } default Repeat);
+keyword_enum!(RepeatAxis {
+    Repeat => "repeat", NoRepeat => "no-repeat", Space => "space", Round => "round",
+} default Repeat);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BackgroundTiling(pub RepeatAxis, pub RepeatAxis);
+
+#[allow(non_upper_case_globals)]
+impl BackgroundTiling {
+    pub const Repeat: Self = Self(RepeatAxis::Repeat, RepeatAxis::Repeat);
+    pub const NoRepeat: Self = Self(RepeatAxis::NoRepeat, RepeatAxis::NoRepeat);
+    pub const RepeatX: Self = Self(RepeatAxis::Repeat, RepeatAxis::NoRepeat);
+    pub const RepeatY: Self = Self(RepeatAxis::NoRepeat, RepeatAxis::Repeat);
+
+    pub fn parse(s: &str) -> Option<Self> {
+        let mut words = s.split_whitespace();
+        let first = words.next()?;
+        let pair = match words.next() {
+            Some(second) => Self(RepeatAxis::parse(first)?, RepeatAxis::parse(second)?),
+            None if first.eq_ignore_ascii_case("repeat-x") => Self::RepeatX,
+            None if first.eq_ignore_ascii_case("repeat-y") => Self::RepeatY,
+            None => Self(RepeatAxis::parse(first)?, RepeatAxis::parse(first)?),
+        };
+        words.next().is_none().then_some(pair)
+    }
+
+    pub fn css(self) -> String {
+        let name = |axis| match axis {
+            RepeatAxis::Repeat => "repeat",
+            RepeatAxis::NoRepeat => "no-repeat",
+            RepeatAxis::Space => "space",
+            RepeatAxis::Round => "round",
+        };
+        match self {
+            Self::RepeatX => "repeat-x".into(),
+            Self::RepeatY => "repeat-y".into(),
+            Self(x, y) if x == y => name(x).into(),
+            Self(x, y) => format!("{} {}", name(x), name(y)),
+        }
+    }
+}
+
+// Mask painting currently supports only binary repeat per axis.
+impl From<BackgroundTiling> for BackgroundRepeat {
+    fn from(tiling: BackgroundTiling) -> Self {
+        match (tiling.0 == RepeatAxis::NoRepeat, tiling.1 == RepeatAxis::NoRepeat) {
+            (true, true) => Self::NoRepeat,
+            (true, false) => Self::RepeatY,
+            (false, true) => Self::RepeatX,
+            (false, false) => Self::Repeat,
+        }
+    }
+}
+
 keyword_enum!(UserSelect { Auto => "auto", None => "none", Text => "text", All => "all" } default Auto);
 keyword_enum!(Float { None => "none", Left => "left", Right => "right" } default None);
 keyword_enum!(Clear { None => "none", Left => "left", Right => "right", Both => "both" } default None);
@@ -630,8 +684,11 @@ pub struct GradientStop {
     /// For conic gradients this is a fraction of a full turn.
     pub pos: Option<f32>,
     /// Position as an absolute length in px, resolved against the gradient length at paint
-    /// time (linear/radial only). Takes precedence over `pos` when set.
+    /// time. A calc() stop can contain both a fraction and an offset.
     pub px: Option<f32>,
+    /// Absolute midpoint hint for the segment following this stop.
+    pub hint: Option<crate::values::Lin>,
+    pub interpolation: Option<crate::color::Interpolation>,
 }
 
 /// `radial-gradient()` ending-shape size.
@@ -1049,10 +1106,14 @@ pub struct ComputedStyle {
     pub color: Color,
     pub background_color: Color,
     pub background_images: Vec<BackgroundImage>,
+    /// Layer → image index for lists containing empty layers. Dense lists need no map.
+    pub background_layers: Vec<Option<usize>>,
     /// Per-layer `background-size` / `-repeat` / `-position`; layer `i` uses entry
     /// `i % len` (CSS repeats the lists to match the number of images).
     pub background_size: Vec<BackgroundSize>,
     pub background_repeat: Vec<BackgroundRepeat>,
+    /// Exact axis modes only when space or round needs more than repeat flags.
+    pub background_tiling: Vec<BackgroundTiling>,
     pub background_position: Vec<(Dim, Dim)>,
     pub box_shadow: Vec<Shadow>,
     pub text_shadow: Vec<Shadow>,
@@ -1193,6 +1254,8 @@ pub struct ComputedStyle {
     pub text_underline_offset: Option<Dim>,
     /// `-webkit-text-fill-color`: paints glyphs instead of `color` (decorations keep `color`). Inherited.
     pub text_fill_color: Option<Color>,
+    /// Positioning box per layer. Empty defaults to padding-box.
+    pub background_origin: Vec<BackgroundClip>,
     /// `background-clip`, one per background layer (repeating); empty = `border-box`.
     pub background_clip: Vec<BackgroundClip>,
     /// `background-blend-mode`, one per background layer (repeating).
@@ -1291,8 +1354,10 @@ impl Default for ComputedStyle {
             color: Color::BLACK,
             background_color: Color::TRANSPARENT,
             background_images: Vec::new(),
+            background_layers: Vec::new(),
             background_size: vec![BackgroundSize::Auto],
             background_repeat: vec![BackgroundRepeat::Repeat],
+            background_tiling: Vec::new(),
             background_position: vec![(Dim::Percent(0.0), Dim::Percent(0.0))],
             box_shadow: Vec::new(),
             text_shadow: Vec::new(),
@@ -1377,6 +1442,7 @@ impl Default for ComputedStyle {
             text_stroke_width: 0.0,
             text_underline_offset: None,
             text_fill_color: None,
+            background_origin: Vec::new(),
             background_clip: Vec::new(),
             background_blend_mode: Vec::new(),
             isolation: false,
@@ -1398,6 +1464,45 @@ impl Default for ComputedStyle {
 }
 
 impl ComputedStyle {
+    pub fn background_layer_count(&self) -> usize {
+        self.background_layers.len().max(self.background_images.len())
+    }
+
+    pub fn background_layer(&self, layer: usize) -> Option<&BackgroundImage> {
+        let index = self.background_layers.get(layer).copied().unwrap_or(Some(layer))?;
+        self.background_images.get(index)
+    }
+
+    pub(crate) fn set_background_images(&mut self, layers: Vec<Option<BackgroundImage>>) {
+        self.background_layers.clear();
+        self.background_images.clear();
+        let sparse = layers.len() > 1 && layers.iter().any(Option::is_none);
+        for image in layers {
+            if sparse {
+                self.background_layers.push(image.as_ref().map(|_| self.background_images.len()));
+            }
+            if let Some(image) = image { self.background_images.push(image); }
+        }
+    }
+
+    pub fn background_tiles(&self, layer: usize) -> BackgroundTiling {
+        if !self.background_tiling.is_empty() {
+            return self.background_tiling[layer % self.background_tiling.len()];
+        }
+        match self.background_repeat.get(layer % self.background_repeat.len().max(1)).copied().unwrap_or_default() {
+            BackgroundRepeat::Repeat => BackgroundTiling::Repeat,
+            BackgroundRepeat::NoRepeat => BackgroundTiling::NoRepeat,
+            BackgroundRepeat::RepeatX => BackgroundTiling::RepeatX,
+            BackgroundRepeat::RepeatY => BackgroundTiling::RepeatY,
+        }
+    }
+
+    pub(crate) fn set_background_tiles(&mut self, modes: Vec<BackgroundTiling>) {
+        self.background_repeat = modes.iter().copied().map(Into::into).collect();
+        let special = |axis| matches!(axis, RepeatAxis::Space | RepeatAxis::Round);
+        self.background_tiling = if modes.iter().any(|m| special(m.0) || special(m.1)) { modes } else { Vec::new() };
+    }
+
     /// Start a child's style: inherited properties carry over, everything else is initial.
     pub fn inherit_from(parent: &ComputedStyle) -> ComputedStyle {
         ComputedStyle {

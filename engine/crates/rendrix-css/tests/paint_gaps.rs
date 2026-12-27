@@ -23,6 +23,43 @@ fn try_apply(name: &str, value: &str) -> Option<ComputedStyle> {
 }
 
 #[test]
+fn background_boxes_and_repeat_axes_cascade_independently() {
+    use rendrix_css::{BackgroundClip::*, BackgroundImage, BackgroundTiling, RepeatAxis::*};
+    let s = styled(&[("background", "none content-box padding-box, linear-gradient(red, blue) border-box round space")]);
+    assert!(s.background_layer(0).is_none());
+    assert!(matches!(s.background_layer(1), Some(BackgroundImage::LinearGradient { .. })));
+    assert_eq!(s.background_origin, [ContentBox, BorderBox]);
+    assert_eq!(s.background_clip, [PaddingBox, BorderBox]);
+    assert_eq!(s.background_tiles(1), BackgroundTiling(Round, Space));
+    let s = styled(&[("background-origin", "content-box, border-box"), ("background", "red")]);
+    assert_eq!(s.background_origin, [PaddingBox]);
+    assert!(try_apply("background-origin", "text").is_none());
+    assert!(try_apply("background", "red padding-box content-box border-box").is_none());
+    assert!(try_apply("background-repeat", "round repeat-x").is_none());
+}
+
+#[test]
+fn gradient_methods_and_hints_validate_the_whole_declaration() {
+    for image in [
+        "linear-gradient(in oklab to right, red, 15%, blue)",
+        "radial-gradient(circle at 35% 50% in oklch longer hue, red, 10px, blue)",
+        "repeating-conic-gradient(from 90deg in hsl increasing hue, red, 10deg, blue 30deg)",
+        "linear-gradient(45deg in srgb-linear, red calc(50% - 1px), blue calc(50% + 1px))",
+    ] {
+        assert!(try_apply("background-image", image).is_some(), "{image}");
+    }
+    for image in [
+        "linear-gradient(in unknown, red, blue)",
+        "linear-gradient(in oklab longer hue, red, blue)",
+        "linear-gradient(red, 10%, 20%, blue)",
+        "linear-gradient(red, blue, 10%)",
+        "conic-gradient(red, 3px, blue)",
+    ] {
+        assert!(try_apply("background-image", image).is_none(), "{image}");
+    }
+}
+
+#[test]
 fn filter_subset_parses_and_rejects() {
     let s = styled(&[("filter", "blur(4px) brightness(50%) grayscale(1)")]);
     assert_eq!(s.filter, vec![FilterOp::Blur(4.0), FilterOp::Brightness(0.5), FilterOp::Grayscale(1.0)]);
