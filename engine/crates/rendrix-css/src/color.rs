@@ -500,7 +500,7 @@ fn parse_color_fn(args: &str) -> Option<Color> {
     Some(from_linear(lin, a))
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum MixSpace {
     Srgb,
     SrgbLinear,
@@ -512,7 +512,7 @@ enum MixSpace {
     Hwb,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum HueMethod {
     Shorter,
     Longer,
@@ -632,6 +632,50 @@ fn mix_in(space: MixSpace, method: HueMethod, a: Color, b: Color, t: f32) -> Col
     space.from(out, alpha)
 }
 
+/// Shared interpolation rules for gradient segments and color-mix().
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Interpolation(MixSpace, HueMethod);
+
+impl Interpolation {
+    pub(crate) fn parse(head: &[&str]) -> Option<Self> {
+        if head.first() != Some(&"in") {
+            return None;
+        }
+        let space = match *head.get(1)? {
+            "srgb" => MixSpace::Srgb,
+            "srgb-linear" | "xyz" | "xyz-d65" | "xyz-d50" => MixSpace::SrgbLinear,
+            "oklab" => MixSpace::Oklab,
+            "oklch" => MixSpace::Oklch,
+            "lab" => MixSpace::Lab,
+            "lch" => MixSpace::Lch,
+            "hsl" => MixSpace::Hsl,
+            "hwb" => MixSpace::Hwb,
+            "display-p3" | "a98-rgb" | "prophoto-rgb" | "rec2020" => MixSpace::SrgbLinear,
+            _ => return None,
+        };
+        let method = match (head.get(2).copied(), head.get(3).copied()) {
+            (None, _) => HueMethod::Shorter,
+            (Some(m), Some("hue")) if head.len() == 4 && space.polar() => match m {
+                "shorter" => HueMethod::Shorter,
+                "longer" => HueMethod::Longer,
+                "increasing" => HueMethod::Increasing,
+                "decreasing" => HueMethod::Decreasing,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        Some(Self(space, method))
+    }
+
+    pub fn is_srgb(self) -> bool {
+        self.0 == MixSpace::Srgb
+    }
+
+    pub fn mix(self, a: Color, b: Color, t: f32) -> Color {
+        mix_in(self.0, self.1, a, b, t)
+    }
+}
+
 /// `color-mix(in <space> [<method> hue], <c1> [<p1>], <c2> [<p2>])`.
 fn parse_color_mix(args: &str, current: Color) -> Option<Color> {
     let parts = crate::selector::split_top_level(args, ',');
@@ -639,32 +683,7 @@ fn parse_color_mix(args: &str, current: Color) -> Option<Color> {
         return None;
     }
     let head: Vec<&str> = parts[0].split_whitespace().collect();
-    if head.first() != Some(&"in") {
-        return None;
-    }
-    let space = match *head.get(1)? {
-        "srgb" => MixSpace::Srgb,
-        "srgb-linear" | "xyz" | "xyz-d65" | "xyz-d50" => MixSpace::SrgbLinear,
-        "oklab" => MixSpace::Oklab,
-        "oklch" => MixSpace::Oklch,
-        "lab" => MixSpace::Lab,
-        "lch" => MixSpace::Lch,
-        "hsl" => MixSpace::Hsl,
-        "hwb" => MixSpace::Hwb,
-        "display-p3" | "a98-rgb" | "prophoto-rgb" | "rec2020" => MixSpace::SrgbLinear,
-        _ => return None,
-    };
-    let method = match (head.get(2).copied(), head.get(3).copied()) {
-        (None, _) => HueMethod::Shorter,
-        (Some(m), Some("hue")) if head.len() == 4 && space.polar() => match m {
-            "shorter" => HueMethod::Shorter,
-            "longer" => HueMethod::Longer,
-            "increasing" => HueMethod::Increasing,
-            "decreasing" => HueMethod::Decreasing,
-            _ => return None,
-        },
-        _ => return None,
-    };
+    let Interpolation(space, method) = Interpolation::parse(&head)?;
     // Each operand is `<color> [<percentage>]` in either order.
     let operand = |s: &str| -> Option<(Color, Option<f32>)> {
         let toks = crate::values::split_ws(s);
