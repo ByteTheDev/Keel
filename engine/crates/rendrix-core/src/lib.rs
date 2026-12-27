@@ -1796,58 +1796,63 @@ impl Engine {
             "background-color" => color(s.background_color),
             "background" => color(s.background_color),
             "background-image" => {
-                if s.background_images.is_empty() {
+                if s.background_layer_count() == 0 {
                     "none".into()
                 } else {
-                    s.background_images
-                        .iter()
-                        .map(|img| match img {
-                            rendrix_css::BackgroundImage::Url(u) => format!("url(\"{u}\")"),
-                            rendrix_css::BackgroundImage::LinearGradient { angle, stops, repeating, .. } => {
-                                let deg = angle * 180.0 / std::f32::consts::PI;
-                                let stops = stops
-                                    .iter()
-                                    .map(|st| {
-                                        let c = color(st.color);
-                                        match st.pos {
-                                            Some(p) => format!("{c} {}%", (p * 100.0).round()),
-                                            None => c,
-                                        }
-                                    })
-                                    .collect::<Vec<_>>()
-                                    .join(", ");
-                                format!("{}linear-gradient({deg}deg, {stops})", if *repeating { "repeating-" } else { "" })
-                            }
-                            rendrix_css::BackgroundImage::RadialGradient { stops, repeating, .. } | rendrix_css::BackgroundImage::ConicGradient { stops, repeating, .. } => {
-                                let stops = stops
-                                    .iter()
-                                    .map(|st| {
-                                        let c = color(st.color);
-                                        match st.pos {
-                                            Some(p) => format!("{c} {}%", (p * 100.0).round()),
-                                            None => c,
-                                        }
-                                    })
-                                    .collect::<Vec<_>>()
-                                    .join(", ");
-                                format!("{}{}-gradient({stops})", if *repeating { "repeating-" } else { "" }, if matches!(img, rendrix_css::BackgroundImage::ConicGradient { .. }) { "conic" } else { "radial" })
+                    (0..s.background_layer_count())
+                        .map(|layer| {
+                            let Some(img) = s.background_layer(layer) else { return "none".into() };
+                            match img {
+                                rendrix_css::BackgroundImage::Url(u) => format!("url(\"{u}\")"),
+                                rendrix_css::BackgroundImage::LinearGradient { angle, stops, repeating, .. } => {
+                                    let deg = angle * 180.0 / std::f32::consts::PI;
+                                    let stops = stops
+                                        .iter()
+                                        .map(|st| {
+                                            let c = color(st.color);
+                                            match st.pos {
+                                                Some(p) => format!("{c} {}%", (p * 100.0).round()),
+                                                None => c,
+                                            }
+                                        })
+                                        .collect::<Vec<_>>()
+                                        .join(", ");
+                                    format!("{}linear-gradient({deg}deg, {stops})", if *repeating { "repeating-" } else { "" })
+                                }
+                                rendrix_css::BackgroundImage::RadialGradient { stops, repeating, .. } | rendrix_css::BackgroundImage::ConicGradient { stops, repeating, .. } => {
+                                    let stops = stops
+                                        .iter()
+                                        .map(|st| {
+                                            let c = color(st.color);
+                                            match st.pos {
+                                                Some(p) => format!("{c} {}%", (p * 100.0).round()),
+                                                None => c,
+                                            }
+                                        })
+                                        .collect::<Vec<_>>()
+                                        .join(", ");
+                                    format!("{}{}-gradient({stops})", if *repeating { "repeating-" } else { "" }, if matches!(img, rendrix_css::BackgroundImage::ConicGradient { .. }) { "conic" } else { "radial" })
+                                }
                             }
                         })
                         .collect::<Vec<_>>()
                         .join(", ")
                 }
             }
-            "background-repeat" => s
-                .background_repeat
-                .iter()
-                .map(|r| match r {
-                    rendrix_css::BackgroundRepeat::Repeat => "repeat",
-                    rendrix_css::BackgroundRepeat::NoRepeat => "no-repeat",
-                    rendrix_css::BackgroundRepeat::RepeatX => "repeat-x",
-                    rendrix_css::BackgroundRepeat::RepeatY => "repeat-y",
-                })
-                .collect::<Vec<_>>()
-                .join(", "),
+            "background-repeat" => (0..s.background_repeat.len()).map(|i| s.background_tiles(i).css()).collect::<Vec<_>>().join(", "),
+            "background-origin" | "background-clip" => {
+                use rendrix_css::BackgroundClip::*;
+                let (boxes, default) = if name == "background-origin" {
+                    (&s.background_origin, "padding-box")
+                } else {
+                    (&s.background_clip, "border-box")
+                };
+                if boxes.is_empty() { default.into() } else {
+                    boxes.iter().map(|b| match b {
+                        BorderBox => "border-box", PaddingBox => "padding-box", ContentBox => "content-box", Text => "text",
+                    }).collect::<Vec<_>>().join(", ")
+                }
+            }
             "background-position" => s
                 .background_position
                 .iter()
