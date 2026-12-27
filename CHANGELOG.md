@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Added
+- **Liquid glass.** `backdrop-filter: liquid-glass(…)` refracts, tints and lights what is behind an element, with `bezel`, `refraction`, `dispersion`, `highlight`, `light` and `tint`, all animatable. `merge` makes an element's children one surface whose shapes flow together. `rendrix.glass` is the typed API over it, the design kit has `liquid-glass` and `liquid-glass-clear`, and `examples/liquid-glass` shows both. See `docs/LIQUID_GLASS.md`.
+- `@media (prefers-reduced-transparency)`, answered from `RENDRIX_REDUCED_TRANSPARENCY=1`.
+
+### Fixed
+- Content of offscreen layers (`opacity`, `filter`, `backdrop-filter`, blend modes) was displaced at any scale factor other than 1, usually out of sight.
+- `backdrop-filter` stays inside the element's rounded border box instead of spilling by the blur radius, no longer paints outside an ancestor's `overflow` clip, and no longer cuts off the element's shadow or children that stick out.
+- `opacity` on an element with `backdrop-filter` fades to what is behind it instead of darkening it.
+- Outer `box-shadow` is not painted under a translucent box.
+- Blurs no longer leave ghost stripes on text and other fine detail.
+- `CSS.supports()` asks the property parser instead of always answering `true`, and `@supports` accepts `var()` and `light-dark()`.
+
 ### Native module SDK preview for 0.7.0
 
 - Added a versioned C ABI, Rust export macros, C++ helpers, typed package bindings and an

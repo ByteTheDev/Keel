@@ -43,4 +43,4 @@ hardware.
 | `RENDRIX_HOME` | Directory holding `runtime/<platform>-<arch>/` |
 | `RENDRIX_DUMP_FRAME=file.png` | Write the frame the window presents |
 | `RENDRIX_TRACE_EVENTS=1` | Log window events |
-| `RENDRIX_REDUCED_MOTION=1`, `RENDRIX_CONTRAST_MORE=1` | Answer those media queries |
+| `RENDRIX_REDUCED_MOTION=1`, `RENDRIX_CONTRAST_MORE=1`, `RENDRIX_REDUCED_TRANSPARENCY=1` | Answer those media queries |

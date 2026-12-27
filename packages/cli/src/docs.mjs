@@ -20,6 +20,7 @@ export const PAGES = [
   ['native-api', 'Reference', 'The rendrix module: window, files, dialogs, tray, updates, 3D.'],
   ['webgpu', 'Reference', 'navigator.gpu on native targets: what works, what does not, memory and device loss.'],
   ['shaders', 'Reference', 'rendrix.gfx: WGSL effects on elements, and compute shaders.'],
+  ['liquid-glass', 'Reference', 'backdrop-filter: liquid-glass() and rendrix.glass: refraction, light and merging shapes.'],
   ['cli', 'Reference', 'Commands, flags, targets, exit codes and environment variables.'],
   ['headless', 'Reference', 'Screenshots, scripted tests and the inspector.'],
   ['compatibility', 'Reference', 'Exactly what is supported, partial and missing.'],
@@ -29,7 +30,7 @@ export const PAGES = [
 ].map(([id, group, summary]) => ({ id, group, summary }));
 
 /** Pages copied from the repository's docs/ folder by website/build-docs.mjs. */
-export const MIRRORED = { compatibility: 'COMPATIBILITY.md', safety: 'SAFETY.md', mobile: 'MOBILE.md', webgpu: 'WEBGPU.md', shaders: 'SHADERS.md', graphics: 'GRAPHICS.md' };
+export const MIRRORED = { compatibility: 'COMPATIBILITY.md', safety: 'SAFETY.md', mobile: 'MOBILE.md', webgpu: 'WEBGPU.md', shaders: 'SHADERS.md', 'liquid-glass': 'LIQUID_GLASS.md', graphics: 'GRAPHICS.md' };
 
 export function readPage(id) {
   const page = PAGES.find(p => p.id === id);

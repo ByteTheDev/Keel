@@ -1756,8 +1756,8 @@ fn apply_inner(
         "background-attachment" => st.background_attachment = split_commas(v).iter().map(|m| BackgroundAttachment::parse(m)).collect::<Option<_>>()?,
         "text-overflow" => st.text_overflow_ellipsis = matches!(v.to_ascii_lowercase().as_str(), "ellipsis"),
         "text-shadow" => st.text_shadow = parse_text_shadows(v, st.color, cx)?,
-        "filter" => st.filter = parse_filter_ops(v, st.color, cx)?,
-        "backdrop-filter" | "-webkit-backdrop-filter" => st.backdrop_filter = parse_filter_ops(v, st.color, cx)?,
+        "filter" => st.filter = parse_filter_ops(v, st.color, cx, false)?,
+        "backdrop-filter" | "-webkit-backdrop-filter" => st.backdrop_filter = parse_filter_ops(v, st.color, cx, true)?,
         "shape-outside" => {
             if v.get(..4).is_some_and(|prefix| prefix.eq_ignore_ascii_case("url(")) {
                 let url = v[4..].strip_suffix(')')?.trim();
@@ -2530,8 +2530,9 @@ fn parse_background_images(v: &str, cur: Color, cx: &LengthContext) -> Option<Ve
 
 /// Parse a `filter` / `backdrop-filter` value: `none` or a whitespace-separated list of
 /// `blur()`, `brightness()`, `contrast()`, `saturate()`, `grayscale()`, `invert()`, `sepia()`,
-/// `opacity()`, `hue-rotate()` and `drop-shadow()`. Anything else (`url()`) is invalid.
-fn parse_filter_ops(v: &str, cur: Color, cx: &LengthContext) -> Option<Vec<FilterOp>> {
+/// `opacity()`, `hue-rotate()` and `drop-shadow()`, plus `liquid-glass()` for a backdrop.
+/// Anything else (`url()`) is invalid.
+fn parse_filter_ops(v: &str, cur: Color, cx: &LengthContext, backdrop: bool) -> Option<Vec<FilterOp>> {
     if v.trim().eq_ignore_ascii_case("none") {
         return Some(Vec::new());
     }
@@ -2556,6 +2557,7 @@ fn parse_filter_ops(v: &str, cur: Color, cx: &LengthContext) -> Option<Vec<Filte
                 let [sh] = sh.as_slice() else { return None };
                 FilterOp::DropShadow { dx: sh.dx, dy: sh.dy, sigma: sh.blur / 2.0, color: sh.color }
             }
+            "liquid-glass" if backdrop => FilterOp::LiquidGlass(parse_liquid_glass(inner, cur, cx)?),
             _ => return None,
         });
     }
@@ -2563,6 +2565,36 @@ fn parse_filter_ops(v: &str, cur: Color, cx: &LengthContext) -> Option<Vec<Filte
         return None;
     }
     Some(out)
+}
+
+/// The arguments of `liquid-glass()`: comma-separated `<name> <value>` pairs in any order, each
+/// at most once. A name left out keeps its default.
+fn parse_liquid_glass(v: &str, cur: Color, cx: &LengthContext) -> Option<LiquidGlass> {
+    let mut g = LiquidGlass::default();
+    if v.is_empty() {
+        return Some(g);
+    }
+    let mut seen: Vec<String> = Vec::new();
+    for arg in split_commas(v) {
+        let (name, value) = arg.trim().split_once(char::is_whitespace)?;
+        let (name, value) = (name.to_ascii_lowercase(), value.trim());
+        let length = || parse_px(value, cx).filter(|n| n.is_finite());
+        match name.as_str() {
+            "bezel" => g.bezel = length().filter(|n| *n >= 0.0)?,
+            "refraction" => g.refraction = length()?,
+            "dispersion" => g.dispersion = parse_factor(value)?.min(1.0),
+            "highlight" => g.highlight = parse_factor(value)?.min(1.0),
+            "light" => g.light = parse_angle(value).filter(|a| a.is_finite())?,
+            "tint" => g.tint = Color::parse(value, cur)?,
+            "merge" => g.merge = Some(length().filter(|n| *n >= 0.0)?),
+            _ => return None,
+        }
+        if seen.contains(&name) {
+            return None;
+        }
+        seen.push(name);
+    }
+    Some(g)
 }
 
 /// A filter amount; an empty argument means the function's default of 1 (`grayscale()`).

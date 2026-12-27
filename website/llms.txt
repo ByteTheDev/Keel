@@ -25,6 +25,7 @@ Everything in one response: [documentation.html](documentation.html). Machine-re
 - [Native API: the rendrix module](reference/native-api.md): The rendrix module: window, files, dialogs, tray, updates, 3D.
 - [WebGPU](reference/webgpu.md): navigator.gpu on native targets: what works, what does not, memory and device loss.
 - [Shaders on elements](reference/shaders.md): rendrix.gfx: WGSL effects on elements, and compute shaders.
+- [Liquid glass](reference/liquid-glass.md): backdrop-filter: liquid-glass() and rendrix.glass: refraction, light and merging shapes.
 - [CLI reference](reference/cli.md): Commands, flags, targets, exit codes and environment variables.
 - [Headless testing and screenshots](reference/headless.md): Screenshots, scripted tests and the inspector.
 - [Compatibility matrix](reference/compatibility.md): Exactly what is supported, partial and missing.
