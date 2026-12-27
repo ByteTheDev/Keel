@@ -29,6 +29,8 @@ pub mod sourcemap;
 pub mod store;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod sys;
+#[cfg(target_os = "macos")]
+mod sys_macos;
 pub mod canvas_ops;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod webgpu;

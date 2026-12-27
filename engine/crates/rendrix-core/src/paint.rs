@@ -1196,6 +1196,14 @@ impl<'a> Painter<'a> {
                 } else {
                     content.clone()
                 };
+                // So do buttons, whatever makes them taller than their label.
+                let button = dom.is_some_and(|d| engine.doc.tag(d) == Some("button")) && !matches!(style.display, rendrix_css::Display::Flex | rendrix_css::Display::InlineFlex | rendrix_css::Display::Grid | rendrix_css::Display::InlineGrid);
+                let content_y = if button {
+                    let h = engine.text_borrow().paragraph(&display_content, Some(width)).height;
+                    content_y + ((content_h - h) * 0.5).max(0.0)
+                } else {
+                    content_y
+                };
                 if visible {
                     // `text-shadow` renders as shadow-tinted copies beneath the text
                     // Blur only the tinted glyph layer, keeping the foreground sharp.
