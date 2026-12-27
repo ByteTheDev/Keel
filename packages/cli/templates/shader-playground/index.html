@@ -8,10 +8,15 @@
   </head>
   <body>
     <main>
-      <div id="stage"><strong>__NAME__</strong><span>Any element, drawn through your shader</span></div>
-      <label class="row">Amount <input id="amount" type="range" min="0" max="100" value="50" /></label>
-      <textarea id="code" spellcheck="false" aria-label="WGSL"></textarea>
-      <pre id="problem" role="status"></pre>
+      <div class="editor">
+        <textarea id="code" spellcheck="false" aria-label="WGSL"></textarea>
+        <pre id="problem" role="status"></pre>
+        <label>Amount <input id="amount" type="range" min="0" max="100" value="50" /></label>
+      </div>
+      <div id="stage">
+        <h1>Bend this page</h1>
+        <p>These are ordinary elements. Edit the shader on the left and they redraw through it.</p>
+      </div>
     </main>
   </body>
 </html>

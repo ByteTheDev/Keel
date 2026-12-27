@@ -1,116 +1,142 @@
 import { render } from "rendrix/jsx-runtime";
 
-type Col = "Backlog" | "Doing" | "Review" | "Done";
-interface Task { id: number; col: Col; title: string; label: string; who: string[]; due?: string; points: number }
-
-const columns: { name: Col; tint: string }[] = [
-  { name: "Backlog", tint: "#ffffff" },
-  { name: "Doing", tint: "#ffd60a" },
-  { name: "Review", tint: "#5ce1e6" },
-  { name: "Done", tint: "#b8f2a0" },
+// ---- data: replace with your own store ----------------------------------------------------
+const columns = ["Booked in", "On the stand", "Waiting for parts", "Ready to collect"];
+interface Job { ticket: number; column: number; bike: string; work: string; owner: string; due: string; late?: boolean }
+const jobs: Job[] = [
+  { ticket: 418, column: 0, bike: "Brompton C Line", work: "Rear hub slips in second gear", owner: "R. Adeyemi", due: "Friday" },
+  { ticket: 419, column: 0, bike: "Trek FX 2", work: "Full service before a tour", owner: "Joan Pryce", due: "Saturday" },
+  { ticket: 421, column: 0, bike: "Child’s Islabike 20", work: "New tyres, fit mudguards", owner: "Pavel Novak", due: "Saturday" },
+  { ticket: 412, column: 1, bike: "Surly Long Haul", work: "Rebuild rear wheel, 36 spokes", owner: "Tom Whitlock", due: "Today" },
+  { ticket: 415, column: 1, bike: "Specialized Sirrus", work: "Brakes rub after a crash. Check the fork", owner: "Mina Castell", due: "Friday" },
+  { ticket: 397, column: 2, bike: "Raleigh Twenty, 1974", work: "Bottom bracket, cotter pins", owner: "Geoff Lund", due: "Was Tuesday", late: true },
+  { ticket: 409, column: 2, bike: "Tern GSD", work: "Motor cuts out on hills", owner: "Bakery on Mill Road", due: "Monday" },
+  { ticket: 404, column: 3, bike: "Canyon Endurace", work: "Headset and bar tape", owner: "Sara Holt", due: "Called Wednesday" },
+  { ticket: 411, column: 3, bike: "Dutch roadster", work: "Dynamo light rewired", owner: "Ines Baptista", due: "Called today" },
 ];
-const labels: Record<string, string> = { design: "#ff5c8a", eng: "#5ce1e6", copy: "#ffd60a", bug: "#ff9f1c", ops: "#c5b3ff" };
 
-let tasks: Task[] = [
-  { id: 1, col: "Backlog", title: "Pricing page hero: three bolder options", label: "design", who: ["MK"], points: 3 },
-  { id: 2, col: "Backlog", title: "Write release notes for 2.0", label: "copy", who: ["AL"], due: "Fri", points: 1 },
-  { id: 3, col: "Backlog", title: "Rate-limit the public export endpoint", label: "eng", who: ["JD", "SO"], points: 5 },
-  { id: 4, col: "Doing", title: "Drag-to-reorder in the sidebar", label: "eng", who: ["SO"], due: "Thu", points: 5 },
-  { id: 5, col: "Doing", title: "Empty states for every list", label: "design", who: ["MK", "AL"], points: 2 },
-  { id: 6, col: "Review", title: "Crash when a project name has an emoji", label: "bug", who: ["JD"], due: "Today", points: 2 },
-  { id: 7, col: "Review", title: "Nightly backup to cold storage", label: "ops", who: ["RB"], points: 3 },
-  { id: 8, col: "Done", title: "Keyboard shortcuts cheat sheet", label: "copy", who: ["AL"], points: 1 },
-  { id: 9, col: "Done", title: "Dark mode for charts", label: "design", who: ["MK"], points: 2 },
-];
-let filter: string | null = null;
+// ---- state --------------------------------------------------------------------------------
+let query = "";
+let booking = false;
 
-const boardHost = (<div class="board"></div>) as HTMLElement;
-const filterHost = (<div class="filters"></div>) as HTMLElement;
+const board = (<div class="board"></div>) as HTMLElement;
+const dialog = (<div></div>) as HTMLElement;
 
-function move(t: Task, by: number): void {
-  const i = columns.findIndex((c) => c.name === t.col);
-  t.col = columns[Math.max(0, Math.min(columns.length - 1, i + by))]!.name;
+function moveTo(job: Job, column: number): void {
+  job.column = Math.max(0, Math.min(columns.length - 1, column));
+  // A moved ticket goes to the end of its new column.
+  jobs.splice(jobs.indexOf(job), 1);
+  jobs.push(job);
   draw();
+  (board.querySelector(`[data-ticket="${job.ticket}"]`) as HTMLElement | null)?.focus();
 }
 
-function TaskCard(props: { t: Task }) {
-  const t = props.t;
-  const last = t.col === "Done";
-  return (
-    <div class="card task card-interactive">
-      <span class="label" style={{ background: labels[t.label]! }}>{t.label}</span>
-      <h4>{t.title}</h4>
-      <div class="meta-row">
-        <div class="avatar-stack">{t.who.map((w) => <span class="avatar avatar-sm">{w}</span>)}</div>
-        {t.due ? <span class={["badge", t.due === "Today" ? "badge-danger" : ""]}>{t.due}</span> : null}
-        <span class="tiny faint mono">{t.points} pt</span>
-        <div class="move row-sm">
-          {t.col !== "Backlog" ? <button class="btn btn-sm btn-icon" title="Move left" onClick={() => move(t, -1)}>←</button> : null}
-          {!last ? <button class="btn btn-sm btn-icon btn-primary" title="Move right" onClick={() => move(t, 1)}>→</button> : null}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function Column(props: { name: Col; tint: string }) {
-  const items = tasks.filter((t) => t.col === props.name && (!filter || t.label === filter));
-  const input = (<input class="input input-sm" placeholder="Add a card…" />) as HTMLInputElement;
-  const add = () => {
-    if (!input.value.trim()) return;
-    tasks.push({ id: Date.now(), col: props.name, title: input.value.trim(), label: filter ?? "eng", who: ["ME"], points: 1 });
-    draw();
+/** Drag with the pointer: the ticket follows it, and drops into the column underneath. */
+function drag(event: PointerEvent, job: Job, element: HTMLElement): void {
+  const lists = Array.from(board.querySelectorAll(".column")) as HTMLElement[];
+  const start = { x: event.clientX, y: event.clientY };
+  let target = job.column;
+  const move = (e: PointerEvent) => {
+    const x = e.clientX - start.x, y = e.clientY - start.y;
+    if (Math.abs(x) + Math.abs(y) < 5) return;
+    board.classList.add("dragging");
+    lists[job.column]!.classList.add("from");
+    element.classList.add("held");
+    element.style.transform = `translate(${x}px, ${y}px)`;
+    target = lists.findIndex((list) => { const box = list.getBoundingClientRect(); return e.clientX >= box.left && e.clientX <= box.right; });
+    lists.forEach((list, i) => list.classList.toggle("over", i === target && i !== job.column));
   };
-  input.addEventListener("keydown", (e) => { if (e.key === "Enter") add(); });
-  return (
-    <section class="column">
-      <div class="column-head" style={{ "--col-tint": props.tint }}>
-        <h3>{props.name}</h3>
-        <span class="count">{items.length} · {items.reduce((a, t) => a + t.points, 0)} pt</span>
-      </div>
-      <div class="cards">
-        {items.map((t) => <TaskCard t={t} />)}
-        <div class="add">{input}<button class="btn btn-sm" onClick={add}>Add</button></div>
-      </div>
-    </section>
-  );
+  const drop = () => {
+    document.removeEventListener("pointermove", move);
+    document.removeEventListener("pointerup", drop);
+    board.classList.remove("dragging");
+    if (target >= 0 && target !== job.column) moveTo(job, target);
+    else draw();
+  };
+  document.addEventListener("pointermove", move);
+  document.addEventListener("pointerup", drop);
+}
+
+// ---- view ---------------------------------------------------------------------------------
+function Ticket(props: { job: Job }) {
+  const { job } = props;
+  const element = (
+    <article class="ticket" tabindex="0" data-ticket={String(job.ticket)} aria-label={`Ticket ${job.ticket}, ${job.bike}. Arrow keys move it.`}>
+      <h3>{job.bike}</h3>
+      <p>{job.work}</p>
+      <footer><span>{job.ticket}, {job.owner}</span><span class={job.late ? "late" : ""}>{job.due}</span></footer>
+    </article>
+  ) as HTMLElement;
+  element.addEventListener("pointerdown", (e) => drag(e as PointerEvent, job, element));
+  element.addEventListener("keydown", (e) => {
+    const by = { ArrowLeft: -1, ArrowRight: 1 }[(e as KeyboardEvent).key];
+    if (by) { e.preventDefault(); moveTo(job, job.column + by); }
+  });
+  return element;
 }
 
 function draw(): void {
-  render(<>{columns.map((c) => <Column name={c.name} tint={c.tint} />)}</>, boardHost);
+  const found = jobs.filter((j) => `${j.ticket} ${j.bike} ${j.work} ${j.owner}`.toLowerCase().includes(query.toLowerCase()));
   render(
     <>
-      <span class="eyebrow" style="margin-right: 4px">Filter</span>
-      <button class={["btn", "btn-sm", filter === null ? "btn-primary" : ""]} onClick={() => { filter = null; draw(); }}>All</button>
-      {Object.keys(labels).map((l) => (
-        <button class={["btn", "btn-sm", filter === l ? "btn-primary" : ""]} onClick={() => { filter = filter === l ? null : l; draw(); }}>
-          <span class="dot" style={{ background: labels[l]! }}></span>{l}
-        </button>
-      ))}
-      <div class="grow"></div>
-      <span class="small muted">{tasks.filter((t) => t.col === "Done").length} of {tasks.length} shipped</span>
-      <div class="progress" style="width: 140px; height: 10px; border: 2px solid var(--border)"><span style={{ width: `${(tasks.filter((t) => t.col === "Done").length / tasks.length) * 100}%` }}></span></div>
+      {columns.map((name, i) => {
+        const list = found.filter((j) => j.column === i);
+        return (
+          <section class="column">
+            <header><h2>{name}</h2><span>{list.length}</span></header>
+            <div class="tickets">
+              {list.map((job) => <Ticket job={job} />)}
+              {list.length ? null : <p class="none">{query ? "No match here" : "Nothing here"}</p>}
+            </div>
+          </section>
+        );
+      })}
     </>,
-    filterHost,
+    board,
   );
 }
 
+function drawDialog(): void {
+  if (!booking) { render(<></>, dialog); return; }
+  const bike = (<input class="input" name="bike" required />) as HTMLInputElement;
+  const work = (<textarea class="textarea" name="work" required></textarea>) as HTMLTextAreaElement;
+  const owner = (<input class="input" name="owner" required />) as HTMLInputElement;
+  const close = () => { booking = false; drawDialog(); };
+  const save = (event: Event) => {
+    event.preventDefault();
+    jobs.push({ ticket: Math.max(...jobs.map((j) => j.ticket)) + 1, column: 0, bike: bike.value.trim(), work: work.value.trim(), owner: owner.value.trim(), due: "No date yet" });
+    query = search.value = "";
+    close();
+    draw();
+  };
+  render(
+    <div class="cover" onKeyDown={(e: KeyboardEvent) => { if (e.key === "Escape") close(); }}>
+      <form class="book" role="dialog" aria-label="Book a bike in" onSubmit={save}>
+        <h2>Book a bike in</h2>
+        <label class="field"><span class="field-label">Bike</span>{bike}</label>
+        <label class="field"><span class="field-label">What needs doing</span>{work}</label>
+        <label class="field"><span class="field-label">Owner</span>{owner}</label>
+        <div class="actions"><button type="button" class="btn btn-ghost" onClick={close}>Cancel</button><button type="submit" class="btn btn-primary">Book in</button></div>
+      </form>
+    </div>,
+    dialog,
+  );
+  bike.focus();
+}
+
+const search = (<input class="input" type="search" placeholder="Ticket, bike or owner" aria-label="Search jobs" />) as HTMLInputElement;
+search.addEventListener("input", () => { query = search.value.trim(); draw(); });
+
 render(
-  <div class="board-app">
-    <header class="board-head">
-      <div class="stack-sm">
-        <span class="eyebrow">Sprint 14 · ends Friday</span>
-        <h1>Launch board</h1>
-      </div>
-      <div class="row">
-        <div class="avatar-stack">{["MK", "AL", "JD", "SO"].map((w) => <span class="avatar">{w}</span>)}</div>
-        <button class="btn">Share</button>
-        <button class="btn btn-primary">New sprint</button>
-      </div>
+  <main class="shop">
+    <header class="top">
+      <h1>Northside Cycles workshop</h1>
+      {search}
+      <button class="btn btn-primary" onClick={() => { booking = true; drawDialog(); }}>Book a bike in</button>
     </header>
-    {filterHost}
-    {boardHost}
-  </div>,
+    {board}
+    {dialog}
+  </main>,
   document.getElementById("root")!,
 );
 draw();
