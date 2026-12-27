@@ -232,12 +232,20 @@ impl Default for TextSystem {
 fn scan_font_db() -> fontdb::Database {
     let mut db = fontdb::Database::new();
     db.load_system_fonts();
-    db.set_monospace_family("Noto Sans Mono");
-    db.set_sans_serif_family("Open Sans");
-    db.set_serif_family("DejaVu Serif");
+    set_generic_families(&mut db);
     #[cfg(any(target_os = "android", target_os = "ios"))]
     install_mobile_fonts(&mut db);
     db
+}
+
+/// The families behind `sans-serif`, `serif` and `monospace`. On Windows and Linux these are
+/// cosmic-text's own defaults, whose absence its fallback lists make up for. macOS has none of
+/// them but always has these.
+fn set_generic_families(db: &mut fontdb::Database) {
+    let (sans, serif, mono) = if cfg!(target_os = "macos") { (".SF NS", "Times", "Menlo") } else { ("Open Sans", "DejaVu Serif", "Noto Sans Mono") };
+    db.set_sans_serif_family(sans);
+    db.set_serif_family(serif);
+    db.set_monospace_family(mono);
 }
 
 /// `fontdb` knows no system font directories for Android or iOS, and neither platform has the
@@ -695,11 +703,16 @@ fn content_wrap(content: &InlineContent) -> (bool, Wrap) {
 
 /// Axis values for a run: `font-variation-settings`, plus `wght` from `font-weight` so a
 /// variable font draws at the weight asked for rather than at its default instance. Fonts
-/// without those axes ignore them.
-fn variation_flags_for(s: &rendrix_css::ComputedStyle) -> cosmic_text::CacheKeyFlags {
+/// without those axes ignore them. The macOS system font also gets its optical size: left alone it
+/// draws small text with the tight letterforms meant for headlines.
+fn variation_flags_for(s: &rendrix_css::ComputedStyle, family: Family) -> cosmic_text::CacheKeyFlags {
     let mut v: Vec<([u8; 4], f32)> = s.font_variations.clone();
     if s.font_weight != 400 && !v.iter().any(|(t, _)| t == b"wght") {
         v.push((*b"wght", f32::from(s.font_weight)));
+    }
+    if cfg!(target_os = "macos") && family == Family::SansSerif && !v.iter().any(|(t, _)| t == b"opsz") {
+        // The axis of San Francisco. Whole sizes, so an animated size makes few variants.
+        v.push((*b"opsz", s.font_size.round().clamp(17.0, 96.0)));
     }
     v.sort_by(|a, b| a.0.cmp(&b.0));
     cosmic_text::variation_flags(&v)
@@ -748,7 +761,7 @@ fn shape_paragraph(fonts: &mut FontSystem, installed: &HashSet<String>, content:
                 }
                 a = a.font_features(f);
             }
-            a = a.cache_key_flags(variation_flags_for(s));
+            a = a.cache_key_flags(variation_flags_for(s, families[i]));
             (texts[i].as_str(), a)
         })
         .collect();
@@ -1599,10 +1612,7 @@ fn load_font_db_cache(locale: &str, path: &std::path::Path) -> Option<fontdb::Da
         return None;
     }
     let mut db = fontdb::Database::new();
-    // Same generic-family defaults cosmic-text installs in `FontSystem::new_with_fonts`.
-    db.set_monospace_family("Noto Sans Mono");
-    db.set_sans_serif_family("Open Sans");
-    db.set_serif_family("DejaVu Serif");
+    set_generic_families(&mut db);
     for _ in 0..n {
         let path_str = r.str()?;
         let index = r.u32()?;
@@ -2010,6 +2020,76 @@ mod tests {
         };
         let (light_ink, heavy_ink) = (ink(&mut t, &styled(100, &[])), ink(&mut t, &styled(900, &[])));
         assert!(heavy_ink > light_ink * 2, "{light_ink} {heavy_ink}");
+    }
+
+    /// Coverage of the first glyph of `c`.
+    fn first_ink(t: &mut TextSystem, c: &InlineContent) -> u32 {
+        let p = t.paragraph(c, None);
+        let g = &p.glyphs[0];
+        let key = g.glyph.physical((0.0, g.line_y), 1.0).cache_key;
+        t.raster(key).expect("glyph").rgba.chunks(4).map(|px| px[3] as u32).sum()
+    }
+
+    #[test]
+    fn a_glyph_does_not_inherit_the_weight_of_the_one_before() {
+        let data = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/inter-variable-wght.woff2")).unwrap();
+        let styled = |weight: u16| {
+            let mut s = ComputedStyle::default();
+            s.font_size = 32.0;
+            s.font_family = vec!["VarInter".to_string()].into();
+            s.font_weight = weight;
+            let s = Arc::new(s);
+            InlineContent::new(vec![InlineRun { text: "H".into(), style: s.clone(), node: 1, is_break: false }], s)
+        };
+        let ink = |weights: &[u16]| {
+            let mut t = TextSystem::new();
+            t.load_font_face(data.clone(), "VarInter", None, false);
+            weights.iter().map(|w| first_ink(&mut t, &styled(*w))).last().unwrap()
+        };
+        assert_eq!(ink(&[900, 400]), ink(&[400]));
+    }
+
+    #[test]
+    fn a_family_without_italics_is_slanted_not_replaced() {
+        let mut t = TextSystem::new();
+        t.load_font_face(include_bytes!("../fonts/Inter_400Regular.ttf").to_vec(), "OnlyUpright", None, false);
+        let styled = |style: FontStyle| {
+            let mut s = ComputedStyle::default();
+            s.font_family = vec!["OnlyUpright".to_string()].into();
+            s.font_style = style;
+            let s = Arc::new(s);
+            InlineContent::new(vec![InlineRun { text: "Hello".into(), style: s.clone(), node: 1, is_break: false }], s)
+        };
+        let (upright, italic) = (t.paragraph(&styled(FontStyle::Normal), None), t.paragraph(&styled(FontStyle::Italic), None));
+        let slant = cosmic_text::CacheKeyFlags::FAKE_ITALIC;
+        assert_eq!(upright.glyphs[0].glyph.font_id, italic.glyphs[0].glyph.font_id);
+        assert!(!upright.glyphs[0].glyph.cache_key_flags.contains(slant) && italic.glyphs[0].glyph.cache_key_flags.contains(slant));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_text_uses_the_system_families_at_every_weight() {
+        let mut t = TextSystem::new();
+        let mut uses = |family: &str, text: &str, css: &str, weight: u16, style: FontStyle| {
+            let mut s = ComputedStyle::default();
+            s.font_family = vec![css.to_string()].into();
+            s.font_weight = weight;
+            s.font_style = style;
+            let s = Arc::new(s);
+            let p = t.paragraph(&InlineContent::new(vec![InlineRun { text: text.into(), style: s.clone(), node: 1, is_break: false }], s), None);
+            assert!(p.glyphs.iter().all(|g| g.glyph.glyph_id != 0), "{text} has glyphs");
+            let face = t.fonts().db().face(p.glyphs[0].glyph.font_id).unwrap();
+            assert!(family.is_empty() || face.families.iter().any(|f| f.0 == family), "{css} {weight} {style:?}: {:?}", face.families);
+        };
+        for weight in [100, 400, 500, 600, 700, 900] {
+            for style in [FontStyle::Normal, FontStyle::Italic] {
+                uses(".SF NS", "Hello", "system-ui", weight, style);
+                uses("Menlo", "Hello", "monospace", weight, style);
+                uses("Times", "Hello", "serif", weight, style);
+                uses("Apple Color Emoji", "\u{2764}\u{fe0f}", "system-ui", weight, style);
+                uses("", "\u{4e2d}\u{6587}\u{6c49}\u{5b57}", "system-ui", weight, style);
+            }
+        }
     }
 
     #[test]

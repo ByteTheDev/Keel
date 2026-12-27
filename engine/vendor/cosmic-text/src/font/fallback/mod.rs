@@ -260,6 +260,14 @@ impl<'a> FontFallbackIter<'a> {
         }
     }
 
+    /// RENDRIX: whether to slant glyphs of this face, an upright one standing in for an italic.
+    pub fn slants(&self, id: fontdb::ID, wanted: fontdb::Style) -> bool {
+        wanted != fontdb::Style::Normal
+            && self.font_system.db().face(id).is_some_and(|f| {
+                f.style == fontdb::Style::Normal && !f.post_script_name.contains("Emoji")
+            })
+    }
+
     pub fn shape_caches(&mut self) -> &mut ShapeBuffer {
         &mut self.font_system.shape_buffer
     }
@@ -285,6 +293,18 @@ impl<'a> FontFallbackIter<'a> {
             .find(|m_key| self.face_contains_family(m_key.id, default_family_name))
     }
 
+    /// RENDRIX: like the requested family, a fallback family is used at its closest style and
+    /// weight. Upstream skipped it without an exact match, so bold text left a variable system font
+    /// (San Francisco) for an unrelated family, and bold emoji or italic CJK their script's.
+    fn closest_face(&mut self, family: &str) -> Option<Arc<Font>> {
+        let id = self
+            .font_match_keys
+            .iter()
+            .find(|m_key| self.face_contains_family(m_key.id, family))?
+            .id;
+        self.font_system.get_font(id)
+    }
+
     fn next_item(&mut self, fallbacks: &Fallbacks) -> Option<<Self as Iterator>::Item> {
         if let Some(fallback_info) = self.font_system.monospace_fallbacks_buffer.pop_first() {
             if let Some(font) = self.font_system.get_font(fallback_info.id) {
@@ -295,7 +315,7 @@ impl<'a> FontFallbackIter<'a> {
         let font_match_keys_iter = |is_mono| {
             self.font_match_keys
                 .iter()
-                .filter(move |m_key| m_key.font_weight_diff == 0 || is_mono)
+                .filter(move |m_key| (m_key.font_weight_diff == 0 || is_mono) && !m_key.style_differs)
         };
 
         'DEF_FAM: while self.default_i < self.default_families.len() {
@@ -410,12 +430,8 @@ impl<'a> FontFallbackIter<'a> {
             while self.script_i.1 < script_families.len() {
                 let script_family = script_families[self.script_i.1];
                 self.script_i.1 += 1;
-                for m_key in font_match_keys_iter(false) {
-                    if self.face_contains_family(m_key.id, script_family) {
-                        if let Some(font) = self.font_system.get_font(m_key.id) {
-                            return Some(font);
-                        }
-                    }
+                if let Some(font) = self.closest_face(script_family) {
+                    return Some(font);
                 }
                 log::debug!(
                     "failed to find family '{}' for script {:?} and locale '{}'",
@@ -433,12 +449,8 @@ impl<'a> FontFallbackIter<'a> {
         while self.common_i < common_families.len() {
             let common_family = common_families[self.common_i];
             self.common_i += 1;
-            for m_key in font_match_keys_iter(false) {
-                if self.face_contains_family(m_key.id, common_family) {
-                    if let Some(font) = self.font_system.get_font(m_key.id) {
-                        return Some(font);
-                    }
-                }
+            if let Some(font) = self.closest_face(common_family) {
+                return Some(font);
             }
             log::debug!("failed to find family '{}'", common_family);
         }
