@@ -175,3 +175,40 @@ fn gradients_full_syntax() {
     assert_eq!(s.background_position[0], (Dim::Percent(50.0), Dim::Percent(50.0)));
     assert_eq!(s.background_position[1], (Dim::Calc(100.0, -8.0), Dim::Calc(100.0, -8.0)));
 }
+
+#[test]
+fn liquid_glass_parses_in_a_backdrop_only() {
+    use rendrix_css::{liquid_glass, Color, LiquidGlass};
+    let glass = |v: &str| liquid_glass(&styled(&[("backdrop-filter", v)]).backdrop_filter).unwrap();
+    assert_eq!(glass("liquid-glass()"), LiquidGlass::default());
+    let g = glass("blur(2px) saturate(1.4) liquid-glass( tint rgb(255 0 0 / 50%) , refraction -12px, bezel 1em, dispersion 40%, highlight .25, light .25turn, merge 24px)");
+    assert_eq!((g.bezel, g.refraction, g.dispersion, g.highlight, g.merge), (16.0, -12.0, 0.4, 0.25, Some(24.0)));
+    assert!((g.light - std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+    assert_eq!(g.tint, Color::rgba(1.0, 0.0, 0.0, 0.5));
+    for bad in [
+        "liquid-glass(bezel)", "liquid-glass(bezel -1px)", "liquid-glass(merge -1px)", "liquid-glass(shine 1)", "liquid-glass(bezel 1px, bezel 2px)",
+        "liquid-glass(tint nope)", "liquid-glass(light 3px)",
+    ] {
+        assert!(try_apply("backdrop-filter", bad).is_none(), "{bad}");
+    }
+    assert!(try_apply("filter", "liquid-glass()").is_none());
+}
+
+#[test]
+fn supports_asks_the_parser() {
+    use rendrix_css::cascade::{supports, supports_declaration};
+    assert!(supports_declaration("backdrop-filter", "liquid-glass()"));
+    assert!(supports_declaration("COLOR", "light-dark(red, blue)") && supports_declaration("width", "var(--w)") && supports_declaration("--x", "anything"));
+    assert!(!supports_declaration("backdrop-filter", "liquid-glas()") && !supports_declaration("no-such-property", "1px"));
+    assert!(supports("(display: grid) and (not (display: nope))") && supports("display: grid") && supports("selector(:has(a))"));
+    assert!(!supports("display: nope"));
+}
+
+#[test]
+fn reduced_transparency_is_a_media_feature() {
+    use rendrix_css::{parser::MediaQueryList, MediaContext};
+    let on = MediaContext { reduced_transparency: true, ..Default::default() };
+    let q = |s: &str, cx: &MediaContext| MediaQueryList::parse(s).matches(cx);
+    assert!(q("(prefers-reduced-transparency: reduce)", &on) && !q("(prefers-reduced-transparency: reduce)", &Default::default()));
+    assert!(q("(prefers-reduced-transparency: no-preference)", &Default::default()) && !q("(prefers-reduced-transparency: no-preference)", &on));
+}
