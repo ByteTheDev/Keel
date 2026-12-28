@@ -13,8 +13,8 @@ runtime, the rendering pipeline and the application platform, and is not trying 
 > **Status: early.** The first end-to-end milestone works on Windows; the web-platform surface is broad but
 > incomplete, and several capabilities are approximations rather than full browser implementations.
 > [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) lists exactly what is supported, partial and missing,
-> and marks ✅ only where there is a test. macOS and Linux are built and tested in CI but have not been
-> manually run with GPU-visible output. Rendrix is not a sandbox for hostile code; see
+> and marks ✅ only where there is a test. macOS has been tested on one Apple silicon Mac; Linux is
+> built and tested in CI but has not been manually run with GPU-visible output. Rendrix is not a sandbox for hostile code; see
 > [docs/SAFETY.md](docs/SAFETY.md).
 
 ```tsx
@@ -58,8 +58,8 @@ studio, brutal, terminal or atelier, with bundled fonts. Add the kit to any proj
 `rendrix ui add --theme <name>`. See [Designing apps](packages/cli/docs/design.md). Ship it: `rendrix package` produces one
 standalone executable that needs no Node, Bun or browser. The npm CLI installs its matching native Rendrix
 runtime automatically on macOS arm64/x64, Linux arm64/x64, and Windows x64; `rendrix package` embeds that
-runtime into the app executable. The bare Windows `rendrix-runtime.exe` built with
-the current release profile is roughly 15–16 MB; the older ≈13.8 MB figure was a *packaged app* from a
+runtime into the app executable. The bare Windows `rendrix-runtime.exe` built with the current release profile
+measured 24,641,216 bytes (23.5 MiB) on 2026-12-21; the older ≈13.8 MB figure was a *packaged app* from a
 pre-0.5.0 revision and is not comparable (see [PERF_BINARY_SIZE.md](docs/PERF_BINARY_SIZE.md)). Packaging is target-driven:
 `rendrix package --target win32-x86` (also `i686-pc-windows-msvc` / `ia32`) cross-packages 32-bit Windows
 alongside `win32-x64` and `win32-arm64`; Linux covers `linux-x64` / `linux-arm64` plus the 32-bit
@@ -101,6 +101,8 @@ CLI: `init`, `dev`, `build`, `run`, `check`, `package`, `render`, `doctor`. Deta
 * **GPU access.** [WebGPU](docs/WEBGPU.md) through `navigator.gpu` and `canvas.getContext("webgpu")`, native
   over wgpu, and [`rendrix.gfx`](docs/SHADERS.md): draw any element through a WGSL function, or run a compute shader on
   typed arrays. New in 0.6.7 and run on one GPU so far (NVIDIA, Windows, Vulkan).
+* **Liquid glass.** [`backdrop-filter: liquid-glass()`](docs/LIQUID_GLASS.md) and `rendrix.glass`: surfaces that refract, tint
+  and light what is behind them, and flow together when they come close.
 * **Web APIs.** `fetch` (with a cookie jar and `FormData`), `WebSocket`, `URL`, `localStorage`,
   `AbortController`, `TextEncoder`/`Decoder`, `matchMedia`, `structuredClone`, `crypto.getRandomValues`
   and `crypto.subtle.digest`, `<audio>` playback (WAV, FLAC, Ogg Vorbis, MP3 and AAC-in-MP4 through a
@@ -114,7 +116,7 @@ CLI: `init`, `dev`, `build`, `run`, `check`, `package`, `render`, `doctor`. Deta
   (each with a runnable example app) and an experimental WebAssembly target (`rendrix-web`) that runs
   the same engine in a browser Worker with the browser's own JS engine.
 
-Known gaps include manual screen-reader and macOS/Linux GPU-visible validation, a WebGL2 fallback run
+Known gaps include manual screen-reader and Linux GPU-visible validation, a WebGL2 fallback run
 in a browser without WebGPU, Service Workers, IndexedDB, and WebGPU in the web target and in workers. Remaining CSS gaps
 include percentage columns in auto-width tables, floats spanning containing blocks, rotated vertical
 glyph runs and mask sizing and positioning. See the [compatibility matrix](docs/COMPATIBILITY.md) for
@@ -135,10 +137,11 @@ feature-level status and test evidence and the [roadmap](docs/ROADMAP.md) for ve
 | `examples/app-3d/` | 3D scene example |
 | `examples/webgpu/` | WebGPU triangle, compute-driven particles under DOM controls, several canvases on one device |
 | `examples/shaders/` | Procedural and post-processing shaders on elements, a canvas as a texture, a compute kernel |
+| `examples/liquid-glass/` | A glass panel with live controls, and a dock whose buttons flow together |
 | `examples/canvas-2d/` | Up to 50,000 animated Canvas 2D shapes |
-| `website/` | Marketing site, in-page documentation tabs (synced from `docs/`) and the full documentation page (`documentation.html`, built from `packages/cli/docs/` by `node website/build-docs.mjs`) |
+| `website/` | Marketing site (its app pictures in `assets/shots/` are `rendrix render` captures of the templates and examples) and the full documentation page (`documentation.html`, built from `packages/cli/docs/` by `node website/build-docs.mjs`) |
 | `video/` | Optional Remotion project that renders launch videos from the Render/frame-sequence pipeline (not part of the engine) |
-| `docs/` | [Architecture](docs/ARCHITECTURE.md), [graphics](docs/GRAPHICS.md), [WebGPU](docs/WEBGPU.md), [shaders](docs/SHADERS.md), [adapters](docs/ADAPTERS.md), [compatibility](docs/COMPATIBILITY.md), [building](docs/BUILDING.md), [mobile](docs/MOBILE.md), [safety](docs/SAFETY.md), [performance](docs/PERFORMANCE_AUDIT.md), [binary size](docs/PERF_BINARY_SIZE.md), [roadmap](docs/ROADMAP.md), [accessibility plan](docs/ACCESSIBILITY_PLAN.md) |
+| `docs/` | [Architecture](docs/ARCHITECTURE.md), [graphics](docs/GRAPHICS.md), [WebGPU](docs/WEBGPU.md), [shaders](docs/SHADERS.md), [liquid glass](docs/LIQUID_GLASS.md), [adapters](docs/ADAPTERS.md), [compatibility](docs/COMPATIBILITY.md), [building](docs/BUILDING.md), [mobile](docs/MOBILE.md), [safety](docs/SAFETY.md), [performance](docs/PERFORMANCE_AUDIT.md), [binary size](docs/PERF_BINARY_SIZE.md), [roadmap](docs/ROADMAP.md), [accessibility plan](docs/ACCESSIBILITY_PLAN.md) |
 
 Earlier versions of this project compiled a static HTML subset to a native view tree and shipped an Electron
 compatibility layer. That direction was replaced; the old code remains in git history

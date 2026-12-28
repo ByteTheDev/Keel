@@ -14,6 +14,10 @@ pub struct GlyphInfo {
     pub glyph: cosmic_text::LayoutGlyph,
     /// Baseline of the line, relative to the paragraph's top.
     pub line_y: f32,
+    /// Top edge of the line, relative to the paragraph's top.
+    pub line_top: f32,
+    /// Line box height in px.
+    pub line_height: f32,
     pub run: usize,
 }
 
@@ -232,12 +236,20 @@ impl Default for TextSystem {
 fn scan_font_db() -> fontdb::Database {
     let mut db = fontdb::Database::new();
     db.load_system_fonts();
-    db.set_monospace_family("Noto Sans Mono");
-    db.set_sans_serif_family("Open Sans");
-    db.set_serif_family("DejaVu Serif");
+    set_generic_families(&mut db);
     #[cfg(any(target_os = "android", target_os = "ios"))]
     install_mobile_fonts(&mut db);
     db
+}
+
+/// The families behind `sans-serif`, `serif` and `monospace`. On Windows and Linux these are
+/// cosmic-text's own defaults, whose absence its fallback lists make up for. macOS has none of
+/// them but always has these.
+fn set_generic_families(db: &mut fontdb::Database) {
+    let (sans, serif, mono) = if cfg!(target_os = "macos") { (".SF NS", "Times", "Menlo") } else { ("Open Sans", "DejaVu Serif", "Noto Sans Mono") };
+    db.set_sans_serif_family(sans);
+    db.set_serif_family(serif);
+    db.set_monospace_family(mono);
 }
 
 /// `fontdb` knows no system font directories for Android or iOS, and neither platform has the
@@ -695,11 +707,30 @@ fn content_wrap(content: &InlineContent) -> (bool, Wrap) {
 
 /// Axis values for a run: `font-variation-settings`, plus `wght` from `font-weight` so a
 /// variable font draws at the weight asked for rather than at its default instance. Fonts
-/// without those axes ignore them.
-fn variation_flags_for(s: &rendrix_css::ComputedStyle) -> cosmic_text::CacheKeyFlags {
+/// without those axes ignore them. The macOS system font also gets its optical size: left alone it
+/// draws small text with the tight letterforms meant for headlines.
+fn variation_flags_for(s: &rendrix_css::ComputedStyle, family: Family) -> cosmic_text::CacheKeyFlags {
+    if s.font_variations.is_empty() {
+        let mut arr = [([0u8; 4], 0.0f32); 2];
+        let mut n = 0usize;
+        // Keep sorted by tag: "opsz" < "wght".
+        if cfg!(target_os = "macos") && family == Family::SansSerif {
+            arr[n] = (*b"opsz", s.font_size.round().clamp(17.0, 96.0));
+            n += 1;
+        }
+        if s.font_weight != 400 {
+            arr[n] = (*b"wght", f32::from(s.font_weight));
+            n += 1;
+        }
+        return cosmic_text::variation_flags(&arr[..n]);
+    }
     let mut v: Vec<([u8; 4], f32)> = s.font_variations.clone();
     if s.font_weight != 400 && !v.iter().any(|(t, _)| t == b"wght") {
         v.push((*b"wght", f32::from(s.font_weight)));
+    }
+    if cfg!(target_os = "macos") && family == Family::SansSerif && !v.iter().any(|(t, _)| t == b"opsz") {
+        // The axis of San Francisco. Whole sizes, so an animated size makes few variants.
+        v.push((*b"opsz", s.font_size.round().clamp(17.0, 96.0)));
     }
     v.sort_by(|a, b| a.0.cmp(&b.0));
     cosmic_text::variation_flags(&v)
@@ -748,7 +779,7 @@ fn shape_paragraph(fonts: &mut FontSystem, installed: &HashSet<String>, content:
                 }
                 a = a.font_features(f);
             }
-            a = a.cache_key_flags(variation_flags_for(s));
+            a = a.cache_key_flags(variation_flags_for(s, families[i]));
             (texts[i].as_str(), a)
         })
         .collect();
@@ -809,7 +840,13 @@ fn finish_paragraph(buffer: Buffer, text: &str, width: Option<f32>) -> Paragraph
                     cur = Some(Segment { run: seg_run, x: g.x, w: g.w, line_y: run.line_y, line_top: run.line_top, line_height: run.line_height });
                 }
             }
-            glyphs.push(GlyphInfo { glyph: g.clone(), line_y: run.line_y, run: seg_run });
+            glyphs.push(GlyphInfo {
+                glyph: g.clone(),
+                line_y: run.line_y,
+                line_top: run.line_top,
+                line_height: run.line_height,
+                run: seg_run,
+            });
         }
         if let Some(s) = cur.take() {
             segments.push(s);
@@ -868,7 +905,7 @@ fn shifted(p: &Paragraph, dx: f32) -> Paragraph {
     let glyphs = p.glyphs.iter().map(|g| {
         let mut glyph = g.glyph.clone();
         glyph.x += dx;
-        GlyphInfo { glyph, line_y: g.line_y, run: g.run }
+        GlyphInfo { glyph, line_y: g.line_y, line_top: g.line_top, line_height: g.line_height, run: g.run }
     }).collect();
     let segments = p.segments.iter().map(|s| Segment { x: s.x + dx, ..*s }).collect();
     Paragraph {
@@ -1205,13 +1242,19 @@ impl TextSystem {
                 }
                 let mut glyph = g.glyph.clone();
                 glyph.x += left;
-                glyph.y += y;
+                // `line_y` carries the slice's vertical offset; `glyph.y` stays line-relative.
                 // Byte offsets become absolute in the full text, so positional queries never
                 // need to know which slice a glyph came from.
                 glyph.start += offset;
                 glyph.end += offset;
                 max_w = max_w.max(glyph.x + glyph.w);
-                glyphs.push(GlyphInfo { glyph, line_y: g.line_y + y, run: g.run });
+                glyphs.push(GlyphInfo {
+                    glyph,
+                    line_y: g.line_y + y,
+                    line_top: g.line_top + y,
+                    line_height: g.line_height,
+                    run: g.run,
+                });
             }
             for s in &p.segments {
                 if s.line_y >= cut_baseline {
@@ -1599,22 +1642,39 @@ fn load_font_db_cache(locale: &str, path: &std::path::Path) -> Option<fontdb::Da
         return None;
     }
     let mut db = fontdb::Database::new();
-    // Same generic-family defaults cosmic-text installs in `FontSystem::new_with_fonts`.
-    db.set_monospace_family("Noto Sans Mono");
-    db.set_sans_serif_family("Open Sans");
-    db.set_serif_family("DejaVu Serif");
+    set_generic_families(&mut db);
+    // Deduplicate `stat` syscalls: `.ttc`/`.otc` collections hold many faces per file,
+    // and consecutive faces almost always share the same path.
+    let mut last_stat: Option<(String, u64, u64, u32)> = None;
+    let mut stat_cache: HashMap<String, (u64, u64, u32)> = HashMap::new();
     for _ in 0..n {
         let path_str = r.str()?;
         let index = r.u32()?;
         let size = r.u64()?;
         let sec = r.u64()?;
         let nanos = r.u32()?;
-        let meta = std::fs::metadata(&path_str).ok()?;
-        if meta.len() != size {
-            return None;
-        }
-        let mtime = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
-        if mtime.as_secs() != sec || mtime.subsec_nanos() != nanos {
+        let (fsize, fsec, fnanos) = if let Some((lp, ls, lsec, lns)) = &last_stat {
+            if *lp == path_str {
+                (*ls, *lsec, *lns)
+            } else if let Some(&v) = stat_cache.get(&path_str) {
+                v
+            } else {
+                let meta = std::fs::metadata(&path_str).ok()?;
+                let mtime = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+                let v = (meta.len(), mtime.as_secs(), mtime.subsec_nanos());
+                stat_cache.insert(path_str.clone(), v);
+                last_stat = Some((path_str.clone(), v.0, v.1, v.2));
+                v
+            }
+        } else {
+            let meta = std::fs::metadata(&path_str).ok()?;
+            let mtime = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+            let v = (meta.len(), mtime.as_secs(), mtime.subsec_nanos());
+            stat_cache.insert(path_str.clone(), v);
+            last_stat = Some((path_str.clone(), v.0, v.1, v.2));
+            v
+        };
+        if fsize != size || fsec != sec || fnanos != nanos {
             return None;
         }
         let nfam = r.u32()?;
@@ -1670,11 +1730,15 @@ impl TextMeasurer for TextSystem {
         // (so it does not overflow its box), but that must not shrink intrinsic sizes: auto grid
         // and table columns and fit-content boxes start from min-content.
         let wraps = !matches!(content.container.white_space, WhiteSpace::NoWrap | WhiteSpace::Pre);
-        if max_width == Some(0.0) && wraps && content.container.word_break != WordBreak::BreakAll && content.container.overflow_wrap != rendrix_css::OverflowWrap::Anywhere && !content.container.writing_mode.is_vertical() {
+        if max_width == Some(0.0) && wraps && content.container.word_break != WordBreak::BreakAll && content.container.overflow_wrap != rendrix_css::OverflowWrap::Anywhere {
             let natural = self.paragraph(content, None);
             let longest = longest_word(&natural);
             let p = self.paragraph(content, Some(longest.ceil()));
-            return (p.width.ceil(), p.height.ceil());
+            return if content.container.writing_mode.is_vertical() {
+                (p.height.ceil(), p.width.ceil())
+            } else {
+                (p.width.ceil(), p.height.ceil())
+            };
         }
         let p = self.paragraph(content, max_width);
         // Vertical writing modes lay the inline axis down the page: `max_width` limits the
@@ -2010,6 +2074,76 @@ mod tests {
         };
         let (light_ink, heavy_ink) = (ink(&mut t, &styled(100, &[])), ink(&mut t, &styled(900, &[])));
         assert!(heavy_ink > light_ink * 2, "{light_ink} {heavy_ink}");
+    }
+
+    /// Coverage of the first glyph of `c`.
+    fn first_ink(t: &mut TextSystem, c: &InlineContent) -> u32 {
+        let p = t.paragraph(c, None);
+        let g = &p.glyphs[0];
+        let key = g.glyph.physical((0.0, g.line_y), 1.0).cache_key;
+        t.raster(key).expect("glyph").rgba.chunks(4).map(|px| px[3] as u32).sum()
+    }
+
+    #[test]
+    fn a_glyph_does_not_inherit_the_weight_of_the_one_before() {
+        let data = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/inter-variable-wght.woff2")).unwrap();
+        let styled = |weight: u16| {
+            let mut s = ComputedStyle::default();
+            s.font_size = 32.0;
+            s.font_family = vec!["VarInter".to_string()].into();
+            s.font_weight = weight;
+            let s = Arc::new(s);
+            InlineContent::new(vec![InlineRun { text: "H".into(), style: s.clone(), node: 1, is_break: false }], s)
+        };
+        let ink = |weights: &[u16]| {
+            let mut t = TextSystem::new();
+            t.load_font_face(data.clone(), "VarInter", None, false);
+            weights.iter().map(|w| first_ink(&mut t, &styled(*w))).last().unwrap()
+        };
+        assert_eq!(ink(&[900, 400]), ink(&[400]));
+    }
+
+    #[test]
+    fn a_family_without_italics_is_slanted_not_replaced() {
+        let mut t = TextSystem::new();
+        t.load_font_face(include_bytes!("../fonts/Inter_400Regular.ttf").to_vec(), "OnlyUpright", None, false);
+        let styled = |style: FontStyle| {
+            let mut s = ComputedStyle::default();
+            s.font_family = vec!["OnlyUpright".to_string()].into();
+            s.font_style = style;
+            let s = Arc::new(s);
+            InlineContent::new(vec![InlineRun { text: "Hello".into(), style: s.clone(), node: 1, is_break: false }], s)
+        };
+        let (upright, italic) = (t.paragraph(&styled(FontStyle::Normal), None), t.paragraph(&styled(FontStyle::Italic), None));
+        let slant = cosmic_text::CacheKeyFlags::FAKE_ITALIC;
+        assert_eq!(upright.glyphs[0].glyph.font_id, italic.glyphs[0].glyph.font_id);
+        assert!(!upright.glyphs[0].glyph.cache_key_flags.contains(slant) && italic.glyphs[0].glyph.cache_key_flags.contains(slant));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_text_uses_the_system_families_at_every_weight() {
+        let mut t = TextSystem::new();
+        let mut uses = |family: &str, text: &str, css: &str, weight: u16, style: FontStyle| {
+            let mut s = ComputedStyle::default();
+            s.font_family = vec![css.to_string()].into();
+            s.font_weight = weight;
+            s.font_style = style;
+            let s = Arc::new(s);
+            let p = t.paragraph(&InlineContent::new(vec![InlineRun { text: text.into(), style: s.clone(), node: 1, is_break: false }], s), None);
+            assert!(p.glyphs.iter().all(|g| g.glyph.glyph_id != 0), "{text} has glyphs");
+            let face = t.fonts().db().face(p.glyphs[0].glyph.font_id).unwrap();
+            assert!(family.is_empty() || face.families.iter().any(|f| f.0 == family), "{css} {weight} {style:?}: {:?}", face.families);
+        };
+        for weight in [100, 400, 500, 600, 700, 900] {
+            for style in [FontStyle::Normal, FontStyle::Italic] {
+                uses(".SF NS", "Hello", "system-ui", weight, style);
+                uses("Menlo", "Hello", "monospace", weight, style);
+                uses("Times", "Hello", "serif", weight, style);
+                uses("Apple Color Emoji", "\u{2764}\u{fe0f}", "system-ui", weight, style);
+                uses("", "\u{4e2d}\u{6587}\u{6c49}\u{5b57}", "system-ui", weight, style);
+            }
+        }
     }
 
     #[test]

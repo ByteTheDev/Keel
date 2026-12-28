@@ -15,6 +15,9 @@ use super::fallback::{Fallback, Fallbacks, MonospaceFallbackInfo, PlatformFallba
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct FontMatchKey {
+    /// RENDRIX: the face has another style than the one asked for. First, so that such faces sort
+    /// after every face of the right style.
+    pub(crate) style_differs: bool,
     pub(crate) font_weight_diff: u16,
     pub(crate) font_weight: u16,
     pub(crate) id: fontdb::ID,
@@ -325,6 +328,7 @@ impl FontSystem {
                     .faces()
                     .filter(|face| attrs.matches(face))
                     .map(|face| FontMatchKey {
+                        style_differs: face.style != attrs.style,
                         font_weight_diff: attrs.weight.0.abs_diff(face.weight.0),
                         font_weight: face.weight.0,
                         id: face.id,

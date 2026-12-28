@@ -45,8 +45,9 @@ cd packages/react-adapter && npm test        # or solid-adapter / vue-adapter
 ```
 
 Tests skip themselves (with a reason) when no `rendrix-runtime` binary is available; build one
-with `npm run runtime` at the repo root or point `RENDRIX_RUNTIME` at it. No CI job shells into
-these packages yet, so the matrix is evidence from a recorded run, not a gated check.
+with `npm run runtime` at the repo root or point `RENDRIX_RUNTIME` at it. The `adapters` job in
+`.github/workflows/ci.yml` runs every `packages/*-adapter` suite against the Windows runtime it
+builds, then replays each example walkthrough, so a broken adapter fails CI.
 
 Running an example by hand:
 

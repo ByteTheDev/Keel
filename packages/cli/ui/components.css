@@ -46,7 +46,7 @@ hr, .divider { border: 0; height: var(--border-width); background: var(--border)
 .subtitle { color: var(--text-2); font-size: var(--text-lg); }
 .eyebrow, .label {
   font-family: var(--label-font);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   font-weight: var(--weight-strong);
   letter-spacing: var(--tracking-label);
   text-transform: var(--label-transform);
@@ -57,7 +57,7 @@ hr, .divider { border: 0; height: var(--border-width); background: var(--border)
 .small { font-size: var(--text-sm); }
 .tiny { font-size: var(--text-xs); }
 .strong { font-weight: var(--weight-strong); }
-.num { font-family: var(--font-mono); letter-spacing: -0.01em; }
+.num { font-variant-numeric: tabular-nums; }
 .accent { color: var(--accent); }
 .truncate { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .clamp-2 { -webkit-line-clamp: 2; overflow: hidden; }
@@ -118,7 +118,7 @@ hr, .divider { border: 0; height: var(--border-width); background: var(--border)
 }
 .nav-item:hover { background: var(--surface-2); color: var(--text); }
 .nav-item.active, .nav-item[aria-current="page"] { background: var(--nav-active-bg, var(--surface-3)); color: var(--nav-active-text, var(--text)); font-weight: var(--weight-medium); }
-.nav-item .count { margin-left: auto; font-size: var(--text-xs); color: var(--text-3); font-family: var(--font-mono); }
+.nav-item .count { margin-left: auto; font-size: var(--text-xs); color: var(--text-3); font-variant-numeric: tabular-nums; }
 
 .topbar {
   display: flex;
@@ -162,7 +162,7 @@ hr, .divider { border: 0; height: var(--border-width); background: var(--border)
 .btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .btn:disabled, .btn[aria-disabled="true"] { opacity: 0.45; cursor: default; transform: none; }
 .btn-primary { background: var(--accent); border-color: var(--btn-primary-border, var(--accent)); color: var(--accent-text); box-shadow: var(--btn-primary-shadow, var(--btn-shadow, var(--shadow-sm))); }
-.btn-primary:hover { background: color-mix(in oklab, var(--accent) 88%, var(--text)); border-color: var(--btn-primary-border, color-mix(in oklab, var(--accent) 88%, var(--text))); }
+.btn-primary:hover { background: color-mix(in oklab, var(--accent) 86%, var(--accent-text)); border-color: var(--btn-primary-border, transparent); }
 .btn-ghost { background: transparent; border-color: transparent; box-shadow: none; color: var(--text-2); }
 .btn-ghost:hover { background: var(--surface-2); border-color: transparent; color: var(--text); }
 .btn-soft { background: var(--accent-soft); border-color: transparent; color: var(--accent); box-shadow: none; }
@@ -201,6 +201,7 @@ hr, .divider { border: 0; height: var(--border-width); background: var(--border)
 .textarea { height: auto; min-height: 96px; padding: var(--space-2) var(--space-3); line-height: var(--leading); }
 .input:hover, .select:hover, .textarea:hover { border-color: var(--border-strong); }
 .input:focus, .select:focus, .textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--focus); outline: none; }
+.select { line-height: calc(var(--control-height) - 2 * var(--border-width)); }
 .input-sm { height: var(--control-height-sm); font-size: var(--text-sm); }
 .input-group { display: flex; align-items: center; gap: var(--space-2); height: var(--control-height); padding: 0 var(--space-3); border: var(--border-width) solid var(--input-border, var(--border)); border-radius: var(--input-radius, var(--radius)); background: var(--input-bg, var(--surface)); color: var(--text-3); }
 .input-group .input { border: 0; padding: 0; height: 100%; background: transparent; box-shadow: none; flex: 1; min-width: 0; }
@@ -382,7 +383,7 @@ hr, .divider { border: 0; height: var(--border-width); background: var(--border)
 .stat { display: flex; flex-direction: column; gap: var(--space-1); }
 .stat-label { font-family: var(--label-font); font-size: var(--text-xs); font-weight: var(--weight-strong); letter-spacing: var(--tracking-label); text-transform: var(--label-transform); color: var(--text-3); }
 .stat-value { font-family: var(--stat-font, var(--font-display)); font-size: var(--text-3xl); font-weight: var(--stat-weight, var(--weight-display)); letter-spacing: var(--stat-tracking, var(--tracking-display)); line-height: 1.1; color: var(--text); }
-.stat-delta { font-family: var(--font-mono); font-size: var(--text-sm); color: var(--text-3); }
+.stat-delta { font-variant-numeric: tabular-nums; font-size: var(--text-sm); color: var(--text-3); }
 .stat-delta.up { color: var(--success); }
 .stat-delta.down { color: var(--danger); }
 
@@ -414,7 +415,7 @@ hr, .divider { border: 0; height: var(--border-width); background: var(--border)
 .table th { text-align: left; padding: var(--space-2) var(--space-4); font-family: var(--label-font); font-size: var(--text-xs); font-weight: var(--weight-strong); letter-spacing: var(--tracking-label); text-transform: var(--label-transform); color: var(--text-3); border-bottom: var(--border-width) solid var(--border); }
 .table td { padding: var(--space-3) var(--space-4); border-bottom: var(--border-width) solid var(--border); color: var(--text); }
 .table tr:hover td { background: var(--surface-2); }
-.table .num, .table td.num { text-align: right; font-family: var(--font-mono); }
+.table .num, .table td.num { text-align: right; font-variant-numeric: tabular-nums; }
 
 /* Key/value rows for settings and detail panes. */
 .kv { display: grid; grid-template-columns: 140px minmax(0, 1fr); gap: var(--space-2) var(--space-4); font-size: var(--text-md); }
@@ -491,6 +492,14 @@ hr, .divider { border: 0; height: var(--border-width); background: var(--border)
 /* ---------------------------------------------------------------- utility surfaces */
 
 .glass { background: color-mix(in oklab, var(--surface) 62%, transparent); backdrop-filter: blur(18px) saturate(160%); border: var(--border-width) solid color-mix(in oklab, var(--border) 70%, transparent); }
+/* Refracting glass (docs: liquid-glass). `liquid-glass` is frosted for text on top,
+ * `liquid-glass-clear` nearly sharp for controls over pictures. */
+.liquid-glass, .liquid-glass-clear { border-radius: var(--radius-xl); box-shadow: 0 10px 32px rgb(0 0 0 / 0.2); }
+.liquid-glass { backdrop-filter: blur(6px) saturate(150%) liquid-glass(bezel 22px, refraction 34px, dispersion 0.12, tint color-mix(in oklab, var(--surface) 40%, transparent)); }
+.liquid-glass-clear { backdrop-filter: blur(0.5px) saturate(110%) liquid-glass(bezel 22px, refraction 40px, dispersion 0.2, highlight 0.7); }
+@media (prefers-reduced-transparency: reduce) {
+  .liquid-glass, .liquid-glass-clear { background: var(--bg); backdrop-filter: none; border: var(--border-width) solid var(--border-strong); }
+}
 .hairline-top { border-top: var(--border-width) solid var(--border); }
 .hairline-bottom { border-bottom: var(--border-width) solid var(--border); }
 .rounded { border-radius: var(--radius); }

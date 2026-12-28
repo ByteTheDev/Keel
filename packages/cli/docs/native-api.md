@@ -1,7 +1,7 @@
 # Native API: the rendrix module
 
 ```ts
-import rendrix, { window, clipboard, fs, dialog, shell, update, globalShortcut, tray, gfx, quit } from "rendrix";
+import rendrix, { window, clipboard, fs, dialog, shell, update, globalShortcut, tray, gfx, glass, quit } from "rendrix";
 ```
 
 | Member | Signature | Permission |
@@ -17,6 +17,7 @@ import rendrix, { window, clipboard, fs, dialog, shell, update, globalShortcut, 
 | `globalShortcut` | `register(accelerator, callback)`, `unregister(accelerator)`, `unregisterAll()`, `isRegistered(accelerator)` | `shortcuts`, desktop only |
 | `tray` | `create({ tooltip, icon, menu })` → handle with `update`, `destroy`, `click` and `select` events | `tray`, desktop only |
 | `gfx` | `createShader`, `createCompute`, `stats()`, `supported`, `adapter`, `memoryBudget`; see [Shaders](shaders.md) | native targets |
+| `glass` | `apply(element, options)`, `css(options)`; see [Liquid glass](liquid-glass.md) | everywhere |
 
 Paths given to `fs` are canonicalised and must lie inside a granted directory.
 

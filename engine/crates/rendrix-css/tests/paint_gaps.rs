@@ -23,6 +23,43 @@ fn try_apply(name: &str, value: &str) -> Option<ComputedStyle> {
 }
 
 #[test]
+fn background_boxes_and_repeat_axes_cascade_independently() {
+    use rendrix_css::{BackgroundClip::*, BackgroundImage, BackgroundTiling, RepeatAxis::*};
+    let s = styled(&[("background", "none content-box padding-box, linear-gradient(red, blue) border-box round space")]);
+    assert!(s.background_layer(0).is_none());
+    assert!(matches!(s.background_layer(1), Some(BackgroundImage::LinearGradient { .. })));
+    assert_eq!(s.background_origin, [ContentBox, BorderBox]);
+    assert_eq!(s.background_clip, [PaddingBox, BorderBox]);
+    assert_eq!(s.background_tiles(1), BackgroundTiling(Round, Space));
+    let s = styled(&[("background-origin", "content-box, border-box"), ("background", "red")]);
+    assert_eq!(s.background_origin, [PaddingBox]);
+    assert!(try_apply("background-origin", "text").is_none());
+    assert!(try_apply("background", "red padding-box content-box border-box").is_none());
+    assert!(try_apply("background-repeat", "round repeat-x").is_none());
+}
+
+#[test]
+fn gradient_methods_and_hints_validate_the_whole_declaration() {
+    for image in [
+        "linear-gradient(in oklab to right, red, 15%, blue)",
+        "radial-gradient(circle at 35% 50% in oklch longer hue, red, 10px, blue)",
+        "repeating-conic-gradient(from 90deg in hsl increasing hue, red, 10deg, blue 30deg)",
+        "linear-gradient(45deg in srgb-linear, red calc(50% - 1px), blue calc(50% + 1px))",
+    ] {
+        assert!(try_apply("background-image", image).is_some(), "{image}");
+    }
+    for image in [
+        "linear-gradient(in unknown, red, blue)",
+        "linear-gradient(in oklab longer hue, red, blue)",
+        "linear-gradient(red, 10%, 20%, blue)",
+        "linear-gradient(red, blue, 10%)",
+        "conic-gradient(red, 3px, blue)",
+    ] {
+        assert!(try_apply("background-image", image).is_none(), "{image}");
+    }
+}
+
+#[test]
 fn filter_subset_parses_and_rejects() {
     let s = styled(&[("filter", "blur(4px) brightness(50%) grayscale(1)")]);
     assert_eq!(s.filter, vec![FilterOp::Blur(4.0), FilterOp::Brightness(0.5), FilterOp::Grayscale(1.0)]);
@@ -174,4 +211,41 @@ fn gradients_full_syntax() {
     let s = styled(&[("background-position", "center, right 8px bottom 8px")]);
     assert_eq!(s.background_position[0], (Dim::Percent(50.0), Dim::Percent(50.0)));
     assert_eq!(s.background_position[1], (Dim::Calc(100.0, -8.0), Dim::Calc(100.0, -8.0)));
+}
+
+#[test]
+fn liquid_glass_parses_in_a_backdrop_only() {
+    use rendrix_css::{liquid_glass, Color, LiquidGlass};
+    let glass = |v: &str| liquid_glass(&styled(&[("backdrop-filter", v)]).backdrop_filter).unwrap();
+    assert_eq!(glass("liquid-glass()"), LiquidGlass::default());
+    let g = glass("blur(2px) saturate(1.4) liquid-glass( tint rgb(255 0 0 / 50%) , refraction -12px, bezel 1em, dispersion 40%, highlight .25, light .25turn, merge 24px)");
+    assert_eq!((g.bezel, g.refraction, g.dispersion, g.highlight, g.merge), (16.0, -12.0, 0.4, 0.25, Some(24.0)));
+    assert!((g.light - std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+    assert_eq!(g.tint, Color::rgba(1.0, 0.0, 0.0, 0.5));
+    for bad in [
+        "liquid-glass(bezel)", "liquid-glass(bezel -1px)", "liquid-glass(merge -1px)", "liquid-glass(shine 1)", "liquid-glass(bezel 1px, bezel 2px)",
+        "liquid-glass(tint nope)", "liquid-glass(light 3px)",
+    ] {
+        assert!(try_apply("backdrop-filter", bad).is_none(), "{bad}");
+    }
+    assert!(try_apply("filter", "liquid-glass()").is_none());
+}
+
+#[test]
+fn supports_asks_the_parser() {
+    use rendrix_css::cascade::{supports, supports_declaration};
+    assert!(supports_declaration("backdrop-filter", "liquid-glass()"));
+    assert!(supports_declaration("COLOR", "light-dark(red, blue)") && supports_declaration("width", "var(--w)") && supports_declaration("--x", "anything"));
+    assert!(!supports_declaration("backdrop-filter", "liquid-glas()") && !supports_declaration("no-such-property", "1px"));
+    assert!(supports("(display: grid) and (not (display: nope))") && supports("display: grid") && supports("selector(:has(a))"));
+    assert!(!supports("display: nope"));
+}
+
+#[test]
+fn reduced_transparency_is_a_media_feature() {
+    use rendrix_css::{parser::MediaQueryList, MediaContext};
+    let on = MediaContext { reduced_transparency: true, ..Default::default() };
+    let q = |s: &str, cx: &MediaContext| MediaQueryList::parse(s).matches(cx);
+    assert!(q("(prefers-reduced-transparency: reduce)", &on) && !q("(prefers-reduced-transparency: reduce)", &Default::default()));
+    assert!(q("(prefers-reduced-transparency: no-preference)", &Default::default()) && !q("(prefers-reduced-transparency: no-preference)", &on));
 }

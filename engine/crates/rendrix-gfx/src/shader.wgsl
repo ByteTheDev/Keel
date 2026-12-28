@@ -229,6 +229,11 @@ fn fs_main(v: VOut) -> @location(0) vec4<f32> {
         let blur = max(inst.extra.x, 0.001);
         var t = clamp(0.5 - d / blur, 0.0, 1.0);
         t = t * t * (3.0 - 2.0 * t);
+        // Nothing under the box that casts it, or it would darken a translucent one.
+        if (inst.border.z > 0.0 && inst.border.w > 0.0) {
+            let hh = inst.border.zw * 0.5;
+            t = t * (1.0 - coverage(sd_rrect(p - inst.border.xy - hh, hh, inst.bcolor), aa));
+        }
         out = premul(inst.c0) * t;
     } else if (kind == 2u) {
         // Inset shadow: darkness inside the box, outside the offset "hole".

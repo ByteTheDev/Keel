@@ -22,7 +22,7 @@ pub use self::system::*;
 mod system;
 
 self_cell!(
-    struct OwnedFace {
+    pub(crate) struct OwnedFace {
         owner: Arc<dyn AsRef<[u8]> + Send + Sync>,
 
         #[covariant]
@@ -41,6 +41,11 @@ pub struct Font {
     #[cfg(feature = "swash")]
     swash: (u32, swash::CacheKey),
     rustybuzz: OwnedFace,
+    index: u32,
+    /// RENDRIX: cache varied rustybuzz faces keyed by variation id (`flags >> 16`)
+    /// so variable fonts (e.g. macOS `.SF NS` with `opsz`) do not clone the face
+    /// and re-apply `set_variations` on every shaped run.
+    varied_faces: std::sync::RwLock<crate::HashMap<u32, Arc<OwnedFace>>>,
     #[cfg(not(feature = "peniko"))]
     data: Arc<dyn AsRef<[u8]> + Send + Sync>,
     #[cfg(feature = "peniko")]
@@ -91,6 +96,47 @@ impl Font {
 
     pub fn rustybuzz(&self) -> &RustybuzzFace<'_> {
         self.rustybuzz.borrow_dependent()
+    }
+
+    /// RENDRIX: return a cached `OwnedFace` with the variation axes in `flags` applied,
+    /// or `None` when `flags` carries no variation axes.
+    pub(crate) fn rustybuzz_varied(&self, flags: crate::CacheKeyFlags) -> Option<Arc<OwnedFace>> {
+        let id = flags.bits() >> 16;
+        if id == 0 {
+            return None;
+        }
+        {
+            let map = self.varied_faces.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(f) = map.get(&id) {
+                return Some(Arc::clone(f));
+            }
+        }
+        let variations = crate::variations_of(flags);
+        if variations.is_empty() {
+            return None;
+        }
+        let vs: Vec<rustybuzz::Variation> = variations
+            .iter()
+            .map(|(tag, value)| rustybuzz::Variation {
+                tag: rustybuzz::ttf_parser::Tag::from_bytes(tag),
+                value: *value,
+            })
+            .collect();
+        let owner = Arc::clone(self.rustybuzz.borrow_owner());
+        let index = self.index;
+        let built = Arc::new(
+            OwnedFace::try_new(owner, |data| {
+                let mut f = RustybuzzFace::from_slice((**data).as_ref(), index).ok_or(())?;
+                f.set_variations(&vs);
+                Ok::<_, ()>(f)
+            })
+            .ok()?,
+        );
+        let mut map = self.varied_faces.write().unwrap_or_else(|e| e.into_inner());
+        if map.len() >= 64 && !map.contains_key(&id) {
+            map.clear();
+        }
+        Some(Arc::clone(map.entry(id).or_insert(built)))
     }
 
     #[cfg(feature = "peniko")]
@@ -189,6 +235,8 @@ impl Font {
                 RustybuzzFace::from_slice((**data).as_ref(), info.index).ok_or(())
             })
             .ok()?,
+            index: info.index,
+            varied_faces: std::sync::RwLock::new(crate::HashMap::default()),
             #[cfg(not(feature = "peniko"))]
             data,
             #[cfg(feature = "peniko")]

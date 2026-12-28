@@ -88,8 +88,11 @@ pub struct ShadowItem {
     pub blur: f32,
     pub color: Color,
     pub inset: bool,
-    /// For inset shadows: the "hole" the shadow is cast around (offset, spread-shrunk).
+    /// For inset shadows: the "hole" the shadow is cast around (offset, spread-shrunk). For outer
+    /// ones: the box casting it, which nothing is drawn under (empty = draw everywhere).
     pub hole: [f32; 4],
+    /// Corner radii of an outer shadow's hole; an inset hole uses `radii`.
+    pub hole_radii: [f32; 4],
 }
 
 /// Two text items are equal when they show the same shaped content, not merely equal text.
@@ -142,9 +145,29 @@ pub struct Scene3DItem {
 pub struct MaskInfo {
     /// Image uploaded through [`Renderer::upload_image_as`](crate::Renderer::upload_image_as).
     pub image: u64,
-    /// Mask box in logical pixels relative to [`LayerInfo::rect`]'s origin. The mask
-    /// image is stretched to fill it.
+    /// Mask tile box in logical pixels relative to [`LayerInfo::rect`]'s origin.
     pub rect: [f32; 4],
+    /// Mask clipping box in logical pixels relative to [`LayerInfo::rect`]'s origin (`mask-clip`).
+    /// `[0.0; 4]` disables the extra clip box.
+    pub clip: [f32; 4],
+    /// Whether the mask tiles horizontally (`mask-repeat: repeat | repeat-x`).
+    pub repeat_x: bool,
+    /// Whether the mask tiles vertically (`mask-repeat: repeat | repeat-y`).
+    pub repeat_y: bool,
+    /// Whether to mask by Rec. 709 luminance instead of alpha (`mask-mode: luminance`).
+    pub luminance: bool,
+}
+
+/// The most shapes one `liquid-glass(merge …)` container draws.
+pub const MAX_GLASS_SHAPES: usize = 32;
+
+/// One rounded box of a merged glass surface.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GlassShape {
+    /// Logical pixels relative to [`LayerInfo::rect`]'s origin.
+    pub rect: [f32; 4],
+    /// Corner radii: top-left, top-right, bottom-right, bottom-left.
+    pub radii: [f32; 4],
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -154,14 +177,18 @@ pub struct LayerInfo {
     /// Per-pixel alpha mask applied while compositing (`mask-image`). Any mask forces an
     /// offscreen pass, because the mask multiplies the resolved layer, not each draw.
     pub mask: Option<MaskInfo>,
-    /// Border radius in logical pixels (applied when compositing the layer).
-    pub radius: f32,
+    /// Corner radii in logical pixels: top-left, top-right, bottom-right, bottom-left. They
+    /// shape the area `backdrop` covers; other layers round with the first.
+    pub radii: [f32; 4],
     /// Group opacity applied once to the whole composited layer.
     pub opacity: f32,
     /// Filters applied to the layer's own content (before it is composited).
     pub filter: Vec<FilterOp>,
     /// Filters applied to the backdrop *behind* the layer (`backdrop-filter`).
     pub backdrop: Vec<FilterOp>,
+    /// The shapes the backdrop shows through instead of the layer's own box, for
+    /// `liquid-glass(merge …)`. The first [`MAX_GLASS_SHAPES`] are drawn.
+    pub glass: Vec<GlassShape>,
     /// Per-pixel clip polygon, points in logical pixels relative to `rect.xy`.
     /// Empty means no polygon clip.
     pub polygon: Vec<[f32; 2]>,

@@ -2873,3 +2873,41 @@ fn dropping_runtime_interrupts_an_unanswered_handshake() {
         }
     }
 }
+
+#[test]
+fn glass_api_writes_and_restores_backdrop_filter() {
+    let mut r = rt("<div id=a style='backdrop-filter: blur(3px)'></div>");
+    run(&mut r, "globalThis.a = document.getElementById('a'); globalThis.now = () => getComputedStyle(a).backdropFilter;
+        globalThis.fails = f => { try { f(); return 'no error'; } catch (e) { return e.name; } };
+        globalThis.g = rendrix.glass.apply(a, { blur: 4, refraction: -20, merge: 12, tint: 'rgb(255 0 0 / 0.5)' });");
+    assert_eq!(s(&mut r, "now()"), "blur(4px) saturate(1.5) liquid-glass(bezel 22px, refraction -20px, dispersion 0.12, highlight 0.65, light -45deg, tint rgba(255, 0, 0, 0.5), merge 12px)");
+    // Later options keep the earlier ones; a rejected one changes nothing.
+    assert!(s(&mut r, "(g.set({ blur: 1 }), now())").starts_with("blur(1px) saturate(1.5) liquid-glass(bezel 22px, refraction -20px"));
+    let before = s(&mut r, "now()");
+    for (bad, error) in [("{ blur: -1 }", "RangeError"), ("{ highlight: 2 }", "RangeError"), ("{ blur: '4px' }", "TypeError"), ("{ shine: 1 }", "TypeError"), ("{ tint: 'nope' }", "TypeError"), ("{ variant: 'x' }", "TypeError")] {
+        assert_eq!(s(&mut r, &format!("fails(() => g.set({bad}))")), error, "{bad}");
+        assert_eq!(s(&mut r, &format!("fails(() => rendrix.glass.apply(a, {bad}))")), error, "{bad}");
+    }
+    assert_eq!(s(&mut r, "now()"), before);
+    // A second apply replaces the first, and disposing gives back the element's own value.
+    assert!(s(&mut r, "(globalThis.h = rendrix.glass.apply(a, { variant: 'clear' }), g.dispose(), g.set({ blur: 9 }), now())").starts_with("blur(0.5px)"));
+    assert_eq!(s(&mut r, "(h.dispose(), now())"), "blur(3px)");
+    // A value the page wrote in the meantime stays.
+    assert_eq!(s(&mut r, "(h = rendrix.glass.apply(a), a.style.backdropFilter = 'blur(7px)', h.dispose(), now())"), "blur(7px)");
+    assert_eq!(s(&mut r, "fails(() => rendrix.glass.apply(document))"), "TypeError");
+    for variant in ["regular", "clear"] {
+        assert_eq!(s(&mut r, &format!("CSS.supports('backdrop-filter', rendrix.glass.css({{ variant: '{variant}' }}))")), "true");
+    }
+    assert_eq!(s(&mut r, "[CSS.supports('display: grid'), CSS.supports('display', 'nope')]"), "[true,false]");
+}
+
+#[test]
+fn glass_turns_solid_when_transparency_is_reduced() {
+    let mut r = rt("<style>#a{width:5px} @media (prefers-reduced-transparency: reduce){#a{width:9px}}</style><div id=a></div>");
+    run(&mut r, "globalThis.a = document.getElementById('a'); globalThis.g = rendrix.glass.apply(a, { bezel: 10 });");
+    assert!(!s(&mut r, "getComputedStyle(a).backdropFilter").contains("refraction 0px"));
+    r.engine.borrow_mut().set_reduced_transparency(true);
+    r.engine.borrow_mut().update(0.1);
+    assert_eq!(s(&mut r, "[getComputedStyle(a).width, matchMedia('(prefers-reduced-transparency: reduce)').matches]"), r#"["9px",true]"#);
+    assert_eq!(s(&mut r, "(g.set({}), getComputedStyle(a).backdropFilter)"), "blur(0px) saturate(1) liquid-glass(bezel 10px, refraction 0px, dispersion 0, highlight 0.65, light -45deg, tint rgba(242, 242, 245, 1))");
+}

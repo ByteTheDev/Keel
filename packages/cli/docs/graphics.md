@@ -52,6 +52,9 @@ group opacity, `filter`, `backdrop-filter`, blend modes, masks, polygon clips an
   owns, only where the display list differs, and that texture is copied to the window. The contents of
   swapchain images are never relied on. It starts after three small changes in a row, and a resize or a change
   over 40 % of the window draws everything. It is off for transparent windows and WebGL2.
+* **Backdrops.** A layer with `backdrop-filter` samples a copy of the frame painted so far. The composite shader evaluates
+  the element's outline as a signed distance in its own coordinates; [liquid glass](liquid-glass.md) derives its bend and
+  light from the same distance.
 * **Targets** are pooled, and each layer is cleared and drawn in a single pass.
 
 `opacity` and `transform` animations still run on the CPU timeline and produce a display list per frame; the
@@ -90,6 +93,7 @@ whose names contain that text.
 | Platform | State |
 |---|---|
 | Windows x64, NVIDIA RTX 3060, Vulkan | Tests, examples and benchmarks run on hardware |
+| macOS, Apple M6, Metal | Tests, walkthroughs and benchmarks run on hardware; a sample of windows was looked at on a 2x display |
 | Other GPUs on Windows, macOS, Linux | Not run on hardware. CI builds and tests them; GPU tests skip without an adapter |
 | Android, iOS | Not run on a device; CI only compiles them |
 | Web target | Compile-checked. Canvas 2D is drawn in software; no `navigator.gpu` or `gfx` |

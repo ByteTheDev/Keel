@@ -64,6 +64,16 @@ fn display(engine: &Engine, id: NodeId) -> Option<Display> {
     engine.style_of(id).map(|s| s.display)
 }
 
+/// Parse an HTML `width` attribute (`"30%"`, `"120"`, `"120px"`).
+fn parse_width_attr(attr: &str) -> ColumnWidth {
+    let attr = attr.trim();
+    let number = |s: &str| s.trim().parse::<f32>().ok().filter(|v| v.is_finite() && *v >= 0.0);
+    match attr.strip_suffix('%') {
+        Some(p) => ColumnWidth { px: None, percent: number(p) },
+        None => ColumnWidth { px: number(attr.trim_end_matches("px")), percent: None },
+    }
+}
+
 /// A `<col>` or `<colgroup>`'s declared width: CSS first, then the `width` attribute.
 fn column_element_width(engine: &Engine, id: NodeId) -> ColumnWidth {
     match engine.style_of(id).map(|s| s.width) {
@@ -71,12 +81,7 @@ fn column_element_width(engine: &Engine, id: NodeId) -> ColumnWidth {
         Some(Dim::Percent(p)) => return ColumnWidth { px: None, percent: Some(p) },
         _ => {}
     }
-    let Some(attr) = engine.doc.get_attr(id, "width").map(str::trim) else { return ColumnWidth::default() };
-    let number = |s: &str| s.trim().parse::<f32>().ok().filter(|v| v.is_finite() && *v >= 0.0);
-    match attr.strip_suffix('%') {
-        Some(p) => ColumnWidth { px: None, percent: number(p) },
-        None => ColumnWidth { px: number(attr.trim_end_matches("px")), percent: None },
-    }
+    engine.doc.get_attr(id, "width").map(parse_width_attr).unwrap_or_default()
 }
 
 /// The columns declared by a `<col>` or `<colgroup>`, repeated by `span`.
@@ -117,18 +122,48 @@ pub(crate) fn cell_width(style: &ComputedStyle) -> ColumnWidth {
 /// used as-is (no content floor) and the columns that declare nothing share the rest equally.
 ///
 /// `auto_width` is a table with no `width` of its own: it shrinks to fit (see
-/// `boxtree::table_grid_style`), so a column's declared width is a ceiling over its content
-/// rather than a share of a width the table does not have yet. Percentage columns have no
-/// basis until the table's own width exists, so they size to their content.
+/// `boxtree::table_grid_style`). Percentage columns inside an auto-width table act as
+/// proportional `fr` weights so the table's intrinsic width scales by `max(content_i / pct_i)`
+/// clamped to the available width, and non-percentage columns share the remaining percentage
+/// `(100 - sum(pct))` (or shrink to their minimum when percentages already reach 100%).
 pub(crate) fn tracks(widths: &[ColumnWidth], layout: TableLayout, auto_width: bool) -> Vec<TrackItem> {
     let any_auto = widths.iter().any(|w| w.px.is_none() && w.percent.is_none());
+    let total_pct: f32 = widths.iter().filter_map(|w| w.percent).filter(|p| *p > 0.0).sum();
+    let non_pct_count = widths.iter().filter(|w| w.percent.is_none_or(|p| p <= 0.0)).count();
     let content_floor = |max: TrackSize| TrackSize::MinMax(Box::new(TrackSize::MinContent), Box::new(max));
+
+    // Auto-width table with percentage columns: convert percentages to `fr` tracks so CSS Grid's
+    // intrinsic `fr` sizing (`max(base_i / fr_i) * sum(fr)`) yields the CSS table percentage
+    // shrink-to-fit width and preserves the exact column proportions.
+    if auto_width && total_pct > 0.0 {
+        let rem_each = if non_pct_count > 0 && total_pct < 100.0 {
+            (100.0 - total_pct) / non_pct_count as f32
+        } else {
+            0.0
+        };
+        return widths
+            .iter()
+            .map(|w| {
+                TrackItem::Single(match (w.percent, w.px) {
+                    (Some(p), _) if p > 0.0 => TrackSize::Fr(p),
+                    (_, Some(px)) if rem_each > 0.0 => TrackSize::MinMax(Box::new(TrackSize::Px(px)), Box::new(TrackSize::Fr(rem_each))),
+                    (_, Some(px)) => TrackSize::MinMax(Box::new(TrackSize::Px(px)), Box::new(TrackSize::MinContent)),
+                    (_, None) if rem_each > 0.0 => TrackSize::Fr(rem_each),
+                    (_, None) => TrackSize::MinContent,
+                })
+            })
+            .collect();
+    }
+
+    let pct_scale = if total_pct > 100.0 { 100.0 / total_pct } else { 1.0 };
+    let all_pct = total_pct > 0.0 && non_pct_count == 0;
     widths
         .iter()
         .map(|w| {
             TrackItem::Single(match (w.percent, w.px) {
-                (Some(_), _) if auto_width => TrackSize::Auto,
-                (Some(p), _) => TrackSize::Percent(p),
+                (Some(p), _) if layout == TableLayout::Fixed => TrackSize::Percent(p * pct_scale),
+                (Some(p), _) if all_pct => TrackSize::Fr(p.max(0.01)),
+                (Some(p), _) => TrackSize::Percent(p * pct_scale),
                 (None, Some(px)) if layout == TableLayout::Fixed => TrackSize::Px(px),
                 // An auto-width table treats a declared width as a floor the column may still
                 // grow past for its content (a browser column's width is a minimum preference).
@@ -239,7 +274,13 @@ impl TableSlots {
         for (cell, slot) in &out.cells {
             if slot.columns == 1 {
                 if let Some(style) = engine.style_of(*cell) {
-                    declared[slot.column].add(cell_width(&style));
+                    let mut w = cell_width(&style);
+                    if w.px.is_none() && w.percent.is_none() {
+                        if let Some(attr) = engine.doc.get_attr(*cell, "width") {
+                            w = parse_width_attr(attr);
+                        }
+                    }
+                    declared[slot.column].add(w);
                 }
             }
         }

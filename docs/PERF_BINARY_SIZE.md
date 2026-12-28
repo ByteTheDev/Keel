@@ -62,6 +62,22 @@ the 0.5.4 media work: OpenH264 compiled from C source plus the `mp4parse` demuxe
 "about 520 KB" describes a smaller, earlier build, not this one. The budgets in `size-budgets.json` are
 set from this 2026-12-09 measurement, so the next growth of that size fails a build instead of appearing
 in a release note.
+
+## Measured sizes (2026-12-21)
+
+Recorded in [`size-budgets.json`](../size-budgets.json) (budget = measurement + 2% headroom). This
+supersedes the 2026-12-09 budgets above:
+
+| Target | Bytes | Size | Budget (bytes) |
+|---|---|---|---|
+| `win32-x64` (`rendrix-runtime.exe`) | 24,641,216 | 23.50 MiB | 25,134,080 |
+| `android-arm64` (`librendrix_runtime.so`) | 18,606,312 | 17.74 MiB | 18,978,816 |
+
+Versus 2026-12-09 that is +5,328,064 bytes (+27.6%) on `win32-x64` and +4,089,112 bytes (+28.2%) on
+`android-arm64`. Per the budget notes, the growth is the combined 0.6.7 graphics expansion (WebGPU,
+GPU Canvas 2D, layer cache, device-loss recovery) and the platform expansion (system APIs, filesystem,
+databases/KV, networking). The README and website size figures track this measurement; update
+`size-budgets.json` first (`scripts/check-binary-size.mjs --record`), then the prose, in the same PR.
 ## Size budget in CI
 
 Measurements in prose rot. [`size-budgets.json`](../size-budgets.json) records one byte budget per
