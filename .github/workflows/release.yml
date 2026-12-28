@@ -9,67 +9,9 @@ permissions:
   contents: read
 
 jobs:
-  runtime:
-    name: publish runtime ${{ matrix.key }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - key: linux-x64
-            runner: ubuntu-latest
-            binary: rendrix-runtime
-          - key: linux-arm64
-            runner: ubuntu-24.04-arm
-            binary: rendrix-runtime
-          - key: darwin-x64
-            runner: macos-15-intel
-            binary: rendrix-runtime
-          - key: darwin-arm64
-            runner: macos-15
-            binary: rendrix-runtime
-          - key: win32-x64
-            runner: windows-latest
-            binary: rendrix-runtime.exe
-    runs-on: ${{ matrix.runner }}
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          registry-url: https://registry.npmjs.org
-      - name: Check release versions
-        run: node scripts/release.mjs --check
-      - name: Install Linux build dependencies
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libx11-dev libxkbcommon-dev libwayland-dev libxcb1-dev mesa-vulkan-drivers libudev-dev libasound2-dev
-      - name: Build runtime
-        run: cargo build --release -p rendrix-runtime --manifest-path engine/Cargo.toml
-      - name: Stage runtime package
-        shell: bash
-        run: |
-          mkdir -p "packages/runtime-${{ matrix.key }}/bin"
-          cp "engine/target/release/${{ matrix.binary }}" "packages/runtime-${{ matrix.key }}/bin/${{ matrix.binary }}"
-          if [ "${{ matrix.key }}" != "win32-x64" ]; then chmod 755 "packages/runtime-${{ matrix.key }}/bin/${{ matrix.binary }}"; fi
-      - name: Publish runtime package (dry run)
-        if: github.event_name == 'workflow_dispatch'
-        working-directory: packages/runtime-${{ matrix.key }}
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish --provenance --access public --dry-run
-      - name: Publish runtime package
-        if: startsWith(github.ref, 'refs/tags/v')
-        working-directory: packages/runtime-${{ matrix.key }}
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish --provenance --access public
-
   cli:
     name: publish @renasine-studios/rendrix
-    needs: runtime
+    if: github.ref == 'refs/heads/release-v1-cli'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -100,14 +42,12 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libvulkan1
       - name: CLI tests
         run: node --test packages/cli/test/*.test.mjs
-      - name: npm publish (dry run)
-        if: github.event_name == 'workflow_dispatch'
-        working-directory: packages/cli
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish --provenance --access public --dry-run
+      - name: Verify all runtime packages are live
+        run: |
+          for target in linux-x64 linux-arm64 darwin-x64 darwin-arm64 win32-x64; do
+            test "$(npm view @renasine-studios/rendrix-runtime-$target@1.0.0 version)" = "1.0.0"
+          done
       - name: npm publish
-        if: startsWith(github.ref, 'refs/tags/v')
         working-directory: packages/cli
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
