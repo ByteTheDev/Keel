@@ -5,5 +5,10 @@
   "os": ["darwin"],
   "cpu": ["x64"],
   "files": ["bin/rendrix-runtime"],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ByteTheDev/Rendrix.git",
+    "directory": "packages/runtime-darwin-x64"
+  },
   "license": "MIT"
 }

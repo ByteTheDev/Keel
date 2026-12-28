@@ -5,5 +5,10 @@
   "os": ["linux"],
   "cpu": ["x64"],
   "files": ["bin/rendrix-runtime"],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ByteTheDev/Rendrix.git",
+    "directory": "packages/runtime-linux-x64"
+  },
   "license": "MIT"
 }
