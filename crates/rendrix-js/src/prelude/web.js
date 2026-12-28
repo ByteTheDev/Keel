@@ -1801,7 +1801,7 @@ const glassApi = Object.freeze({
 });
 
 const rendrixPublic = Object.freeze({
-  version: '0.6.7', engine: 'rendrix',
+  version: '1.0.0', engine: 'rendrix',
   quit: () => N('quit'),
   window: Object.freeze({ setTitle: t => { document.title = String(t); }, close: () => N('window_close'), resize: (w, h) => N('window_resize', +w, +h), open: (url, target, features) => openWindow(url, target, features) }),
   clipboard: navigatorObj.clipboard,
