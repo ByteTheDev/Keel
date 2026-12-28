@@ -21,8 +21,12 @@ cargo test --workspace                      # 410 Rust tests / 2 ignored in the 
 cargo build --release -p rendrix-runtime    # engine/target/release/rendrix-runtime[.exe]
 ```
 
-The CLI finds the runtime through `RENDRIX_RUNTIME`, then `engine/target/{release,debug}`, then
-`$RENDRIX_HOME/runtime/<platform>-<arch>/`.
+An npm-installed CLI includes the matching runtime package for macOS arm64/x64, Linux arm64/x64, and
+Windows x64. A packaged app embeds that native runtime with the compiled app bundle, so its EXE or
+`.app` runs Rendrix under the hood without requiring Node or a separate Rendrix install. Runtime
+lookup checks `RENDRIX_RUNTIME`, local `engine/target/{release,debug}` builds, the installed platform
+package, then `$RENDRIX_HOME/runtime/<platform>-<arch>/`. Other/cross targets need a matching runtime
+supplied with `RENDRIX_HOME` or `--runtime`.
 
 Android and iOS runtimes are cross-built separately; see [MOBILE.md](MOBILE.md).
 

@@ -56,7 +56,9 @@ Create your own: `rendrix init my-app && cd my-app && rendrix dev` (`--template 
 `console` and `settings`. Each one uses a theme from the `rendrix/ui` design kit: graphite, paper, nocturne,
 studio, brutal, terminal or atelier, with bundled fonts. Add the kit to any project with
 `rendrix ui add --theme <name>`. See [Designing apps](packages/cli/docs/design.md). Ship it: `rendrix package` produces one
-standalone executable that needs no Node, Bun or browser. The bare Windows `rendrix-runtime.exe` built with
+standalone executable that needs no Node, Bun or browser. The npm CLI installs its matching native Rendrix
+runtime automatically on macOS arm64/x64, Linux arm64/x64, and Windows x64; `rendrix package` embeds that
+runtime into the app executable. The bare Windows `rendrix-runtime.exe` built with
 the current release profile is roughly 15–16 MB; the older ≈13.8 MB figure was a *packaged app* from a
 pre-0.5.0 revision and is not comparable (see [PERF_BINARY_SIZE.md](docs/PERF_BINARY_SIZE.md)). Packaging is target-driven:
 `rendrix package --target win32-x86` (also `i686-pc-windows-msvc` / `ia32`) cross-packages 32-bit Windows
