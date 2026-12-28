@@ -625,6 +625,17 @@ impl Recorder {
         self.limit();
     }
 
+    /// Fill an axis-aligned pixel rectangle `[x0, y0, x1, y1)` directly, with no `Region` allocation.
+    pub fn fill_rect(&mut self, bounds: [i32; 4], ink: &Ink, mix: &Mix) {
+        if bounds[0] >= bounds[2] || bounds[1] >= bounds[3] {
+            return;
+        }
+        let mut i = quad_of(bounds);
+        let b = self.ink(ink, &mut i, bounds);
+        self.push(i, FILL, mix, None, b);
+        self.limit();
+    }
+
     /// Fill a parallelogram, ellipse or capsule described by its quad (origin and edges).
     pub fn fill_quad(&mut self, kind: u32, quad: [[f32; 2]; 3], src: [f32; 2], ink: &Ink, mix: &Mix) {
         let mut i = Inst { o: quad[0], u: quad[1], v: quad[2], src: [src[0], src[1], 0.0, 0.0], ..Default::default() };

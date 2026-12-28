@@ -1228,7 +1228,7 @@ function settleCanvas(src) {
 // Drawing appends numbers to one buffer, and strings to a side table, that native code replays in
 // order (`canvas_batch`; opcodes in canvas_ops.rs). It is handed over at the end of every task
 // and before anything that reads or resizes a canvas.
-const cmdWords = new Float64Array(32768), cmdBytes = new Uint8Array(cmdWords.buffer);
+const cmdWords = new Float64Array(131072), cmdBytes = new Uint8Array(cmdWords.buffer);
 let cmdLen = 0, cmdCanvas = -1, cmdStrings = [];
 function canvasFlush() {
   if (!cmdLen) return;
@@ -1262,7 +1262,16 @@ function memo(op) {
     return v;
   };
 }
-const canvasColor = memo('canvas_color'), canvasFontOk = memo('canvas_font_ok'), compositeName = memo('canvas_composite_name');
+const colorCache = new Map();
+function canvasColor(key) {
+  let v = colorCache.get(key);
+  if (v === undefined) {
+    if (colorCache.size >= 512) colorCache.clear();
+    colorCache.set(key, v = N('canvas_color', key));
+  }
+  return v;
+}
+const canvasFontOk = memo('canvas_font_ok'), compositeName = memo('canvas_composite_name');
 
 class CanvasGradient {
   constructor(shape) { this._shape = shape; this._stops = []; this._json = null; this._bad = false; }
@@ -1279,13 +1288,16 @@ class CanvasGradient {
 function pathMethods(proto, cmd) {
   const negative = what => { throw new DOMException(what + ' must be non-negative', 'IndexSizeError'); };
   const methods = {
-    moveTo(x, y) { x = +x; y = +y; cmd(this, 5, 2); put2(x, y); },
-    lineTo(x, y) { x = +x; y = +y; cmd(this, 6, 2); put2(x, y); },
-    rect(x, y, w, h) { x = +x; y = +y; w = +w; h = +h; cmd(this, 7, 4); put4(x, y, w, h); },
+    moveTo(x, y) { x = +x; y = +y; cmd(this, 5, 2); cmdWords[cmdLen] = x; cmdWords[cmdLen + 1] = y; cmdLen += 2; },
+    lineTo(x, y) { x = +x; y = +y; cmd(this, 6, 2); cmdWords[cmdLen] = x; cmdWords[cmdLen + 1] = y; cmdLen += 2; },
+    rect(x, y, w, h) { x = +x; y = +y; w = +w; h = +h; cmd(this, 7, 4); cmdWords[cmdLen] = x; cmdWords[cmdLen + 1] = y; cmdWords[cmdLen + 2] = w; cmdWords[cmdLen + 3] = h; cmdLen += 4; },
     arc(x, y, r, a0, a1, ccw) {
       x = +x; y = +y; r = +r; a0 = +a0; a1 = +a1;
       if (r < 0) negative('arc radius');
-      cmd(this, 8, 6); put4(x, y, r, a0); put2(a1, ccw ? 1 : 0);
+      cmd(this, 8, 6);
+      cmdWords[cmdLen] = x; cmdWords[cmdLen + 1] = y; cmdWords[cmdLen + 2] = r;
+      cmdWords[cmdLen + 3] = a0; cmdWords[cmdLen + 4] = a1; cmdWords[cmdLen + 5] = ccw ? 1 : 0;
+      cmdLen += 6;
     },
     ellipse(x, y, rx, ry, rot, a0, a1, ccw) {
       x = +x; y = +y; rx = +rx; ry = +ry; rot = +rot; a0 = +a0; a1 = +a1;
@@ -1383,20 +1395,63 @@ class CanvasRenderingContext2D {
   resetTransform() { this._matrix(13, 1, 0, 0, 1, 0, 0); }
   // ----- styles (invalid values are ignored, per spec) -----
   _paint(v, op) {
-    if (v instanceof CanvasGradient && v._stops.length) {
-      if (v._bad) return false;
-      this._str(op + 2, v._text());
+    if (typeof v === 'string') {
+      const c = canvasColor(v);
+      if (!c) return false;
+      canvasCmd(this, op, 4);
+      cmdWords[cmdLen] = c[0]; cmdWords[cmdLen + 1] = c[1]; cmdWords[cmdLen + 2] = c[2]; cmdWords[cmdLen + 3] = c[3];
+      cmdLen += 4;
       return true;
     }
-    const c = canvasColor(v instanceof CanvasGradient ? '#000000' : String(v));
+    if (v instanceof CanvasGradient) {
+      if (v._stops.length) {
+        if (v._bad) return false;
+        this._str(op + 2, v._text());
+        return true;
+      }
+      v = '#000000';
+    } else {
+      v = String(v);
+    }
+    const c = canvasColor(v);
     if (!c) return false;
-    canvasCmd(this, op, 4); put4(c[0], c[1], c[2], c[3]);
+    canvasCmd(this, op, 4);
+    cmdWords[cmdLen] = c[0]; cmdWords[cmdLen + 1] = c[1]; cmdWords[cmdLen + 2] = c[2]; cmdWords[cmdLen + 3] = c[3];
+    cmdLen += 4;
     return true;
   }
   get fillStyle() { return this._fill; }
-  set fillStyle(v) { if (this._paint(v, 14)) this._fill = v; }
+  set fillStyle(v) {
+    if (typeof v === 'string') {
+      if (v === this._fill) return;
+      let c = colorCache.get(v);
+      if (c === undefined) c = canvasColor(v);
+      if (!c) return;
+      if (cmdLen + 7 > 131072) canvasFlush();
+      if (cmdCanvas !== this._id) { cmdWords[cmdLen++] = 0; cmdWords[cmdLen++] = cmdCanvas = this._id; }
+      cmdWords[cmdLen] = 14; cmdWords[cmdLen + 1] = c[0]; cmdWords[cmdLen + 2] = c[1]; cmdWords[cmdLen + 3] = c[2]; cmdWords[cmdLen + 4] = c[3];
+      cmdLen += 5;
+      this._fill = v;
+      return;
+    }
+    if (this._paint(v, 14)) this._fill = v;
+  }
   get strokeStyle() { return this._stroke; }
-  set strokeStyle(v) { if (this._paint(v, 15)) this._stroke = v; }
+  set strokeStyle(v) {
+    if (typeof v === 'string') {
+      if (v === this._stroke) return;
+      let c = colorCache.get(v);
+      if (c === undefined) c = canvasColor(v);
+      if (!c) return;
+      if (cmdLen + 7 > 131072) canvasFlush();
+      if (cmdCanvas !== this._id) { cmdWords[cmdLen++] = 0; cmdWords[cmdLen++] = cmdCanvas = this._id; }
+      cmdWords[cmdLen] = 15; cmdWords[cmdLen + 1] = c[0]; cmdWords[cmdLen + 2] = c[1]; cmdWords[cmdLen + 3] = c[2]; cmdWords[cmdLen + 4] = c[3];
+      cmdLen += 5;
+      this._stroke = v;
+      return;
+    }
+    if (this._paint(v, 15)) this._stroke = v;
+  }
   get lineWidth() { return this._lineWidth; }
   set lineWidth(v) { v = +v; if (Number.isFinite(v) && v > 0) { this._num(18, v); this._lineWidth = v; } }
   get lineCap() { return this._lineCap; }
@@ -1442,11 +1497,33 @@ class CanvasRenderingContext2D {
     };
   }
   // ----- paths (each of fill/stroke/clip takes an optional Path2D + fillRule) -----
-  beginPath() { canvasCmd(this, 3, 0); }
-  fill(path, rule) { canvasCmd(this, 29, 2); put2(path instanceof Path2D ? path._pid : 0, evenOdd(path, rule)); }
-  stroke(path) { this._num(30, path instanceof Path2D ? path._pid : 0); }
+  beginPath() {
+    if (cmdLen + 3 > 131072) canvasFlush();
+    if (cmdCanvas !== this._id) { cmdWords[cmdLen++] = 0; cmdWords[cmdLen++] = cmdCanvas = this._id; }
+    cmdWords[cmdLen++] = 3;
+  }
+  fill(path, rule) {
+    if (cmdLen + 5 > 131072) canvasFlush();
+    if (cmdCanvas !== this._id) { cmdWords[cmdLen++] = 0; cmdWords[cmdLen++] = cmdCanvas = this._id; }
+    cmdWords[cmdLen] = 29;
+    if (path === undefined) { cmdWords[cmdLen + 1] = 0; cmdWords[cmdLen + 2] = 0; cmdLen += 3; return; }
+    cmdWords[cmdLen + 1] = path instanceof Path2D ? path._pid : 0; cmdWords[cmdLen + 2] = evenOdd(path, rule); cmdLen += 3;
+  }
+  stroke(path) {
+    if (cmdLen + 4 > 131072) canvasFlush();
+    if (cmdCanvas !== this._id) { cmdWords[cmdLen++] = 0; cmdWords[cmdLen++] = cmdCanvas = this._id; }
+    cmdWords[cmdLen] = 30;
+    cmdWords[cmdLen + 1] = path === undefined ? 0 : (path instanceof Path2D ? path._pid : 0);
+    cmdLen += 2;
+  }
   clip(path, rule) { canvasCmd(this, 31, 2); put2(path instanceof Path2D ? path._pid : 0, evenOdd(path, rule)); }
-  fillRect(x, y, w, h) { x = +x; y = +y; w = +w; h = +h; canvasCmd(this, 32, 4); put4(x, y, w, h); }
+  fillRect(x, y, w, h) {
+    x = +x; y = +y; w = +w; h = +h;
+    if (cmdLen + 7 > 131072) canvasFlush();
+    if (cmdCanvas !== this._id) { cmdWords[cmdLen++] = 0; cmdWords[cmdLen++] = cmdCanvas = this._id; }
+    cmdWords[cmdLen] = 32; cmdWords[cmdLen + 1] = x; cmdWords[cmdLen + 2] = y; cmdWords[cmdLen + 3] = w; cmdWords[cmdLen + 4] = h;
+    cmdLen += 5;
+  }
   strokeRect(x, y, w, h) { x = +x; y = +y; w = +w; h = +h; canvasCmd(this, 33, 4); put4(x, y, w, h); }
   clearRect(x, y, w, h) { x = +x; y = +y; w = +w; h = +h; canvasCmd(this, 34, 4); put4(x, y, w, h); }
   createLinearGradient(x0, y0, x1, y1) { return new CanvasGradient({ type: 'linear', x0: +x0, y0: +y0, x1: +x1, y1: +y1 }); }
@@ -1516,6 +1593,41 @@ class CanvasRenderingContext2D {
   }
 }
 pathMethods(CanvasRenderingContext2D.prototype, canvasCmd);
+// Hot-path overrides on CanvasRenderingContext2D.prototype to avoid the `canvasCmd` closure call
+// inside tight Canvas 2D draw loops (QuickJS is interpreted, so per-call overhead dominates).
+Object.defineProperties(CanvasRenderingContext2D.prototype, {
+  moveTo: { value(x, y) {
+    x = +x; y = +y;
+    if (cmdLen + 5 > 131072) canvasFlush();
+    if (cmdCanvas !== this._id) { cmdWords[cmdLen++] = 0; cmdWords[cmdLen++] = cmdCanvas = this._id; }
+    cmdWords[cmdLen] = 5; cmdWords[cmdLen + 1] = x; cmdWords[cmdLen + 2] = y; cmdLen += 3;
+  }, writable: true, configurable: true },
+  lineTo: { value(x, y) {
+    x = +x; y = +y;
+    if (cmdLen + 5 > 131072) canvasFlush();
+    if (cmdCanvas !== this._id) { cmdWords[cmdLen++] = 0; cmdWords[cmdLen++] = cmdCanvas = this._id; }
+    cmdWords[cmdLen] = 6; cmdWords[cmdLen + 1] = x; cmdWords[cmdLen + 2] = y; cmdLen += 3;
+  }, writable: true, configurable: true },
+  rect: { value(x, y, w, h) {
+    x = +x; y = +y; w = +w; h = +h;
+    if (cmdLen + 7 > 131072) canvasFlush();
+    if (cmdCanvas !== this._id) { cmdWords[cmdLen++] = 0; cmdWords[cmdLen++] = cmdCanvas = this._id; }
+    cmdWords[cmdLen] = 7; cmdWords[cmdLen + 1] = x; cmdWords[cmdLen + 2] = y; cmdWords[cmdLen + 3] = w; cmdWords[cmdLen + 4] = h; cmdLen += 5;
+  }, writable: true, configurable: true },
+  arc: { value(x, y, r, a0, a1, ccw) {
+    x = +x; y = +y; r = +r; a0 = +a0; a1 = +a1;
+    if (r < 0) throw new DOMException('arc radius must be non-negative', 'IndexSizeError');
+    if (cmdLen + 9 > 131072) canvasFlush();
+    if (cmdCanvas !== this._id) { cmdWords[cmdLen++] = 0; cmdWords[cmdLen++] = cmdCanvas = this._id; }
+    cmdWords[cmdLen] = 8; cmdWords[cmdLen + 1] = x; cmdWords[cmdLen + 2] = y; cmdWords[cmdLen + 3] = r;
+    cmdWords[cmdLen + 4] = a0; cmdWords[cmdLen + 5] = a1; cmdWords[cmdLen + 6] = ccw ? 1 : 0; cmdLen += 7;
+  }, writable: true, configurable: true },
+  closePath: { value() {
+    if (cmdLen + 3 > 131072) canvasFlush();
+    if (cmdCanvas !== this._id) { cmdWords[cmdLen++] = 0; cmdWords[cmdLen++] = cmdCanvas = this._id; }
+    cmdWords[cmdLen++] = 4;
+  }, writable: true, configurable: true },
+});
 class ImageData {
   constructor(a, b, c) {
     if (typeof a === 'number') {
