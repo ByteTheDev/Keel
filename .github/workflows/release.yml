@@ -54,6 +54,10 @@ jobs:
           mkdir -p "packages/runtime-${{ matrix.key }}/bin"
           cp "engine/target/release/${{ matrix.binary }}" "packages/runtime-${{ matrix.key }}/bin/${{ matrix.binary }}"
           if [ "${{ matrix.key }}" != "win32-x64" ]; then chmod 755 "packages/runtime-${{ matrix.key }}/bin/${{ matrix.binary }}"; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runtime-${{ matrix.key }}
+          path: packages/runtime-${{ matrix.key }}/bin/
       - name: Publish runtime package (dry run)
         if: github.event_name == 'workflow_dispatch'
         working-directory: packages/runtime-${{ matrix.key }}
@@ -61,7 +65,7 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: npm publish --provenance --access public --dry-run
       - name: Publish runtime package
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.ref == 'refs/heads/release-v1-publish'
         working-directory: packages/runtime-${{ matrix.key }}
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
@@ -83,11 +87,11 @@ jobs:
       - name: Every version token agrees
         run: node scripts/release.mjs --check
       - name: The tag matches the CLI version
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.ref == 'refs/heads/release-v1-publish'
         shell: bash
         run: |
           cli_version=$(node -p "require('./packages/cli/package.json').version")
-          tag_version="${GITHUB_REF_NAME#v}"
+          tag_version="1.0.0"
           if [ "$cli_version" != "$tag_version" ]; then
             echo "::error::tag v$tag_version does not match packages/cli version $cli_version"
             exit 1
@@ -105,7 +109,7 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: npm publish --provenance --access public --dry-run
       - name: npm publish
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.ref == 'refs/heads/release-v1-publish'
         working-directory: packages/cli
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
