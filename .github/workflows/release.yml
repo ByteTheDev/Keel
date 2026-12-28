@@ -43,6 +43,9 @@ jobs:
           registry-url: https://registry.npmjs.org
       - name: Check release versions
         run: node scripts/release.mjs --check
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libx11-dev libxkbcommon-dev libwayland-dev libxcb1-dev mesa-vulkan-drivers libudev-dev libasound2-dev
       - name: Build runtime
         run: cargo build --release -p rendrix-runtime --manifest-path engine/Cargo.toml
       - name: Stage runtime package
