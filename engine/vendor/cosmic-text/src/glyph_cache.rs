@@ -18,14 +18,20 @@ bitflags::bitflags! {
 // bits of `CacheKeyFlags`, which already flow from `Attrs` through shaping into every glyph's
 // `CacheKey`. Shaping applies the axes to the rustybuzz face and rasterising to the swash
 // scaler, and different sets never share a glyph cache entry.
-static VARIATIONS: std::sync::Mutex<Vec<Vec<([u8; 4], f32)>>> = std::sync::Mutex::new(Vec::new());
+static VARIATIONS: std::sync::RwLock<Vec<Vec<([u8; 4], f32)>>> = std::sync::RwLock::new(Vec::new());
 
 /// The flags for a set of axis values (tag, value). An empty set is no flags.
 pub fn variation_flags(settings: &[([u8; 4], f32)]) -> CacheKeyFlags {
     if settings.is_empty() {
         return CacheKeyFlags::empty();
     }
-    let mut table = VARIATIONS.lock().unwrap_or_else(|e| e.into_inner());
+    {
+        let table = VARIATIONS.read().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = table.iter().position(|s| s.as_slice() == settings) {
+            return CacheKeyFlags::from_bits_retain(((i as u32) + 1) << 16);
+        }
+    }
+    let mut table = VARIATIONS.write().unwrap_or_else(|e| e.into_inner());
     let id = match table.iter().position(|s| s.as_slice() == settings) {
         Some(i) => i,
         None if table.len() < 0xfffe => {
@@ -43,7 +49,7 @@ pub fn variations_of(flags: CacheKeyFlags) -> Vec<([u8; 4], f32)> {
     if id == 0 {
         return Vec::new();
     }
-    let table = VARIATIONS.lock().unwrap_or_else(|e| e.into_inner());
+    let table = VARIATIONS.read().unwrap_or_else(|e| e.into_inner());
     table.get(id as usize - 1).cloned().unwrap_or_default()
 }
 

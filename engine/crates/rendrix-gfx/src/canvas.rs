@@ -846,13 +846,24 @@ impl Canvas2D {
             return;
         }
         let q = self.corners(r);
-        // A rotated or skewed rectangle is one quad for the GPU; no spans needed.
-        if self.gpu.is_some() && !self.shadow_active() && axis_rect(&q).is_none() && q.iter().flatten().all(|v| v.is_finite()) {
+        if self.gpu.is_some() && !self.shadow_active() {
             let alpha = if clear { 1.0 } else { self.alpha };
-            let quad = [q[0], sub(q[1], q[0]), sub(q[3], q[0])];
-            let (mix, g) = self.recorder(clear);
-            g.fill_quad(gpu::FILL, quad, [0.0; 2], &Ink { paint: &paint, alpha, inv, shadow: None }, &mix);
-            return self.mark(self.limit());
+            if let Some([x0, y0, x1, y1]) = axis_rect(&q) {
+                let lim = self.limit();
+                let b = [first(x0).max(lim[0]), first(y0).max(lim[1]), first(x1).min(lim[2]), first(y1).min(lim[3])];
+                if b[0] < b[2] && b[1] < b[3] {
+                    let (mix, g) = self.recorder(clear);
+                    g.fill_rect(b, &Ink { paint: &paint, alpha, inv, shadow: None }, &mix);
+                    self.mark(lim);
+                }
+                return;
+            }
+            if q.iter().flatten().all(|v| v.is_finite()) {
+                let quad = [q[0], sub(q[1], q[0]), sub(q[3], q[0])];
+                let (mix, g) = self.recorder(clear);
+                g.fill_quad(gpu::FILL, quad, [0.0; 2], &Ink { paint: &paint, alpha, inv, shadow: None }, &mix);
+                return self.mark(self.limit());
+            }
         }
         let shape = Region::fill(&vec![(q.to_vec(), true)], false, self.limit());
         self.paint_region(&shape, &paint, inv, clear);
@@ -1202,7 +1213,13 @@ impl Canvas2D {
 
     /// Device-to-user matrix; `None` when nothing can be painted.
     fn inverse(&self) -> Option<[f32; 6]> {
-        invert_affine(self.xf).filter(|_| self.width > 0 && self.height > 0)
+        if self.width == 0 || self.height == 0 {
+            return None;
+        }
+        if self.xf == [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] {
+            return Some(self.xf);
+        }
+        invert_affine(self.xf)
     }
 
     fn limit(&self) -> [i32; 4] {
@@ -1263,6 +1280,25 @@ impl Canvas2D {
                     let k = (r + half) / r;
                     let inner = ((r - half) / (r + half)).max(0.0);
                     return self.paint_ellipse(c, u.map(|x| x * k), v.map(|x| x * k), inner * inner, &paint, inv);
+                }
+            }
+        }
+        if quads {
+            if let [PathCmd::Move(p0), PathCmd::Line(p1)] = cmds {
+                let a = apply_affine(self.xf, *p0);
+                let b = apply_affine(self.xf, *p1);
+                let len = (b[0] - a[0]).hypot(b[1] - a[1]);
+                if len > 1e-3 && len.is_finite() {
+                    let d = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
+                    let reach = if self.cap == LineCap::Square { half } else { 0.0 };
+                    let (n, back) = ([-d[1] * half, d[0] * half], reach + half);
+                    let o = [a[0] - d[0] * back - n[0], a[1] - d[1] * back - n[1]];
+                    let full = len + 2.0 * back;
+                    let quad = [o, [d[0] * full, d[1] * full], [n[0] * 2.0, n[1] * 2.0]];
+                    let alpha = self.alpha;
+                    let (mix, g) = self.recorder(false);
+                    g.fill_quad(gpu::CAPSULE, quad, [len + 2.0 * reach, half], &Ink { paint: &paint, alpha, inv, shadow: None }, &mix);
+                    return self.mark(self.limit());
                 }
             }
         }
