@@ -32,6 +32,13 @@ keyword_enum!(
     /// `scrollbar-width`: the overlay scrollbar's thickness, or `none` to hide it.
     ScrollbarWidth { Auto => "auto", Thin => "thin", None => "none" } default Auto);
 keyword_enum!(
+    /// `mask-mode`: whether the mask image contributes its alpha channel or its luminance.
+    MaskMode { MatchSource => "match-source", Alpha => "alpha", Luminance => "luminance" } default MatchSource);
+keyword_enum!(
+    /// `mask-origin` / `mask-clip`: reference box for mask positioning and clipping.
+    MaskBox { BorderBox => "border-box", PaddingBox => "padding-box", ContentBox => "content-box" } default BorderBox);
+
+keyword_enum!(
     /// `background-attachment`: `fixed` positions the background against the viewport.
     BackgroundAttachment { Scroll => "scroll", Fixed => "fixed", Local => "local" } default Scroll);
 
@@ -253,7 +260,7 @@ keyword_enum!(
     TextWrapStyle { Auto => "auto", Balance => "balance", Pretty => "pretty", Stable => "stable" } default Auto);
 
 keyword_enum!(Display {
-    None => "none", Block => "block", Inline => "inline", InlineBlock => "inline-block",
+    None => "none", Block => "block", FlowRoot => "flow-root", Inline => "inline", InlineBlock => "inline-block",
     Flex => "flex", InlineFlex => "inline-flex", Grid => "grid", InlineGrid => "inline-grid", Contents => "contents",
     Table => "table", InlineTable => "inline-table", TableCaption => "table-caption",
     TableColumnGroup => "table-column-group", TableColumn => "table-column",
@@ -316,6 +323,60 @@ keyword_enum!(GridAutoFlow {
 keyword_enum!(BackgroundRepeat {
     Repeat => "repeat", NoRepeat => "no-repeat", RepeatX => "repeat-x", RepeatY => "repeat-y",
 } default Repeat);
+keyword_enum!(RepeatAxis {
+    Repeat => "repeat", NoRepeat => "no-repeat", Space => "space", Round => "round",
+} default Repeat);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BackgroundTiling(pub RepeatAxis, pub RepeatAxis);
+
+#[allow(non_upper_case_globals)]
+impl BackgroundTiling {
+    pub const Repeat: Self = Self(RepeatAxis::Repeat, RepeatAxis::Repeat);
+    pub const NoRepeat: Self = Self(RepeatAxis::NoRepeat, RepeatAxis::NoRepeat);
+    pub const RepeatX: Self = Self(RepeatAxis::Repeat, RepeatAxis::NoRepeat);
+    pub const RepeatY: Self = Self(RepeatAxis::NoRepeat, RepeatAxis::Repeat);
+
+    pub fn parse(s: &str) -> Option<Self> {
+        let mut words = s.split_whitespace();
+        let first = words.next()?;
+        let pair = match words.next() {
+            Some(second) => Self(RepeatAxis::parse(first)?, RepeatAxis::parse(second)?),
+            None if first.eq_ignore_ascii_case("repeat-x") => Self::RepeatX,
+            None if first.eq_ignore_ascii_case("repeat-y") => Self::RepeatY,
+            None => Self(RepeatAxis::parse(first)?, RepeatAxis::parse(first)?),
+        };
+        words.next().is_none().then_some(pair)
+    }
+
+    pub fn css(self) -> String {
+        let name = |axis| match axis {
+            RepeatAxis::Repeat => "repeat",
+            RepeatAxis::NoRepeat => "no-repeat",
+            RepeatAxis::Space => "space",
+            RepeatAxis::Round => "round",
+        };
+        match self {
+            Self::RepeatX => "repeat-x".into(),
+            Self::RepeatY => "repeat-y".into(),
+            Self(x, y) if x == y => name(x).into(),
+            Self(x, y) => format!("{} {}", name(x), name(y)),
+        }
+    }
+}
+
+// Mask painting currently supports only binary repeat per axis.
+impl From<BackgroundTiling> for BackgroundRepeat {
+    fn from(tiling: BackgroundTiling) -> Self {
+        match (tiling.0 == RepeatAxis::NoRepeat, tiling.1 == RepeatAxis::NoRepeat) {
+            (true, true) => Self::NoRepeat,
+            (true, false) => Self::RepeatY,
+            (false, true) => Self::RepeatX,
+            (false, false) => Self::Repeat,
+        }
+    }
+}
+
 keyword_enum!(UserSelect { Auto => "auto", None => "none", Text => "text", All => "all" } default Auto);
 keyword_enum!(Float { None => "none", Left => "left", Right => "right" } default None);
 keyword_enum!(Clear { None => "none", Left => "left", Right => "right", Both => "both" } default None);
@@ -432,6 +493,55 @@ pub struct Shadow {
     pub inset: bool,
 }
 
+/// `liquid-glass()`, a Rendrix extension to `backdrop-filter`: the box becomes a lens with a
+/// rounded edge that bends, splits and lights what is behind it. It only describes the optics;
+/// frost and vibrancy come from the `blur()` and `saturate()` next to it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LiquidGlass {
+    /// Width of the curved edge in px. Inside it the glass is flat and does not bend light.
+    pub bezel: f32,
+    /// How far the outermost pixel is displaced, in px. Positive samples from further inside
+    /// (convex glass), negative from outside (concave).
+    pub refraction: f32,
+    /// Colour fringing at the edge, 0..1: how much more blue bends than red.
+    pub dispersion: f32,
+    /// Strength of the light on the rim, 0..1.
+    pub highlight: f32,
+    /// Where the light comes from, radians clockwise from the top.
+    pub light: f32,
+    /// Colour laid over the refracted backdrop.
+    pub tint: crate::Color,
+    /// Set on a container: its element children are the glass, and shapes closer than this
+    /// many px flow together. `None` makes the box itself the glass.
+    pub merge: Option<f32>,
+}
+
+impl Default for LiquidGlass {
+    fn default() -> Self {
+        LiquidGlass {
+            bezel: 20.0,
+            refraction: 28.0,
+            dispersion: 0.15,
+            highlight: 0.6,
+            light: -std::f32::consts::FRAC_PI_4,
+            tint: crate::Color::TRANSPARENT,
+            merge: None,
+        }
+    }
+}
+
+impl LiquidGlass {
+    /// The same shape without any optical effect: what a missing entry animates from.
+    pub fn flat(self) -> Self {
+        LiquidGlass { refraction: 0.0, dispersion: 0.0, highlight: 0.0, tint: crate::Color { a: 0.0, ..self.tint }, ..self }
+    }
+}
+
+/// The `liquid-glass()` entry of a `backdrop-filter` list. One box is one lens: the first wins.
+pub fn liquid_glass(ops: &[FilterOp]) -> Option<LiquidGlass> {
+    ops.iter().find_map(|op| if let FilterOp::LiquidGlass(g) = op { Some(*g) } else { None })
+}
+
 /// A single `filter` / `backdrop-filter` function.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum FilterOp {
@@ -456,6 +566,8 @@ pub enum FilterOp {
     /// `drop-shadow()`: the content's alpha, offset, blurred (Gaussian `sigma` in px, half the
     /// blur radius) and painted in `color` beneath the content.
     DropShadow { dx: f32, dy: f32, sigma: f32, color: crate::Color },
+    /// `liquid-glass()`, valid in `backdrop-filter` only.
+    LiquidGlass(LiquidGlass),
 }
 
 impl FilterOp {
@@ -468,6 +580,7 @@ impl FilterOp {
             FilterOp::Grayscale(x) | FilterOp::Invert(x) | FilterOp::Sepia(x) => x <= 0.0,
             FilterOp::HueRotate(a) => a.abs() < 1e-6,
             FilterOp::DropShadow { color, .. } => color.a <= 0.0,
+            FilterOp::LiquidGlass(_) => false,
         }
     }
 
@@ -507,7 +620,7 @@ pub fn filter_color_matrix(ops: &[FilterOp]) -> [[f32; 4]; 4] {
     };
     for op in ops {
         match *op {
-            FilterOp::Blur(_) | FilterOp::DropShadow { .. } => {}
+            FilterOp::Blur(_) | FilterOp::DropShadow { .. } | FilterOp::LiquidGlass(_) => {}
             FilterOp::Brightness(b) => then(&mut m, [[b, 0.0, 0.0], [0.0, b, 0.0], [0.0, 0.0, b]], [0.0; 3]),
             FilterOp::Contrast(c) => {
                 let o = 0.5 - 0.5 * c;
@@ -578,8 +691,11 @@ pub struct GradientStop {
     /// For conic gradients this is a fraction of a full turn.
     pub pos: Option<f32>,
     /// Position as an absolute length in px, resolved against the gradient length at paint
-    /// time (linear/radial only). Takes precedence over `pos` when set.
+    /// time. A calc() stop can contain both a fraction and an offset.
     pub px: Option<f32>,
+    /// Absolute midpoint hint for the segment following this stop.
+    pub hint: Option<crate::values::Lin>,
+    pub interpolation: Option<crate::color::Interpolation>,
 }
 
 /// `radial-gradient()` ending-shape size.
@@ -885,20 +1001,39 @@ pub struct AnimationSpec {
     pub fill: FillMode,
 }
 
-/// `writing-mode`. Text and box layout stay horizontal; the vertical values orient range inputs
-/// and select the logical axes of `inline-size`, `block-size`, `cqi` and `cqb`.
+/// `writing-mode`. Selects the inline and block axes for text layout, glyph rotation,
+/// range inputs, `inline-size`, `block-size`, `cqi`, and `cqb`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum WritingMode {
     #[default]
     HorizontalTb,
     VerticalRl,
     VerticalLr,
+    SidewaysRl,
+    SidewaysLr,
 }
 
 impl WritingMode {
     pub fn is_vertical(self) -> bool {
         self != Self::HorizontalTb
     }
+
+    pub fn is_rl(self) -> bool {
+        matches!(self, Self::VerticalRl | Self::SidewaysRl)
+    }
+
+    pub fn is_sideways(self) -> bool {
+        matches!(self, Self::SidewaysRl | Self::SidewaysLr)
+    }
+}
+
+/// `text-orientation`. Controls glyph orientation within vertical writing modes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TextOrientation {
+    #[default]
+    Mixed,
+    Upright,
+    Sideways,
 }
 
 /// `direction`. Currently orients range inputs only (text direction comes from the bidi algorithm).
@@ -912,6 +1047,7 @@ pub enum Direction {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ComputedStyle {
     pub writing_mode: WritingMode,
+    pub text_orientation: TextOrientation,
     pub direction: Direction,
     // box tree
     pub display: Display,
@@ -997,10 +1133,14 @@ pub struct ComputedStyle {
     pub color: Color,
     pub background_color: Color,
     pub background_images: Vec<BackgroundImage>,
+    /// Layer → image index for lists containing empty layers. Dense lists need no map.
+    pub background_layers: Vec<Option<usize>>,
     /// Per-layer `background-size` / `-repeat` / `-position`; layer `i` uses entry
     /// `i % len` (CSS repeats the lists to match the number of images).
     pub background_size: Vec<BackgroundSize>,
     pub background_repeat: Vec<BackgroundRepeat>,
+    /// Exact axis modes only when space or round needs more than repeat flags.
+    pub background_tiling: Vec<BackgroundTiling>,
     pub background_position: Vec<(Dim, Dim)>,
     pub box_shadow: Vec<Shadow>,
     pub text_shadow: Vec<Shadow>,
@@ -1043,6 +1183,12 @@ pub struct ComputedStyle {
     pub mask_position: (Dim, Dim),
     /// `mask-size`.
     pub mask_size: BackgroundSize,
+    /// `mask-mode`.
+    pub mask_mode: MaskMode,
+    /// `mask-origin`.
+    pub mask_origin: MaskBox,
+    /// `mask-clip`.
+    pub mask_clip: MaskBox,
     /// `mask-image` as a gradient (a `url()` mask is `mask_image`).
     pub mask_gradient: Option<BackgroundImage>,
     /// `font-variation-settings`: variable-font axis values (tag, value). Inherited.
@@ -1141,6 +1287,8 @@ pub struct ComputedStyle {
     pub text_underline_offset: Option<Dim>,
     /// `-webkit-text-fill-color`: paints glyphs instead of `color` (decorations keep `color`). Inherited.
     pub text_fill_color: Option<Color>,
+    /// Positioning box per layer. Empty defaults to padding-box.
+    pub background_origin: Vec<BackgroundClip>,
     /// `background-clip`, one per background layer (repeating); empty = `border-box`.
     pub background_clip: Vec<BackgroundClip>,
     /// `background-blend-mode`, one per background layer (repeating).
@@ -1239,8 +1387,10 @@ impl Default for ComputedStyle {
             color: Color::BLACK,
             background_color: Color::TRANSPARENT,
             background_images: Vec::new(),
+            background_layers: Vec::new(),
             background_size: vec![BackgroundSize::Auto],
             background_repeat: vec![BackgroundRepeat::Repeat],
+            background_tiling: Vec::new(),
             background_position: vec![(Dim::Percent(0.0), Dim::Percent(0.0))],
             box_shadow: Vec::new(),
             text_shadow: Vec::new(),
@@ -1264,6 +1414,7 @@ impl Default for ComputedStyle {
             word_spacing: 0.0,
             text_align: TextAlign::Start,
             writing_mode: WritingMode::HorizontalTb,
+            text_orientation: TextOrientation::Mixed,
             direction: Direction::Ltr,
             text_decoration: TextDecoration::default(),
             text_transform: TextTransform::None,
@@ -1275,6 +1426,9 @@ impl Default for ComputedStyle {
             mask_repeat: BackgroundRepeat::Repeat,
             mask_position: (Dim::Percent(0.0), Dim::Percent(0.0)),
             mask_size: BackgroundSize::Auto,
+            mask_mode: MaskMode::MatchSource,
+            mask_origin: MaskBox::BorderBox,
+            mask_clip: MaskBox::BorderBox,
             mask_gradient: None,
             font_variations: Vec::new(),
             view_transition_name: None,
@@ -1325,6 +1479,7 @@ impl Default for ComputedStyle {
             text_stroke_width: 0.0,
             text_underline_offset: None,
             text_fill_color: None,
+            background_origin: Vec::new(),
             background_clip: Vec::new(),
             background_blend_mode: Vec::new(),
             isolation: false,
@@ -1346,10 +1501,50 @@ impl Default for ComputedStyle {
 }
 
 impl ComputedStyle {
+    pub fn background_layer_count(&self) -> usize {
+        self.background_layers.len().max(self.background_images.len())
+    }
+
+    pub fn background_layer(&self, layer: usize) -> Option<&BackgroundImage> {
+        let index = self.background_layers.get(layer).copied().unwrap_or(Some(layer))?;
+        self.background_images.get(index)
+    }
+
+    pub(crate) fn set_background_images(&mut self, layers: Vec<Option<BackgroundImage>>) {
+        self.background_layers.clear();
+        self.background_images.clear();
+        let sparse = layers.len() > 1 && layers.iter().any(Option::is_none);
+        for image in layers {
+            if sparse {
+                self.background_layers.push(image.as_ref().map(|_| self.background_images.len()));
+            }
+            if let Some(image) = image { self.background_images.push(image); }
+        }
+    }
+
+    pub fn background_tiles(&self, layer: usize) -> BackgroundTiling {
+        if !self.background_tiling.is_empty() {
+            return self.background_tiling[layer % self.background_tiling.len()];
+        }
+        match self.background_repeat.get(layer % self.background_repeat.len().max(1)).copied().unwrap_or_default() {
+            BackgroundRepeat::Repeat => BackgroundTiling::Repeat,
+            BackgroundRepeat::NoRepeat => BackgroundTiling::NoRepeat,
+            BackgroundRepeat::RepeatX => BackgroundTiling::RepeatX,
+            BackgroundRepeat::RepeatY => BackgroundTiling::RepeatY,
+        }
+    }
+
+    pub(crate) fn set_background_tiles(&mut self, modes: Vec<BackgroundTiling>) {
+        self.background_repeat = modes.iter().copied().map(Into::into).collect();
+        let special = |axis| matches!(axis, RepeatAxis::Space | RepeatAxis::Round);
+        self.background_tiling = if modes.iter().any(|m| special(m.0) || special(m.1)) { modes } else { Vec::new() };
+    }
+
     /// Start a child's style: inherited properties carry over, everything else is initial.
     pub fn inherit_from(parent: &ComputedStyle) -> ComputedStyle {
         ComputedStyle {
             writing_mode: parent.writing_mode,
+            text_orientation: parent.text_orientation,
             direction: parent.direction,
             color: parent.color,
             font_family: parent.font_family.clone(),

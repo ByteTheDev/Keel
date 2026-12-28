@@ -65,15 +65,31 @@ pub struct RuleSet {
     pub uses_percent: bool,
 }
 
+/// `CSS.supports(condition)`: an `@supports` condition whose outer parentheses may be missing.
+pub fn supports(condition: &str) -> bool {
+    let matches = |s: &str| supports_condition_matches(&crate::parser::parse_supports_condition(s));
+    matches(condition) || matches(&format!("({condition})"))
+}
+
+/// `CSS.supports(property, value)`.
+pub fn supports_declaration(name: &str, value: &str) -> bool {
+    supports_condition_matches(&SupportsCondition::Declaration(name.trim().to_ascii_lowercase(), value.trim().to_string()))
+}
+
 /// Evaluate an `@supports` condition by asking the property parser whether each
 /// declaration is actually accepted. Unknown properties/values and unsupported
 /// functions evaluate to false, matching CSS feature detection.
 fn supports_condition_matches(cond: &SupportsCondition) -> bool {
     match cond {
         SupportsCondition::Declaration(name, value) => {
+            // Custom properties take anything, and `var()` is only known at use.
+            if name.starts_with("--") || value.contains("var(") {
+                return true;
+            }
+            let Some(value) = crate::custom::substitute_light_dark(value, false) else { return false };
             let parent = ComputedStyle::default();
             let mut style = ComputedStyle::default();
-            apply_declaration(&mut style, &parent, name, value, &StyleContext::default())
+            apply_declaration(&mut style, &parent, name, &value, &StyleContext::default())
         }
         SupportsCondition::Selector(s) => Selector::parse(s).is_some(),
         SupportsCondition::Not(c) => !supports_condition_matches(c),
@@ -318,6 +334,7 @@ impl RuleSet {
                                         dpr: 1.0,
                                         dark: false,
                                         reduced_motion: false,
+                                        reduced_transparency: false,
                                     };
                                     return query.matches(&mc);
                                 }
@@ -633,7 +650,7 @@ fn cascade<E: SelectorElement>(
             Display::InlineGrid => Display::Grid,
             Display::InlineTable => Display::Table,
             // Floated internal table boxes and columns lose their table role.
-            Display::TableCell | Display::TableCaption | Display::ListItem => Display::Block,
+            Display::TableCell | Display::TableCaption | Display::ListItem | Display::FlowRoot => Display::Block,
             d => d,
         };
     }

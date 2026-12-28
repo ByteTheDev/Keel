@@ -30,7 +30,9 @@ fn swash_image(
         .builder(font.as_swash())
         .size(f32::from_bits(cache_key.font_size_bits))
         .hint(true)
-        // RENDRIX: font variations.
+        // RENDRIX: font variations. The builder starts from the axes of whichever glyph this context
+        // scaled last, so clear them first.
+        .normalized_coords(core::iter::empty::<swash::NormalizedCoord>())
         .variations(crate::variations_of(cache_key.flags).into_iter().map(|(tag, value)| swash::Setting { tag: swash::tag_from_bytes(&tag), value }))
         .build();
 
@@ -83,14 +85,23 @@ fn swash_outline_commands(
         .builder(font.as_swash())
         .size(f32::from_bits(cache_key.font_size_bits))
         .hint(true)
-        // RENDRIX: font variations.
+        // RENDRIX: font variations. The builder starts from the axes of whichever glyph this context
+        // scaled last, so clear them first.
+        .normalized_coords(core::iter::empty::<swash::NormalizedCoord>())
         .variations(crate::variations_of(cache_key.flags).into_iter().map(|(tag, value)| swash::Setting { tag: swash::tag_from_bytes(&tag), value }))
         .build();
 
     // Scale the outline
-    let outline = scaler
+    let mut outline = scaler
         .scale_outline(cache_key.glyph_id)
         .or_else(|| scaler.scale_color_outline(cache_key.glyph_id))?;
+    // RENDRIX: the same slant as in the rasterised glyph.
+    if cache_key.flags.contains(CacheKeyFlags::FAKE_ITALIC) {
+        outline.transform(&Transform::skew(
+            Angle::from_degrees(14.0),
+            Angle::from_degrees(0.0),
+        ));
+    }
 
     // Get the path information of the outline
     let path = outline.path();

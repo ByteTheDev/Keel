@@ -90,6 +90,7 @@ pub fn is_inherited_property(name: &str) -> bool {
             | "word-spacing"
             | "text-align"
             | "writing-mode"
+            | "text-orientation"
             | "direction"
             | "text-transform"
             | "white-space"
@@ -435,11 +436,11 @@ fn copy_property(dst: &mut ComputedStyle, src: &ComputedStyle, name: &str) -> bo
         "gap" => cp!(row_gap, column_gap),
         "color" => cp!(color),
         "background-color" => cp!(background_color),
-        "background-image" => cp!(background_images),
+        "background-image" => cp!(background_images, background_layers),
         "background-size" => cp!(background_size),
-        "background-repeat" => cp!(background_repeat),
+        "background-repeat" => cp!(background_repeat, background_tiling),
         "background-position" => cp!(background_position),
-        "background" => cp!(background_color, background_images, background_size, background_repeat, background_position, background_clip, background_attachment),
+        "background" => cp!(background_color, background_images, background_layers, background_size, background_repeat, background_tiling, background_position, background_origin, background_clip, background_attachment),
         "box-shadow" => cp!(box_shadow),
         "transform" => cp!(transform),
         "transform-origin" => cp!(transform_origin),
@@ -454,6 +455,7 @@ fn copy_property(dst: &mut ComputedStyle, src: &ComputedStyle, name: &str) -> bo
         "word-spacing" => cp!(word_spacing),
         "text-align" => cp!(text_align),
         "writing-mode" => cp!(writing_mode),
+        "text-orientation" => cp!(text_orientation),
         "direction" => cp!(direction),
         "inline-size" => {
             if dst.writing_mode.is_vertical() {
@@ -551,6 +553,7 @@ fn copy_property(dst: &mut ComputedStyle, src: &ComputedStyle, name: &str) -> bo
         "text-underline-offset" => cp!(text_underline_offset),
         "-webkit-text-fill-color" => cp!(text_fill_color),
         "-webkit-background-clip" => cp!(background_clip),
+        "background-origin" => cp!(background_origin),
         "background-clip" => cp!(background_clip),
         "background-blend-mode" => cp!(background_blend_mode),
         "isolation" => cp!(isolation),
@@ -1102,9 +1105,14 @@ fn apply_inner(
         "color" => st.color = Color::parse(v, parent.color)?,
         "caret-color" => st.caret_color = if v.eq_ignore_ascii_case("auto") { None } else { Some(Color::parse(v, st.color)?) },
         "background-color" => st.background_color = Color::parse(v, st.color)?,
-        "background-image" => st.background_images = parse_background_images(v, st.color, cx)?,
+        "background-image" => {
+            let images = split_commas(v).iter().map(|l| {
+                if l.eq_ignore_ascii_case("none") { Some(None) } else { parse_background_image(l, st.color, cx).map(Some) }
+            }).collect::<Option<_>>()?;
+            st.set_background_images(images);
+        }
         "background-size" => st.background_size = split_commas(v).iter().map(|l| parse_bg_size(l, cx)).collect::<Option<_>>()?,
-        "background-repeat" => st.background_repeat = split_commas(v).iter().map(|l| parse_bg_repeat(l)).collect::<Option<_>>()?,
+        "background-repeat" => st.set_background_tiles(split_commas(v).iter().map(|l| BackgroundTiling::parse(l)).collect::<Option<_>>()?),
         "background-position" => st.background_position = split_commas(v).iter().map(|l| parse_bg_position(&split_ws(l), cx)).collect::<Option<_>>()?,
         "background-position-x" => {
             let xs: Vec<Dim> = split_commas(v).iter().map(|l| parse_bg_position(&split_ws(l), cx).map(|p| p.0)).collect::<Option<_>>()?;
@@ -1124,10 +1132,13 @@ fn apply_inner(
             let mut repeats = Vec::new();
             let mut positions = Vec::new();
             let mut clips = Vec::new();
+            let mut origins = Vec::new();
             let mut attachments = Vec::new();
             for (li, layer) in layers.iter().enumerate() {
                 // One box keyword sets origin and clip; with two the second is the clip.
+                let mut origin = None;
                 let mut clip = BackgroundClip::BorderBox;
+                let mut clip_set = false;
                 let mut attach = BackgroundAttachment::Scroll;
                 // `pos / size` may be written without spaces (`0 0/16px 16px`).
                 let mut spaced = String::new();
@@ -1180,7 +1191,14 @@ fn apply_inner(
                     } else if matches!(lower.as_str(), "center" | "top" | "bottom" | "left" | "right") || parse_length(tok, cx).is_some() {
                         pos_toks.push(tok.clone());
                     } else if let Some(c) = BackgroundClip::parse(&lower) {
-                        clip = c;
+                        if c == BackgroundClip::Text || origin.is_some() {
+                            if clip_set { return None; }
+                            clip_set = true;
+                            clip = c;
+                        } else {
+                            origin = Some(c);
+                            if !clip_set { clip = c; }
+                        }
                     } else if let Some(a) = BackgroundAttachment::parse(&lower) {
                         attach = a;
                     } else if let Some(c) = Color::parse(tok, st.color) {
@@ -1194,21 +1212,21 @@ fn apply_inner(
                     }
                     i += 1;
                 }
+                origins.push(origin.unwrap_or(BackgroundClip::PaddingBox));
                 clips.push(clip);
-                if let Some(img) = image {
-                    images.push(img);
-                    attachments.push(attach);
-                    sizes.push(size);
-                    repeats.push(if repeat_toks.is_empty() { BackgroundRepeat::Repeat } else { parse_bg_repeat(&repeat_toks.join(" "))? });
-                    positions.push(if pos_toks.is_empty() { (Dim::Percent(0.0), Dim::Percent(0.0)) } else { parse_bg_position(&pos_toks, cx)? });
-                }
+                images.push(image);
+                attachments.push(attach);
+                sizes.push(size);
+                repeats.push(if repeat_toks.is_empty() { BackgroundTiling::Repeat } else { BackgroundTiling::parse(&repeat_toks.join(" "))? });
+                positions.push(if pos_toks.is_empty() { (Dim::Percent(0.0), Dim::Percent(0.0)) } else { parse_bg_position(&pos_toks, cx)? });
             }
+            st.background_origin = origins;
             st.background_color = color;
-            st.background_images = images;
+            st.set_background_images(images);
             st.background_attachment = if attachments.iter().all(|a| *a == BackgroundAttachment::Scroll) { Vec::new() } else { attachments };
             st.background_clip = if clips.iter().all(|c| *c == BackgroundClip::BorderBox) { Vec::new() } else { clips };
             st.background_size = if sizes.is_empty() { vec![BackgroundSize::Auto] } else { sizes };
-            st.background_repeat = if repeats.is_empty() { vec![BackgroundRepeat::Repeat] } else { repeats };
+            st.set_background_tiles(repeats);
             st.background_position = if positions.is_empty() { vec![(Dim::Percent(0.0), Dim::Percent(0.0))] } else { positions };
         }
         "box-shadow" => st.box_shadow = parse_shadows(v, st.color, cx)?,
@@ -1383,8 +1401,18 @@ fn apply_inner(
         "writing-mode" => {
             st.writing_mode = match v.to_ascii_lowercase().as_str() {
                 "horizontal-tb" => WritingMode::HorizontalTb,
-                "vertical-rl" | "sideways-rl" => WritingMode::VerticalRl,
-                "vertical-lr" | "sideways-lr" => WritingMode::VerticalLr,
+                "vertical-rl" => WritingMode::VerticalRl,
+                "vertical-lr" => WritingMode::VerticalLr,
+                "sideways-rl" => WritingMode::SidewaysRl,
+                "sideways-lr" => WritingMode::SidewaysLr,
+                _ => return None,
+            }
+        }
+        "text-orientation" => {
+            st.text_orientation = match v.to_ascii_lowercase().as_str() {
+                "mixed" => TextOrientation::Mixed,
+                "upright" => TextOrientation::Upright,
+                "sideways" | "sideways-right" => TextOrientation::Sideways,
                 _ => return None,
             }
         }
@@ -1535,6 +1563,11 @@ fn apply_inner(
             }
         }
         "background-blend-mode" => st.background_blend_mode = split_commas(v).iter().map(|m| BlendMode::parse_css(m)).collect::<Option<_>>()?,
+        "background-origin" => {
+            st.background_origin = split_commas(v).iter().map(|m| {
+                BackgroundClip::parse(m).filter(|b| *b != BackgroundClip::Text)
+            }).collect::<Option<_>>()?;
+        }
         "background-clip" | "-webkit-background-clip" => st.background_clip = split_commas(v).iter().map(|m| BackgroundClip::parse(m)).collect::<Option<_>>()?,
         "-webkit-text-fill-color" => {
             st.text_fill_color = if v.eq_ignore_ascii_case("currentcolor") { None } else { Some(Color::parse(v, st.color)?) };
@@ -1756,8 +1789,8 @@ fn apply_inner(
         "background-attachment" => st.background_attachment = split_commas(v).iter().map(|m| BackgroundAttachment::parse(m)).collect::<Option<_>>()?,
         "text-overflow" => st.text_overflow_ellipsis = matches!(v.to_ascii_lowercase().as_str(), "ellipsis"),
         "text-shadow" => st.text_shadow = parse_text_shadows(v, st.color, cx)?,
-        "filter" => st.filter = parse_filter_ops(v, st.color, cx)?,
-        "backdrop-filter" | "-webkit-backdrop-filter" => st.backdrop_filter = parse_filter_ops(v, st.color, cx)?,
+        "filter" => st.filter = parse_filter_ops(v, st.color, cx, false)?,
+        "backdrop-filter" | "-webkit-backdrop-filter" => st.backdrop_filter = parse_filter_ops(v, st.color, cx, true)?,
         "shape-outside" => {
             if v.get(..4).is_some_and(|prefix| prefix.eq_ignore_ascii_case("url(")) {
                 let url = v[4..].strip_suffix(')')?.trim();
@@ -1795,12 +1828,27 @@ fn apply_inner(
             if v.trim().eq_ignore_ascii_case("none") {
                 st.mask_image = None;
                 st.mask_gradient = None;
+                st.mask_mode = MaskMode::MatchSource;
+                st.mask_origin = MaskBox::BorderBox;
+                st.mask_clip = MaskBox::BorderBox;
             } else {
-                // Mask-only keywords (mode, composite) are not part of the background grammar.
-                let kept: Vec<String> = split_ws(v)
-                    .into_iter()
-                    .filter(|t| !matches!(t.to_ascii_lowercase().as_str(), "alpha" | "luminance" | "match-source" | "add" | "subtract" | "intersect" | "exclude" | "no-clip"))
-                    .collect();
+                // Mask-only keywords (mode, composite, box keywords) are parsed alongside the
+                // background-like image/position/size/repeat tokens.
+                let mut mode = MaskMode::MatchSource;
+                let mut boxes: Vec<MaskBox> = Vec::new();
+                let mut kept: Vec<String> = Vec::new();
+                for t in split_ws(v) {
+                    let lower = t.to_ascii_lowercase();
+                    if let Some(m) = MaskMode::parse(&lower) {
+                        mode = m;
+                    } else if let Some(mb) = MaskBox::parse(&lower) {
+                        boxes.push(mb);
+                    } else if matches!(lower.as_str(), "add" | "subtract" | "intersect" | "exclude" | "no-clip") {
+                        // accepted mask-composite / no-clip keyword
+                    } else {
+                        kept.push(t);
+                    }
+                }
                 let mut bg = ComputedStyle::default();
                 apply_inner(&mut bg, &ComputedStyle::default(), "background", &kept.join(" "), cx, cx)?;
                 st.mask_image = None;
@@ -1813,12 +1861,22 @@ fn apply_inner(
                 st.mask_size = bg.background_size.first().copied().unwrap_or(BackgroundSize::Auto);
                 st.mask_position = bg.background_position.first().copied().unwrap_or((Dim::Percent(0.0), Dim::Percent(0.0)));
                 st.mask_repeat = bg.background_repeat.first().copied().unwrap_or(BackgroundRepeat::Repeat);
+                st.mask_mode = mode;
+                st.mask_origin = boxes.first().copied().unwrap_or(MaskBox::BorderBox);
+                st.mask_clip = boxes.get(1).copied().unwrap_or(st.mask_origin);
             }
         }
         "mask-size" | "-webkit-mask-size" => st.mask_size = parse_bg_size(split_commas(v).first()?, cx)?,
         "mask-position" | "-webkit-mask-position" => st.mask_position = parse_bg_position(&split_ws(split_commas(v).first()?), cx)?,
         "mask-repeat" | "-webkit-mask-repeat" => st.mask_repeat = parse_bg_repeat(split_commas(v).first()?)?,
-        "mask-mode" | "mask-composite" | "-webkit-mask-composite" | "mask-origin" | "mask-clip" | "-webkit-mask-clip" | "-webkit-mask-origin" | "mask-type" => {}
+        "mask-mode" => st.mask_mode = MaskMode::parse(split_commas(v).first()?)?,
+        "mask-origin" | "-webkit-mask-origin" => st.mask_origin = MaskBox::parse(split_commas(v).first()?)?,
+        "mask-clip" | "-webkit-mask-clip" => {
+            let parts = split_commas(v);
+            let tok = parts.first()?.trim();
+            st.mask_clip = if tok.eq_ignore_ascii_case("no-clip") { MaskBox::BorderBox } else { MaskBox::parse(tok)? };
+        }
+        "mask-composite" | "-webkit-mask-composite" | "mask-type" => {}
 
         // ----- motion -----
         "transition" => st.transitions = parse_transitions(v)?,
@@ -2530,8 +2588,9 @@ fn parse_background_images(v: &str, cur: Color, cx: &LengthContext) -> Option<Ve
 
 /// Parse a `filter` / `backdrop-filter` value: `none` or a whitespace-separated list of
 /// `blur()`, `brightness()`, `contrast()`, `saturate()`, `grayscale()`, `invert()`, `sepia()`,
-/// `opacity()`, `hue-rotate()` and `drop-shadow()`. Anything else (`url()`) is invalid.
-fn parse_filter_ops(v: &str, cur: Color, cx: &LengthContext) -> Option<Vec<FilterOp>> {
+/// `opacity()`, `hue-rotate()` and `drop-shadow()`, plus `liquid-glass()` for a backdrop.
+/// Anything else (`url()`) is invalid.
+fn parse_filter_ops(v: &str, cur: Color, cx: &LengthContext, backdrop: bool) -> Option<Vec<FilterOp>> {
     if v.trim().eq_ignore_ascii_case("none") {
         return Some(Vec::new());
     }
@@ -2556,6 +2615,7 @@ fn parse_filter_ops(v: &str, cur: Color, cx: &LengthContext) -> Option<Vec<Filte
                 let [sh] = sh.as_slice() else { return None };
                 FilterOp::DropShadow { dx: sh.dx, dy: sh.dy, sigma: sh.blur / 2.0, color: sh.color }
             }
+            "liquid-glass" if backdrop => FilterOp::LiquidGlass(parse_liquid_glass(inner, cur, cx)?),
             _ => return None,
         });
     }
@@ -2563,6 +2623,36 @@ fn parse_filter_ops(v: &str, cur: Color, cx: &LengthContext) -> Option<Vec<Filte
         return None;
     }
     Some(out)
+}
+
+/// The arguments of `liquid-glass()`: comma-separated `<name> <value>` pairs in any order, each
+/// at most once. A name left out keeps its default.
+fn parse_liquid_glass(v: &str, cur: Color, cx: &LengthContext) -> Option<LiquidGlass> {
+    let mut g = LiquidGlass::default();
+    if v.is_empty() {
+        return Some(g);
+    }
+    let mut seen: Vec<String> = Vec::new();
+    for arg in split_commas(v) {
+        let (name, value) = arg.trim().split_once(char::is_whitespace)?;
+        let (name, value) = (name.to_ascii_lowercase(), value.trim());
+        let length = || parse_px(value, cx).filter(|n| n.is_finite());
+        match name.as_str() {
+            "bezel" => g.bezel = length().filter(|n| *n >= 0.0)?,
+            "refraction" => g.refraction = length()?,
+            "dispersion" => g.dispersion = parse_factor(value)?.min(1.0),
+            "highlight" => g.highlight = parse_factor(value)?.min(1.0),
+            "light" => g.light = parse_angle(value).filter(|a| a.is_finite())?,
+            "tint" => g.tint = Color::parse(value, cur)?,
+            "merge" => g.merge = Some(length().filter(|n| *n >= 0.0)?),
+            _ => return None,
+        }
+        if seen.contains(&name) {
+            return None;
+        }
+        seen.push(name);
+    }
+    Some(g)
 }
 
 /// A filter amount; an empty argument means the function's default of 1 (`grayscale()`).
@@ -2715,28 +2805,8 @@ fn extract_mask_url(v: &str) -> Option<String> {
     None
 }
 
-/// `background-repeat`: one or two keywords. `space`/`round` tile like `repeat`.
 fn parse_bg_repeat(v: &str) -> Option<BackgroundRepeat> {
-    let toks: Vec<String> = split_ws(v).iter().map(|t| t.to_ascii_lowercase()).collect();
-    let tiles = |t: &str| match t {
-        "repeat" | "space" | "round" => Some(true),
-        "no-repeat" => Some(false),
-        _ => None,
-    };
-    match toks.as_slice() {
-        [one] => match one.as_str() {
-            "repeat-x" => Some(BackgroundRepeat::RepeatX),
-            "repeat-y" => Some(BackgroundRepeat::RepeatY),
-            t => Some(if tiles(t)? { BackgroundRepeat::Repeat } else { BackgroundRepeat::NoRepeat }),
-        },
-        [x, y] => Some(match (tiles(x)?, tiles(y)?) {
-            (true, true) => BackgroundRepeat::Repeat,
-            (true, false) => BackgroundRepeat::RepeatX,
-            (false, true) => BackgroundRepeat::RepeatY,
-            (false, false) => BackgroundRepeat::NoRepeat,
-        }),
-        _ => None,
-    }
+    BackgroundTiling::parse(v).map(Into::into)
 }
 
 /// A `<position>` (background-position, gradient `at`): 1–4 values of keywords, lengths and
@@ -2838,59 +2908,52 @@ pub(crate) fn parse_bg_position(toks: &[String], cx: &LengthContext) -> Option<(
 
 /// Parse colour stops (and skip interpolation hints). `angular` stops (conic) take angles
 /// or percentages and store them as fractions of a turn.
-fn parse_gradient_stops(parts: &[String], cur: Color, angular: bool, cx: &LengthContext) -> Option<Vec<GradientStop>> {
-    let mut stops = Vec::new();
+fn parse_gradient_stops(parts: &[String], cur: Color, angular: bool, cx: &LengthContext,
+                        interpolation: Option<crate::color::Interpolation>) -> Option<Vec<GradientStop>> {
+    use crate::values::Lin;
+    let position = |t: &str| {
+        if angular {
+            let pct = if let Some(p) = t.strip_suffix('%') {
+                p.parse::<f32>().ok()?
+            } else {
+                parse_angle(t)? / std::f32::consts::TAU * 100.0
+            };
+            Some(Lin { pct, px: 0.0 })
+        } else {
+            Lin::of(parse_length(t, cx)?)
+        }
+    };
+    let mut stops: Vec<GradientStop> = Vec::new();
     for p in parts {
         let toks = split_ws(p);
-        if toks.is_empty() {
-            return None;
-        }
-        // An interpolation hint is a lone position; approximate it by ignoring it.
-        if toks.len() == 1 && Color::parse(&toks[0], cur).is_none() {
-            if split_number(&toks[0]).is_some() {
-                continue;
-            }
-            return None;
-        }
-        let (color_tok, pos_toks): (&String, Vec<&String>) = if let Some(c) = Color::parse(&toks[0], cur).map(|_| &toks[0]) {
-            (c, toks[1..].iter().collect())
+        let first = toks.first()?;
+        let (color, positions) = if let Some(c) = Color::parse(first, cur) {
+            (c, &toks[1..])
+        } else if toks.len() == 1 {
+            let prev = stops.last_mut()?;
+            if prev.hint.is_some() { return None; }
+            prev.hint = Some(position(first)?);
+            continue;
         } else {
-            // Position before colour is not valid CSS, but tolerate `50% red`.
-            (toks.last()?, toks[..toks.len() - 1].iter().collect())
+            (Color::parse(toks.last()?, cur)?, &toks[..toks.len() - 1])
         };
-        let color = Color::parse(color_tok, cur)?;
-        if pos_toks.len() > 2 {
-            return None;
-        }
-        if pos_toks.is_empty() {
-            stops.push(GradientStop { color, pos: None, px: None });
-        }
-        for t in pos_toks {
-            let (n, u) = split_number(t)?;
-            let stop = match u.as_str() {
-                "%" => GradientStop { color, pos: Some(n / 100.0), px: None },
-                _ if angular => GradientStop { color, pos: Some(parse_angle(t)? / std::f32::consts::TAU), px: None },
-                "" if n == 0.0 => GradientStop { color, pos: Some(0.0), px: None },
-                _ => {
-                    let px = match parse_length(t, cx)? {
-                        Dim::Px(px) => px,
-                        _ => return None,
-                    };
-                    GradientStop { color, pos: None, px: Some(px) }
-                }
-            };
+        if positions.len() > 2 { return None; }
+        let stop = GradientStop { color, pos: None, px: None, hint: None, interpolation };
+        if positions.is_empty() {
             stops.push(stop);
-        }
-    }
-    if stops.len() < 2 {
-        // A single stop is a solid fill.
-        if stops.len() == 1 {
-            let s = stops[0].clone();
-            stops.push(s);
         } else {
-            return None;
+            for t in positions {
+                let Lin { pct, px } = position(t)?;
+                stops.push(GradientStop {
+                    pos: (pct != 0.0 || px == 0.0).then_some(pct / 100.0),
+                    px: (px != 0.0).then_some(px),
+                    ..stop
+                });
+            }
         }
     }
+    if stops.last()?.hint.is_some() { return None; }
+    if stops.len() == 1 { stops.push(stops[0].clone()); }
     Some(stops)
 }
 
@@ -2964,6 +3027,17 @@ fn parse_background_image(v: &str, cur: Color, cx: &LengthContext) -> Option<Bac
     let fname = lower_head.as_str();
     let inner = strip_func(v, fname)?;
     let mut parts = split_commas(inner);
+    // The interpolation method may precede or follow the geometry prelude.
+    let mut interpolation = None;
+    let mut tokens = split_ws(parts.first()?);
+    if let Some(i) = tokens.iter().position(|t| t.eq_ignore_ascii_case("in")) {
+        let n = if tokens.get(i + 3).is_some_and(|t| t.eq_ignore_ascii_case("hue")) { 4 } else { 2 };
+        let method = tokens.get(i..i + n)?.join(" ").to_ascii_lowercase();
+        interpolation = Some(crate::color::Interpolation::parse(&method.split_whitespace().collect::<Vec<_>>())?);
+        tokens.drain(i..i + n);
+        if tokens.iter().any(|t| t.eq_ignore_ascii_case("in")) { return None; }
+        if tokens.is_empty() { parts.remove(0); } else { parts[0] = tokens.join(" "); }
+    }
     match base.as_str() {
         "linear-gradient" => {
             let mut angle = std::f32::consts::PI; // default: to bottom
@@ -3003,12 +3077,9 @@ fn parse_background_image(v: &str, cur: Color, cx: &LengthContext) -> Option<Bac
                 } else if Color::parse(first, cur).is_none() && split_ws(first).len() == 1 && parse_angle(first).is_some() {
                     angle = parse_angle(first)?;
                     parts.remove(0);
-                } else if l.starts_with("in ") {
-                    // Colour-space interpolation hint: accepted, interpolation stays sRGB.
-                    parts.remove(0);
                 }
             }
-            let stops = parse_gradient_stops(&parts, cur, false, cx)?;
+            let stops = parse_gradient_stops(&parts, cur, false, cx, interpolation)?;
             Some(BackgroundImage::LinearGradient { angle, stops, repeating, corner })
         }
         "radial-gradient" => {
@@ -3020,7 +3091,7 @@ fn parse_background_image(v: &str, cur: Color, cx: &LengthContext) -> Option<Bac
                 let is_prelude = toks.iter().any(|t| {
                     let l = t.to_ascii_lowercase();
                     matches!(l.as_str(), "circle" | "ellipse" | "at" | "closest-side" | "closest-corner" | "farthest-side" | "farthest-corner" | "in")
-                }) || (Color::parse(&toks[0], cur).is_none() && parse_length(&toks[0], cx).is_some());
+                }) || (Color::parse(toks.first()?, cur).is_none() && parse_length(toks.first()?, cx).is_some());
                 if is_prelude {
                     let at = toks.iter().position(|t| t.eq_ignore_ascii_case("at"));
                     let (shape_toks, pos_toks) = match at {
@@ -3028,13 +3099,8 @@ fn parse_background_image(v: &str, cur: Color, cx: &LengthContext) -> Option<Bac
                         None => (&toks[..], None),
                     };
                     let mut lens = Vec::new();
-                    let mut skip_space = false;
                     for t in shape_toks {
                         let l = t.to_ascii_lowercase();
-                        if skip_space {
-                            skip_space = false;
-                            continue;
-                        }
                         match l.as_str() {
                             "circle" => circle = true,
                             "ellipse" => circle = false,
@@ -3042,7 +3108,6 @@ fn parse_background_image(v: &str, cur: Color, cx: &LengthContext) -> Option<Bac
                             "closest-corner" => size = RadialSize::ClosestCorner,
                             "farthest-side" => size = RadialSize::FarthestSide,
                             "farthest-corner" => size = RadialSize::FarthestCorner,
-                            "in" => skip_space = true,
                             _ => lens.push(parse_length(t, cx).filter(|d| !matches!(d, Dim::Auto))?),
                         }
                     }
@@ -3061,7 +3126,7 @@ fn parse_background_image(v: &str, cur: Color, cx: &LengthContext) -> Option<Bac
                     parts.remove(0);
                 }
             }
-            let stops = parse_gradient_stops(&parts, cur, false, cx)?;
+            let stops = parse_gradient_stops(&parts, cur, false, cx, interpolation)?;
             Some(BackgroundImage::RadialGradient { stops, circle, size, center, repeating })
         }
         "conic-gradient" => {
@@ -3069,7 +3134,7 @@ fn parse_background_image(v: &str, cur: Color, cx: &LengthContext) -> Option<Bac
             let mut center = (Dim::Percent(50.0), Dim::Percent(50.0));
             if let Some(first) = parts.first() {
                 let toks = split_ws(first);
-                let lower0 = toks[0].to_ascii_lowercase();
+                let lower0 = toks.first()?.to_ascii_lowercase();
                 if lower0 == "from" || lower0 == "at" || lower0 == "in" {
                     let mut i = 0;
                     while i < toks.len() {
@@ -3083,14 +3148,13 @@ fn parse_background_image(v: &str, cur: Color, cx: &LengthContext) -> Option<Bac
                                 center = parse_bg_position(&toks[i + 1..end], cx)?;
                                 i = end;
                             }
-                            "in" => i += 2,
                             _ => return None,
                         }
                     }
                     parts.remove(0);
                 }
             }
-            let stops = parse_gradient_stops(&parts, cur, true, cx)?;
+            let stops = parse_gradient_stops(&parts, cur, true, cx, interpolation)?;
             Some(BackgroundImage::ConicGradient { stops, from, center, repeating })
         }
         _ => None,

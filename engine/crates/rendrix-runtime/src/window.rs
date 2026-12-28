@@ -14,7 +14,7 @@ use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
-use winit::window::{CursorIcon, Window, WindowAttributes, WindowId};
+use winit::window::{CursorIcon, Theme, Window, WindowAttributes, WindowId};
 
 /// Phone/tablet shell: one full-screen window, touch input, on-demand soft keyboard.
 const MOBILE: bool = cfg!(any(target_os = "android", target_os = "ios"));
@@ -50,6 +50,8 @@ struct WindowState {
     a11y_cache: Option<rendrix_js::host::a11y::TreeCache>,
     /// A file drag is hovering this window (for `dragenter` vs `dragover` synthesis).
     hovered_file: bool,
+    /// Whether the OS pointer is currently shown (`cursor: none` hides it).
+    cursor_visible: bool,
     /// Soft keyboard / IME currently requested (mobile toggles it with the focused control).
     /// Desktop-only builds never read this (the IME stays enabled); it exists on mobile only.
     #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -96,6 +98,19 @@ impl Pace {
     }
 }
 
+/// Tell the page about the system's light or dark appearance. `RENDRIX_THEME` overrides it.
+fn apply_theme(session: &mut Session, system: Option<Theme>) {
+    let dark = match std::env::var("RENDRIX_THEME").map(|v| v.to_ascii_lowercase()).as_deref() {
+        Ok("dark") => true,
+        Ok("light") => false,
+        _ => match system {
+            Some(t) => t == Theme::Dark,
+            None => return,
+        },
+    };
+    session.set_dark(dark);
+}
+
 /// Time between refreshes of the display showing `window`.
 fn refresh_interval(window: &Window) -> Duration {
     let hz = window.current_monitor().and_then(|m| m.refresh_rate_millihertz()).unwrap_or(60_000).clamp(10_000, 1_000_000);
@@ -104,8 +119,15 @@ fn refresh_interval(window: &Window) -> Duration {
 
 /// A window's swapchain for its presenter.
 fn screen(window: &Arc<Window>, surface: wgpu::Surface<'static>, config: &wgpu::SurfaceConfiguration) -> Box<WindowScreen> {
-    let w = window.clone();
-    Box::new(WindowScreen::new(surface, config.clone(), Box::new(move || w.pre_present_notify())))
+    // Only Wayland does something with the notice. winit delivers it through the main thread on
+    // macOS and waits for that, which may itself be waiting for the frame being presented.
+    let w = (!cfg!(target_os = "macos")).then(|| window.clone());
+    let notify = move || {
+        if let Some(w) = &w {
+            w.pre_present_notify();
+        }
+    };
+    Box::new(WindowScreen::new(surface, config.clone(), Box::new(notify)))
 }
 
 struct App {
@@ -116,7 +138,7 @@ struct App {
     start: Instant,
     /// Delivers AccessKit action requests to the main loop thread (AT callbacks may fire on any
     /// thread, but `Session` is main-thread only).
-    a11y_proxy: Option<EventLoopProxy<accesskit_winit::Event>>,
+    a11y_proxy: Option<EventLoopProxy<UserEvent>>,
     /// `RENDRIX_DUMP_FRAME=<file.png>` writes every presented frame (throttled) to that file.
     dump: Option<(std::path::PathBuf, Instant)>,
     /// `RENDRIX_TRACE_EVENTS=1` prints every window event (debugging input).
@@ -135,8 +157,20 @@ struct App {
     pads_active: bool,
 }
 
-/// The event loop's user event type (AccessKit requests).
-pub type UserEvent = accesskit_winit::Event;
+/// What other threads tell the event loop.
+#[derive(Debug)]
+pub enum UserEvent {
+    /// A request of assistive technology.
+    Access(accesskit_winit::Event),
+    /// The window's render thread is ready for another frame.
+    Redraw(WindowId),
+}
+
+impl From<accesskit_winit::Event> for UserEvent {
+    fn from(e: accesskit_winit::Event) -> UserEvent {
+        UserEvent::Access(e)
+    }
+}
 
 pub fn run(bundle: AppBundle, devtools: bool) -> Result<(), String> {
     #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
@@ -251,6 +285,17 @@ mod key_tests {
     use super::*;
 
     #[test]
+    fn window_shortcuts_are_the_macs_and_only_on_a_mac() {
+        let k = |key: &str, ctrl, shift| crate::session::KeyInput { key: key.into(), code: String::new(), text: None, repeat: false, mods: Mods { ctrl, shift, alt: false, meta: true } };
+        let on_mac = |s| cfg!(target_os = "macos").then_some(s);
+        assert_eq!(mac_window_shortcut(&k("w", false, false)), on_mac(MacShortcut::Close));
+        assert_eq!(mac_window_shortcut(&k("m", false, false)), on_mac(MacShortcut::Minimize));
+        assert_eq!(mac_window_shortcut(&k("f", true, false)), on_mac(MacShortcut::Fullscreen));
+        assert_eq!(mac_window_shortcut(&k("f", false, false)), None);
+        assert_eq!(mac_window_shortcut(&k("w", false, true)), None);
+    }
+
+    #[test]
     fn command_and_windows_keys_use_the_dom_meta_names() {
         assert_eq!(dom_code(PhysicalKey::Code(KeyCode::SuperLeft)), "MetaLeft");
         assert_eq!(dom_code(PhysicalKey::Code(KeyCode::SuperRight)), "MetaRight");
@@ -281,6 +326,28 @@ mod app_id_tests {
         assert_eq!(desktop_app_id("café ☕"), "caf");
         assert_eq!(desktop_app_id("☕☕"), "rendrix-app");
         assert_eq!(desktop_app_id(""), "rendrix-app");
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum MacShortcut {
+    Close,
+    Minimize,
+    Fullscreen,
+}
+
+/// The window shortcuts every Mac application has. Windows and most Linux desktops handle theirs
+/// (Alt+F4 and such) themselves; on a Mac they belong to the application.
+fn mac_window_shortcut(k: &crate::session::KeyInput) -> Option<MacShortcut> {
+    let m = k.mods;
+    if !cfg!(target_os = "macos") || !m.meta || m.alt || m.shift {
+        return None;
+    }
+    match (k.key.as_str(), m.ctrl) {
+        ("w", false) => Some(MacShortcut::Close),
+        ("m", false) => Some(MacShortcut::Minimize),
+        ("f", true) => Some(MacShortcut::Fullscreen),
+        _ => None,
     }
 }
 
@@ -375,6 +442,28 @@ fn window_insets(window: &Window) -> [f64; 4] {
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn window_insets(_window: &Window) -> [f64; 4] {
     [0.0; 4]
+}
+
+/// Set or clear the macOS Dock icon badge label (empty string clears it).
+#[cfg(target_os = "macos")]
+fn set_macos_dock_badge(label: &str) {
+    use objc2::msg_send;
+    use objc2::runtime::{AnyClass, AnyObject};
+    use objc2_foundation::NSString;
+    let Some(cls) = AnyClass::get(c"NSApplication") else { return };
+    unsafe {
+        let app: *mut AnyObject = msg_send![cls, sharedApplication];
+        if app.is_null() {
+            return;
+        }
+        let tile: *mut AnyObject = msg_send![app, dockTile];
+        if tile.is_null() {
+            return;
+        }
+        let ns = if label.is_empty() { None } else { Some(NSString::from_str(label)) };
+        let ptr: *const NSString = ns.as_deref().map_or(std::ptr::null(), |s| s as *const NSString);
+        let _: () = msg_send![tile, setBadgeLabel: ptr];
+    }
 }
 
 /// Push the OS window insets into CSS `env(safe-area-inset-*)`. winit does not forward inset
@@ -475,8 +564,18 @@ impl App {
         let desktop: Option<Box<dyn rendrix_js::desktop::DesktopBackend>> = None;
         let rendering = self.bundle.rendering.resolve();
         let mut session = Session::new_native(&self.bundle, Box::new(SystemClipboard::new()), (lw as f32, lh as f32, scale as f32), desktop, ctx)?;
-        let waker = window.clone();
-        let presenter = Presenter::new(renderer, screen(&window, surface, &config), (config.width, config.height), THREADED && rendering.render_thread, Box::new(move || waker.request_redraw()));
+        // `request_redraw` waits for the main thread on macOS, so ask through the event loop there.
+        let wake: Box<dyn Fn() + Send + Sync> = match self.a11y_proxy.clone().filter(|_| cfg!(target_os = "macos")) {
+            Some(proxy) => Box::new(move || {
+                let _ = proxy.send_event(UserEvent::Redraw(id));
+            }),
+            None => {
+                let waker = window.clone();
+                Box::new(move || waker.request_redraw())
+            }
+        };
+        apply_theme(&mut session, window.theme());
+        let presenter = Presenter::new(renderer, screen(&window, surface, &config), (config.width, config.height), THREADED && rendering.render_thread, wake);
         {
             let mut engine = session.engine.borrow_mut();
             engine.threads = rendering.threads;
@@ -502,7 +601,7 @@ impl App {
         self.next_owner += 1;
         window.set_visible(true);
         window.request_redraw();
-        self.windows.insert(id, WindowState { owner, frame_wake: None, devtools, mods: ModifiersState::empty(), window, presenter, instance, config, session, pace, placement: None, cursor_pos: PhysicalPosition::new(0.0, 0.0), script_id, hovered_file: false, #[cfg(any(target_os = "android", target_os = "ios"))] ime_on: false, a11y, a11y_cache: None });
+        self.windows.insert(id, WindowState { owner, frame_wake: None, devtools, mods: ModifiersState::empty(), window, presenter, instance, config, session, pace, placement: None, cursor_pos: PhysicalPosition::new(0.0, 0.0), script_id, hovered_file: false, cursor_visible: true, #[cfg(any(target_os = "android", target_os = "ios"))] ime_on: false, a11y, a11y_cache: None });
         let state = self.windows.get_mut(&id).expect("just inserted");
         if MOBILE {
             state.session.set_max_touch_points(5);
@@ -651,7 +750,13 @@ impl App {
                 WC::Minimize => state.window.set_minimized(true),
                 WC::Maximize => state.window.set_maximized(true),
                 WC::Unmaximize => state.window.set_maximized(false),
-                WC::Focus => state.window.focus_window(),
+                WC::Focus => {
+                    // Focusing does nothing to a minimized window.
+                    if state.window.is_minimized() == Some(true) {
+                        state.window.set_minimized(false);
+                    }
+                    state.window.focus_window();
+                }
                 WC::Center => {
                     if let Some(mon) = state.window.current_monitor() {
                         let ms = mon.size();
@@ -668,7 +773,13 @@ impl App {
                         event_loop.exit();
                     }
                 }
-                WC::SetTaskbarProgress(_, _) | WC::SetBadge(_) | WC::SetTitle(_) | WC::Close | WC::Resize(_, _) | WC::Quit => {}
+                WC::SetBadge(label) => {
+                    #[cfg(target_os = "macos")]
+                    set_macos_dock_badge(label);
+                    #[cfg(not(target_os = "macos"))]
+                    let _ = label;
+                }
+                WC::SetTaskbarProgress(_, _) | WC::SetTitle(_) | WC::Close | WC::Resize(_, _) | WC::Quit => {}
             }
         }
         // Keep sys.monitors() and window.saveState() fresh. Asking the system takes longer than many
@@ -716,7 +827,14 @@ impl App {
             host.window_state_json = wstate.to_string();
         }
         if let Some(c) = info.cursor {
-            state.window.set_cursor(cursor_icon(c));
+            let visible = c != Cursor::None;
+            if visible != state.cursor_visible {
+                state.cursor_visible = visible;
+                state.window.set_cursor_visible(visible);
+            }
+            if visible {
+                state.window.set_cursor(cursor_icon(c));
+            }
         }
         // Mobile: show the soft keyboard exactly while a text control has focus. Desktop keeps the
         // IME enabled permanently (composition must work before the first keystroke).
@@ -770,7 +888,7 @@ impl App {
     }
 }
 
-impl ApplicationHandler<accesskit_winit::Event> for App {
+impl ApplicationHandler<UserEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if !self.windows.is_empty() {
             // Back from suspension: the app state survived, only the native surface did not.
@@ -950,6 +1068,11 @@ impl ApplicationHandler<accesskit_winit::Event> for App {
                     state.presenter.pause(hidden);
                 }
             }
+            WindowEvent::ThemeChanged(theme) => {
+                if let Some(s) = self.windows.get_mut(&id) {
+                    apply_theme(&mut s.session, Some(theme));
+                }
+            }
             WindowEvent::ModifiersChanged(m) => {
                 if let Some(s) = self.windows.get_mut(&id) {
                     s.mods = m.state();
@@ -1038,9 +1161,24 @@ impl ApplicationHandler<accesskit_winit::Event> for App {
                 }
                 if let Some(s) = self.windows.get_mut(&id) {
                     let k = translate_key(&event, s.mods);
-                    match event.state {
-                        ElementState::Pressed => s.session.key_down(k),
-                        ElementState::Released => s.session.key_up(k),
+                    if event.state == ElementState::Released {
+                        s.session.key_up(k);
+                    } else {
+                        let shortcut = mac_window_shortcut(&k);
+                        if s.session.key_down(k) && !event.repeat {
+                            match shortcut {
+                                Some(MacShortcut::Close) => {
+                                    self.close_window(event_loop, id);
+                                    return;
+                                }
+                                Some(MacShortcut::Minimize) => s.window.set_minimized(true),
+                                Some(MacShortcut::Fullscreen) => {
+                                    let on = s.window.fullscreen().is_none();
+                                    s.window.set_fullscreen(on.then_some(winit::window::Fullscreen::Borderless(None)));
+                                }
+                                None => {}
+                            }
+                        }
                     }
                 }
             }
@@ -1073,7 +1211,16 @@ impl ApplicationHandler<accesskit_winit::Event> for App {
         }
     }
 
-    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: accesskit_winit::Event) {
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
+        let event = match event {
+            UserEvent::Access(e) => e,
+            UserEvent::Redraw(id) => {
+                if let Some(state) = self.windows.get(&id) {
+                    state.window.request_redraw();
+                }
+                return;
+            }
+        };
         match event.window_event {
             accesskit_winit::WindowEvent::ActionRequested(req) => self.a11y_action(event.window_id, req),
             accesskit_winit::WindowEvent::InitialTreeRequested => {

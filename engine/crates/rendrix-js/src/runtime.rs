@@ -137,7 +137,7 @@ impl JsRuntime {
         }
         let prelude = format!("(function(global){{'use strict';\nconst N = global.__native;\ndelete global.__native;\n{EVENTS_JS}\n{DOM_JS}\n{WEB_JS}\n{PLATFORM_JS}\n{NATIVE_JS}\n{LOCALE_DATA_JS}\n{INTL_JS}\n{GPU_BOOT_JS}\n}})(globalThis);");
         js.eval_script("rendrix:prelude", &prelude)?;
-        js.add_module("rendrix", "export default globalThis.rendrix; export const { version, quit, window, fs, clipboard, store, dialog, shell, update, globalShortcut, tray, sys, env, process, ipc, app, db, kv, preferences, credentials, net, http, ws, mobile, security, permissions, runtime, features, gfx } = globalThis.rendrix;".to_string());
+        js.add_module("rendrix", "export default globalThis.rendrix; export const { version, quit, window, fs, clipboard, store, dialog, shell, update, globalShortcut, tray, sys, env, process, ipc, app, db, kv, preferences, credentials, net, http, ws, mobile, security, permissions, runtime, features, gfx, glass } = globalThis.rendrix;".to_string());
         js.add_module("rendrix/jsx-runtime", JSX_RUNTIME_JS.to_string());
         js.add_module("rendrix/jsx-dev-runtime", JSX_RUNTIME_JS.to_string());
         Ok(JsRuntime { engine, host, js, errors: Vec::new(), task_budget, maps: HashMap::new(), workers: WorkerRegistry::new() })

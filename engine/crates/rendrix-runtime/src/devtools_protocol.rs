@@ -702,7 +702,9 @@ impl DevtoolsServer {
                 let text = params.get("text").and_then(Value::as_str).map(str::to_string);
                 let repeat = params.get("autoRepeat").and_then(Value::as_bool).unwrap_or(false);
                 match kind {
-                    "keyDown" | "rawKeyDown" => session.key_down(KeyInput { key, code, text, repeat, mods }),
+                    "keyDown" | "rawKeyDown" => {
+                        session.key_down(KeyInput { key, code, text, repeat, mods });
+                    }
                     "keyUp" => session.key_up(KeyInput { key, code, text, repeat, mods }),
                     "char" => {
                         if let Some(t) = text.as_deref() {

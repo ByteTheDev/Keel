@@ -125,8 +125,7 @@ jobs:
           if-no-files-found: error
 
   # Framework adapters and the example apps that prove them, run against the runtime the job above
-  # built. They are skipped silently today because nothing builds an adapter in CI: a broken adapter
-  # (React, Solid, Vue) reaches main and is only noticed by whoever runs the suite by hand.
+  # built. A broken adapter (React, Solid, Vue) fails this job instead of reaching main unnoticed.
   adapters:
     name: framework adapters and example walkthroughs
     needs: runtime

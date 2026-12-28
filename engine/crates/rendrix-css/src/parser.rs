@@ -730,11 +730,12 @@ pub struct MediaContext {
     pub dpr: f32,
     pub dark: bool,
     pub reduced_motion: bool,
+    pub reduced_transparency: bool,
 }
 
 impl Default for MediaContext {
     fn default() -> Self {
-        MediaContext { width: 800.0, height: 600.0, dpr: 1.0, dark: false, reduced_motion: false }
+        MediaContext { width: 800.0, height: 600.0, dpr: 1.0, dark: false, reduced_motion: false, reduced_transparency: false }
     }
 }
 
@@ -821,6 +822,8 @@ fn feature_matches(k: &str, v: Option<&str>, cx: &MediaContext) -> bool {
         ("prefers-color-scheme", Some("light")) => !cx.dark,
         ("prefers-reduced-motion", Some("reduce")) => cx.reduced_motion,
         ("prefers-reduced-motion", Some("no-preference")) => !cx.reduced_motion,
+        ("prefers-reduced-transparency", Some("reduce")) => cx.reduced_transparency,
+        ("prefers-reduced-transparency", Some("no-preference")) => !cx.reduced_transparency,
         ("min-resolution", Some(v)) | ("-webkit-min-device-pixel-ratio", Some(v)) => {
             let n = v.trim_end_matches("dppx").trim_end_matches('x').parse::<f32>().unwrap_or(f32::MAX);
             cx.dpr >= n
