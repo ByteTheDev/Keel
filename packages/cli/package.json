@@ -1,6 +1,6 @@
 {
   "name": "@renasine-studios/rendrix",
-  "version": "0.6.7",
+  "version": "1.0.0",
   "description": "The Rendrix command line: build and run TypeScript applications on Rendrix's own rendering engine",
   "type": "module",
   "license": "MIT",
@@ -22,11 +22,11 @@
     "typescript": "^5.9.3"
   },
   "optionalDependencies": {
-    "@renasine-studios/rendrix-runtime-darwin-arm64": "0.6.7",
-    "@renasine-studios/rendrix-runtime-darwin-x64": "0.6.7",
-    "@renasine-studios/rendrix-runtime-linux-arm64": "0.6.7",
-    "@renasine-studios/rendrix-runtime-linux-x64": "0.6.7",
-    "@renasine-studios/rendrix-runtime-win32-x64": "0.6.7"
+    "@renasine-studios/rendrix-runtime-darwin-arm64": "1.0.0",
+    "@renasine-studios/rendrix-runtime-darwin-x64": "1.0.0",
+    "@renasine-studios/rendrix-runtime-linux-arm64": "1.0.0",
+    "@renasine-studios/rendrix-runtime-linux-x64": "1.0.0",
+    "@renasine-studios/rendrix-runtime-win32-x64": "1.0.0"
   },
   "engines": {
     "node": ">=18"
