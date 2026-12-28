@@ -75,11 +75,26 @@ const bunLockVersions = target('bun.lock', 'bun.lock workspace package versions'
   return found;
 });
 
+const runtimePackageKeys = ['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64', 'win32-x64'];
+const cliRuntimeDependencies = target('packages/cli/package.json', 'CLI runtime optional dependency versions', (text) => {
+  const found = [];
+  for (const key of runtimePackageKeys) {
+    const re = new RegExp(`("@renasine-studios/rendrix-runtime-${key}"\\s*:\\s*)"([^\"]+)"`);
+    const m = re.exec(text);
+    if (!m) throw new Error(`packages/cli/package.json has no optional dependency for ${key}`);
+    const start = m.index + m[1].length + 1;
+    found.push({ version: m[2], start, end: start + m[2].length });
+  }
+  return found;
+});
+
 /** @type {VersionTarget[]} */
 export const VERSION_TARGETS = [
   manifestVersion('package.json', 'root package.json version'),
   manifestVersion('packages/cli/package.json', 'packages/cli package.json version'),
   manifestVersion('packages/types/package.json', 'packages/types package.json version'),
+  ...runtimePackageKeys.map(key => manifestVersion(`packages/runtime-${key}/package.json`, `runtime ${key} package.json version`)),
+  cliRuntimeDependencies,
   cargoWorkspaceVersion,
   cargoLockVersions,
   preludeVersion,
