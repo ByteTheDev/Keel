@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.0
 
 ### Changed
 - **New templates.** All 16 `rendrix init` templates are rewritten around a concrete app with working controls: shop takings, a workshop board, a record shelf, a log viewer and others. The plain ones follow the system's light or dark setting.
