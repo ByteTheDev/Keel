@@ -170,20 +170,11 @@ fn shape_fallback(
         ));
     }
 
-    // RENDRIX: font variations change advances, so shape with the axes applied.
-    let variations = crate::variations_of(attrs.cache_key_flags);
-    let varied;
-    let face = if variations.is_empty() {
-        font.rustybuzz()
-    } else {
-        let mut f = font.rustybuzz().clone();
-        let vs: Vec<rustybuzz::Variation> = variations
-            .iter()
-            .map(|(tag, value)| rustybuzz::Variation { tag: rustybuzz::ttf_parser::Tag::from_bytes(tag), value: *value })
-            .collect();
-        f.set_variations(&vs);
-        varied = f;
-        &varied
+    // RENDRIX: font variations change advances, so shape with the axes applied (cached per Font + axes).
+    let varied = font.rustybuzz_varied(attrs.cache_key_flags);
+    let face = match &varied {
+        Some(f) => f.borrow_dependent(),
+        None => font.rustybuzz(),
     };
     let make_plan = || {
         alloc::sync::Arc::new(rustybuzz::ShapePlan::new(

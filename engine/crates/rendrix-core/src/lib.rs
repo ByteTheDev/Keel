@@ -191,7 +191,8 @@ pub struct Engine {
     motions: Vec<motion::Motion>,
     hits: Vec<HitEntry>,
     scrolls: Vec<ScrollInfo>,
-    rects: HashMap<NodeId, [f32; 4]>,
+    rects: RefCell<HashMap<NodeId, [f32; 4], std::hash::BuildHasherDefault<rendrix_layout::IdHasher>>>,
+    rects_dirty: std::cell::Cell<bool>,
     scroll: RefCell<HashMap<NodeId, (f32, f32)>>,
     /// Smooth scrolls in flight: (from, to, start time).
     scroll_anim: HashMap<NodeId, ((f32, f32), (f32, f32), f64)>,
@@ -310,7 +311,8 @@ impl Engine {
             motions: Vec::new(),
             hits: Vec::new(),
             scrolls: Vec::new(),
-            rects: HashMap::new(),
+            rects: RefCell::new(HashMap::default()),
+            rects_dirty: std::cell::Cell::new(false),
             scroll: RefCell::new(HashMap::new()),
             scroll_anim: HashMap::new(),
             snap_pending: HashMap::new(),
@@ -535,6 +537,9 @@ impl Engine {
     }
 
     pub fn effect(&self, node: NodeId) -> Option<&Arc<rendrix_gfx::effects::Effect>> {
+        if self.effects.is_empty() {
+            return None;
+        }
         self.effects.get(&node)
     }
 
@@ -1070,7 +1075,7 @@ impl Engine {
 
     /// Viewport rects from the layout tree for boxes the painter did not reach, following
     /// scroll offsets like the painter does (transforms are not applied).
-    fn add_layout_rects(&self, n: &LayoutNode, origin: (f32, f32), rects: &mut HashMap<NodeId, [f32; 4]>, is_root: bool) {
+    fn add_layout_rects(&self, n: &LayoutNode, origin: (f32, f32), rects: &mut HashMap<NodeId, [f32; 4], std::hash::BuildHasherDefault<rendrix_layout::IdHasher>>, is_root: bool) {
         let Some(b) = self.layout_result.boxes.get(&n.id) else { return };
         let r = [origin.0 + b.x, origin.1 + b.y, b.width, b.height];
         if n.id & boxtree::ANON == 0 {
@@ -1088,14 +1093,41 @@ impl Engine {
         }
     }
 
+    /// Populate `self.rects` lazily on first geometry read after a paint, reusing its allocation.
+    fn ensure_rects(&self) {
+        if !self.rects_dirty.get() {
+            return;
+        }
+        self.rects_dirty.set(false);
+        let mut rects = self.rects.borrow_mut();
+        rects.clear();
+        for h in &self.hits {
+            rects.entry(h.node).or_insert(h.rect);
+        }
+        if let Some(tree) = &self.layout_tree {
+            // Boxes culled from painting (outside a clip or the viewport) still have geometry.
+            self.add_layout_rects(tree, (0.0, 0.0), &mut rects, true);
+        }
+    }
+
+    pub(crate) fn rect_of(&self, id: NodeId) -> Option<[f32; 4]> {
+        self.ensure_rects();
+        self.rects.borrow().get(&id).copied()
+    }
+
     fn paint(&mut self) {
         self.effect_running.set(false);
+        if self.validation_bubble.is_some() {
+            self.ensure_rects();
+        }
         let Some(tree) = self.layout_tree.take() else {
             let mut list = DisplayList::new(self.viewport.0, self.viewport.1, Color::WHITE);
             list.scenes = self.display.scenes.clone();
             self.display = Arc::new(list);
             self.motions.clear();
             self.hits.clear();
+            self.rects.borrow_mut().clear();
+            self.rects_dirty.set(false);
             return;
         };
         let html = self.doc.document_element().unwrap_or(0);
@@ -1129,18 +1161,12 @@ impl Engine {
             self.paint_view_transition(&mut list, &vt_ranges);
         }
         self.vt_ranges = vt_ranges;
-        let mut rects = HashMap::new();
-        for h in &hits {
-            rects.entry(h.node).or_insert(h.rect);
-        }
-        // Boxes culled from painting (outside a clip or the viewport) still have geometry.
-        self.add_layout_rects(&tree, (0.0, 0.0), &mut rects, true);
         list.scenes = self.display.scenes.clone();
         self.display = Arc::new(list);
         self.hits = hits;
         self.scrolls = scrolls;
-        self.rects = rects;
         self.layout_tree = Some(tree);
+        self.rects_dirty.set(true);
     }
 
     /// Advance the engine clock without producing a frame (so style/geometry reads from script see
@@ -1166,7 +1192,7 @@ impl Engine {
     /// Border-box rectangle of an element in viewport coordinates (x, y, w, h); transforms are applied
     /// to the returned bounding box.
     pub fn element_rect(&self, id: NodeId) -> Option<[f32; 4]> {
-        let r = *self.rects.get(&id)?;
+        let r = self.rect_of(id)?;
         // Apply the cumulative transform recorded for hit testing, if any. Boxes culled from
         // painting (scrolled out of view) have no hit entry and keep their layout rect.
         let inv = self.hits.iter().find(|h| h.node == id).and_then(|h| h.inv);
@@ -1263,7 +1289,7 @@ impl Engine {
     /// it otherwise, and always inside the viewport.
     pub fn validation_bubble_rect(&self) -> Option<[f32; 4]> {
         let bubble = self.validation_bubble.as_ref()?;
-        let control = *self.rects.get(&bubble.node)?;
+        let control = self.rect_of(bubble.node)?;
         let (w, h) = self.bubble_size(&bubble.message, control[2]);
         let gap = 6.0;
         let below = control[1] + control[3] + gap;
@@ -1480,7 +1506,7 @@ impl Engine {
     /// Content-box origin and width of a text control, for converting pointer positions to text offsets.
     pub fn text_origin(&self, id: NodeId) -> Option<(f32, f32, f32)> {
         let b = self.layout_result.boxes.get(&(id as u64))?;
-        let r = self.rects.get(&id)?;
+        let r = self.rect_of(id)?;
         let x = r[0] + b.border[3] + b.padding[3];
         let mut y = r[1] + b.border[0] + b.padding[0];
         let w = b.width - b.border[1] - b.border[3] - b.padding[1] - b.padding[3];

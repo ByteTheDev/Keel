@@ -31,12 +31,17 @@ pub fn canvas_op(host: &DomHost, op: &str, args: &[Val]) -> Option<Result<Val, S
 fn run(host: &DomHost, op: &str, args: &[Val]) -> Result<Val, String> {
     match op {
         "canvas_batch" => {
-            let words: Vec<f64> = args.first().and_then(|v| v.as_bytes()).unwrap_or(&[]).chunks_exact(8).map(|b| f64::from_ne_bytes(b.try_into().unwrap())).collect();
+            let bytes = args.first().and_then(|v| v.as_bytes()).unwrap_or(&[]);
             let strings = match args.get(1) {
                 Some(Val::List(l)) => l.as_slice(),
                 _ => &[],
             };
-            batch(host, &words, strings);
+            if let Ok(words) = bytemuck::try_cast_slice::<u8, f64>(bytes) {
+                batch(host, words, strings);
+            } else {
+                let words: Vec<f64> = bytes.chunks_exact(8).map(|b| f64::from_ne_bytes(b.try_into().unwrap())).collect();
+                batch(host, &words, strings);
+            }
             Ok(Val::Undefined)
         }
         "canvas_ensure" => {

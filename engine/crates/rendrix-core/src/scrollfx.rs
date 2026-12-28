@@ -88,7 +88,7 @@ impl Engine {
             if s.scroll_snap_align == (0, 0) || self.nearest_scroller(n) != Some(id) {
                 continue;
             }
-            let Some(r) = self.rects.get(&n).copied() else { continue };
+            let Some(r) = self.rect_of(n) else { continue };
             let m = s.scroll_margin;
             // The box's offset in the scroller's content, so positions do not depend on the
             // current scroll.
@@ -232,7 +232,7 @@ impl Engine {
     fn view_progress(&self, subject: NodeId, axis: u8, inset: [rendrix_css::Dim; 2], range: (RangePoint, RangePoint)) -> Option<f32> {
         let scroller = self.nearest_scroller(subject)?;
         let info = self.scrolls.iter().find(|s| s.node == scroller)?;
-        let r = *self.rects.get(&subject)?;
+        let r = self.rect_of(subject)?;
         let v = Self::vertical_axis(axis);
         let (port0, port_len) = if v { (info.rect[1], info.rect[3]) } else { (info.rect[0], info.rect[2]) };
         let i0 = inset[0].resolve(port_len).unwrap_or(0.0);
