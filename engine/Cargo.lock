@@ -3406,6 +3406,7 @@ name = "rendrix-js"
 version = "0.6.7"
 dependencies = [
  "accesskit",
+ "bytemuck",
  "crc32fast",
  "criterion",
  "flate2",
