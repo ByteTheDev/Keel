@@ -1,0 +1,9 @@
+{
+  "name": "@renasine-studios/rendrix-runtime-darwin-x64",
+  "version": "0.6.7",
+  "description": "Rendrix native runtime for macOS x64",
+  "os": ["darwin"],
+  "cpu": ["x64"],
+  "files": ["bin/rendrix-runtime"],
+  "license": "MIT"
+}

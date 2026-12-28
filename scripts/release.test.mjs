@@ -10,9 +10,9 @@ import { CRATES, VERSION_TARGETS, bumpVersions, nextVersion, parseVersion, readV
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const realFiles = () => new Map(VERSION_TARGETS.map((t) => [t.file, readFileSync(path.join(repo, t.file), 'utf8')]));
 
-test('the repository reads one version in sixteen places', () => {
+test('the repository reads one version in twenty-six places', () => {
   const versions = readVersions(realFiles());
-  assert.equal(versions.length, 16);
+  assert.equal(versions.length, 26);
   const distinct = new Set(versions.map((v) => v.version));
   assert.equal(distinct.size, 1, `versions disagree: ${JSON.stringify(versions)}`);
   assert.match([...distinct][0], /^\d+\.\d+\.\d+/);
@@ -21,7 +21,7 @@ test('the repository reads one version in sixteen places', () => {
 test('bumping rewrites only the version tokens', () => {
   const files = realFiles();
   const { files: bumped, edits } = bumpVersions(files, '9.8.7');
-  assert.equal(edits.length, 16);
+  assert.equal(edits.length, 26);
   for (const [file, text] of bumped) {
     const before = files.get(file);
     // Same length delta everywhere: the version string is the only thing that moved.
