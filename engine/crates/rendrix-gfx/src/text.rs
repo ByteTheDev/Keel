@@ -710,6 +710,20 @@ fn content_wrap(content: &InlineContent) -> (bool, Wrap) {
 /// without those axes ignore them. The macOS system font also gets its optical size: left alone it
 /// draws small text with the tight letterforms meant for headlines.
 fn variation_flags_for(s: &rendrix_css::ComputedStyle, family: Family) -> cosmic_text::CacheKeyFlags {
+    if s.font_variations.is_empty() {
+        let mut arr = [([0u8; 4], 0.0f32); 2];
+        let mut n = 0usize;
+        // Keep sorted by tag: "opsz" < "wght".
+        if cfg!(target_os = "macos") && family == Family::SansSerif {
+            arr[n] = (*b"opsz", s.font_size.round().clamp(17.0, 96.0));
+            n += 1;
+        }
+        if s.font_weight != 400 {
+            arr[n] = (*b"wght", f32::from(s.font_weight));
+            n += 1;
+        }
+        return cosmic_text::variation_flags(&arr[..n]);
+    }
     let mut v: Vec<([u8; 4], f32)> = s.font_variations.clone();
     if s.font_weight != 400 && !v.iter().any(|(t, _)| t == b"wght") {
         v.push((*b"wght", f32::from(s.font_weight)));
@@ -1629,18 +1643,38 @@ fn load_font_db_cache(locale: &str, path: &std::path::Path) -> Option<fontdb::Da
     }
     let mut db = fontdb::Database::new();
     set_generic_families(&mut db);
+    // Deduplicate `stat` syscalls: `.ttc`/`.otc` collections hold many faces per file,
+    // and consecutive faces almost always share the same path.
+    let mut last_stat: Option<(String, u64, u64, u32)> = None;
+    let mut stat_cache: HashMap<String, (u64, u64, u32)> = HashMap::new();
     for _ in 0..n {
         let path_str = r.str()?;
         let index = r.u32()?;
         let size = r.u64()?;
         let sec = r.u64()?;
         let nanos = r.u32()?;
-        let meta = std::fs::metadata(&path_str).ok()?;
-        if meta.len() != size {
-            return None;
-        }
-        let mtime = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
-        if mtime.as_secs() != sec || mtime.subsec_nanos() != nanos {
+        let (fsize, fsec, fnanos) = if let Some((lp, ls, lsec, lns)) = &last_stat {
+            if *lp == path_str {
+                (*ls, *lsec, *lns)
+            } else if let Some(&v) = stat_cache.get(&path_str) {
+                v
+            } else {
+                let meta = std::fs::metadata(&path_str).ok()?;
+                let mtime = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+                let v = (meta.len(), mtime.as_secs(), mtime.subsec_nanos());
+                stat_cache.insert(path_str.clone(), v);
+                last_stat = Some((path_str.clone(), v.0, v.1, v.2));
+                v
+            }
+        } else {
+            let meta = std::fs::metadata(&path_str).ok()?;
+            let mtime = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+            let v = (meta.len(), mtime.as_secs(), mtime.subsec_nanos());
+            stat_cache.insert(path_str.clone(), v);
+            last_stat = Some((path_str.clone(), v.0, v.1, v.2));
+            v
+        };
+        if fsize != size || fsec != sec || fnanos != nanos {
             return None;
         }
         let nfam = r.u32()?;
