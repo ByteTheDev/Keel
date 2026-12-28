@@ -6,6 +6,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, watch, statSync } from 'node:fs';
 import { readFile, writeFile, mkdir, mkdtemp, readdir, copyFile, rm, stat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
 import { buildApp, writeBundle, bundleStats, typeCheck, loadProject, BuildError, BUNDLE_FORMAT } from './build.mjs';
 import { resolveTarget, currentTarget, isCrossTarget, supportedTargets } from './target.mjs';
 import { packExecutable, MAGIC, writeMacApp, zipDirectory, writeLinuxRoot, tarDirectory } from './packaging.mjs';
@@ -18,6 +19,7 @@ import { renderingErrors } from './rendering.mjs';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const cliRoot = path.resolve(here, '..', '..');
 const repoRoot = path.resolve(cliRoot, '..', '..');
+const require = createRequire(import.meta.url);
 
 // Keep the original public imports working for consumers of this module.
 export { MAGIC, packExecutable };
@@ -41,9 +43,22 @@ export function findRuntime(target = currentTarget()) {
     process.env.RENDRIX_RUNTIME,
     !cross && path.join(repoRoot, 'engine', 'target', 'release', binary),
     !cross && path.join(repoRoot, 'engine', 'target', 'debug', binary),
+    installedRuntimePath(target),
     process.env.RENDRIX_HOME && path.join(process.env.RENDRIX_HOME, 'runtime', target.key, binary),
   ].filter(Boolean);
   return candidates.find(p => existsSync(p)) || null;
+}
+
+/** Resolve the platform package installed alongside the npm CLI. */
+function installedRuntimePath(target) {
+  if (!['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64', 'win32-x64'].includes(target.key)) return null;
+  const name = `@renasine-studios/rendrix-runtime-${target.key}`;
+  try {
+    const manifest = require.resolve(`${name}/package.json`);
+    return path.join(path.dirname(manifest), 'bin', 'rendrix-runtime' + target.exe);
+  } catch {
+    return null;
+  }
 }
 
 /**

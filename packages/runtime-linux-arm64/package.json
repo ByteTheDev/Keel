@@ -1,0 +1,9 @@
+{
+  "name": "@renasine-studios/rendrix-runtime-linux-arm64",
+  "version": "0.6.7",
+  "description": "Rendrix native runtime for Linux arm64",
+  "os": ["linux"],
+  "cpu": ["arm64"],
+  "files": ["bin/rendrix-runtime"],
+  "license": "MIT"
+}
