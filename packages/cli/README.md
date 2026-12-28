@@ -30,7 +30,7 @@ rendrix build           # type-check + compile to dist/<name>.rdxapp
 rendrix run             # build and run once   (--headless --screenshot out.png --script steps.json --size WxH)
 rendrix render page.html -o out.png   # headless page render: PNG, PDF (-o out.pdf), or PNG frames (-o dir/ for /video)
 rendrix check           # type-check only
-rendrix package         # standalone executable (needs a built runtime; see below)
+rendrix package         # standalone executable with the Rendrix runtime embedded
 rendrix clean           # delete the project's dist/ and .rendrix/ folders
 rendrix doctor [--json] # toolchain, version, GPU/backend, WebGPU, platform, deps and project checks
 rendrix docs            # read the documentation (--search words, --json)
@@ -38,8 +38,11 @@ rendrix mcp             # serve the documentation to AI agents (MCP over stdio)
 rendrix setup           # asks whether to add that MCP server to Claude Code or Cursor
 ```
 
-The CLI drives the Rust runtime (`rendrix-runtime`). It looks for it in `RENDRIX_RUNTIME`, then
-`engine/target/{release,debug}`, then `$RENDRIX_HOME/runtime/<platform>-<arch>/`. Build it with
+The npm CLI installs the matching native `rendrix-runtime` package automatically for macOS arm64/x64,
+Linux arm64/x64, and Windows x64. The runtime is the native renderer and embedded JavaScript platform;
+`rendrix package` embeds it with your app bundle into the EXE or macOS app. It looks first for
+`RENDRIX_RUNTIME`, then a local `engine/target/{release,debug}` build, then its installed runtime
+package, then `$RENDRIX_HOME/runtime/<platform>-<arch>/`. In a source checkout, build it with
 `cargo build --release -p rendrix-runtime --manifest-path engine/Cargo.toml`.
 
 `rendrix build` compiles every module to ES2022 JavaScript (the runtime never sees TypeScript), resolves

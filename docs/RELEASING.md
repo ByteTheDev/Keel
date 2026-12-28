@@ -13,7 +13,7 @@ The script refuses a version that is not newer than the current one.
 
 ## What the script does
 
-Version `0.5.4` lives in **sixteen** tokens across seven files. Missing one is what makes a
+The current version lives in **twenty-six** tokens across twelve files. Missing one is what makes a
 release silently inconsistent, so the script owns all of them and refuses to run if any token
 has disappeared:
 
@@ -22,6 +22,8 @@ has disappeared:
 | `package.json` | root `version` |
 | `packages/cli/package.json` | published CLI `version` (this is the one the tag must match) |
 | `packages/types/package.json` | types package `version` |
+| `packages/runtime-*/package.json` | five platform runtime package versions |
+| `packages/cli/package.json` | five runtime `optionalDependencies` versions |
 | `engine/Cargo.toml` | `[workspace.package] version` — all nine crates inherit it via `version.workspace = true` |
 | `engine/Cargo.lock` | one `version` per `rendrix-*` package (nine entries) |
 | `engine/crates/rendrix-js/src/prelude/web.js` | `rendrix.version` in the frozen public API |
@@ -59,7 +61,8 @@ doc regeneration, for a tree where `website/` is not present.
 3. `node website/build-docs.mjs --check` — committed docs are current.
 4. `node --test packages/cli/test/*.test.mjs` — the CLI suite (runtime tests skip themselves
    when no runtime binary is built).
-5. `npm publish --provenance --access public` in `packages/cli`, authenticated as `NPM_TOKEN`.
+5. Build and publish the platform runtime packages (macOS arm64/x64, Linux arm64/x64, Windows x64).
+6. `npm publish --provenance --access public` in `packages/cli`, authenticated as `NPM_TOKEN`.
 
 A manual **workflow_dispatch** run does the same checks and then `npm publish --dry-run`, which
 exercises packaging and the provenance handshake without touching the registry. Use it to prove
@@ -71,27 +74,22 @@ the pipeline before cutting a real tag.
 with `ENEEDAUTH` and the release stops — the tag itself is already pushed, so the fix is to add
 the secret and re-run the job from the Actions tab (no new tag needed).
 
-To create it: in npm, make a **granular access token** for `@renasine-studios/rendrix` with
-read/write on the package and **bypass 2FA** enabled (classic automation tokens are deprecated;
+To create it: in npm, make a **granular access token** for the `@renasine-studios` scope with
+read/write access and **bypass 2FA** enabled (classic automation tokens are deprecated;
 a personal token from `npm login` expires and cannot be renewed in CI). Add it under
 Repository → Settings → Secrets and variables → Actions → `NPM_TOKEN`.
 
-Provenance additionally needs `id-token: write`, which the workflow requests for the publish
-job only. The first publish from CI must come from this repository and this workflow file;
+Provenance additionally needs `id-token: write`, which the workflow requests for the runtime and CLI
+publish jobs. The first publish from CI must come from this repository and this workflow file;
 npm records the attestation alongside the tarball and `npm audit signatures` verifies it.
 
 Prefer **trusted publishing** once the package is linked to this repository on npmjs.com: it
 mints a short-lived token over OIDC and removes the long-lived secret. The workflow's
 `NPM_TOKEN` environment variable is harmless when trusted publishing is on; delete it then.
 
-## Known gap: the CLI needs a runtime the npm package does not ship
+## Runtime packages
 
-`packages/cli` is a launcher. `findRuntime` looks at `RENDRIX_RUNTIME`, a repo build under
-`engine/target/{release,debug}/`, and `$RENDRIX_HOME/runtime/<platform>-<arch>/` — none of which
-a plain `npm install -g @renasine-studios/rendrix` provides (`install.sh` is exactly that install).
-Publishing the CLI alone therefore installs a tool that cannot run an app until the reader also
-builds the engine from source; `rendrix doctor` reports the runtime row failing, which is at least
-honest. The fix is shipping the runtime as per-platform npm packages behind
-`optionalDependencies` and teaching `findRuntime` to look in `node_modules`; the CLI does not
-resolve installed packages today. See `docs/BUILDING.md` for the ten-target build matrix. That is
-a packaging decision for the project owner, not something this workflow does.
+The release workflow publishes platform-specific runtime packages before the CLI. The CLI lists them
+as `optionalDependencies`, so npm installs the package matching the host OS and architecture. The
+workflow currently builds macOS arm64/x64, Linux arm64/x64, and Windows x64. Other targets need an
+explicit runtime distribution (`RENDRIX_HOME` or `--runtime`).
