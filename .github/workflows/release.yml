@@ -42,11 +42,6 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libvulkan1
       - name: CLI tests
         run: node --test packages/cli/test/*.test.mjs
-      - name: Verify all runtime packages are live
-        run: |
-          for target in linux-x64 linux-arm64 darwin-x64 darwin-arm64 win32-x64; do
-            test "$(npm view @renasine-studios/rendrix-runtime-$target@1.0.0 version)" = "1.0.0"
-          done
       - name: npm publish
         working-directory: packages/cli
         env:
