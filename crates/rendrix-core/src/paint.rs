@@ -427,13 +427,18 @@ impl<'a> Painter<'a> {
 
         // Cull boxes whose whole footprint (including scrollable overflow, shadows and outlines) is
         // outside the current clip: nothing below them can be visible or hit.
-        if node.id != self.root as u64 {
+        if node.id != self.root as u64 && !three_d {
             let reach = style.box_shadow.iter().map(|s| s.blur + s.spread.abs() + s.dx.abs().max(s.dy.abs())).fold(0.0f32, f32::max) + style.outline_width + style.outline_offset.abs() + 2.0 + self.engine.effect(node.id as NodeId).map_or(0.0, |e| e.margin);
             let (ew, eh) = (b.width.max(b.content_width + b.border[3]), b.height.max(b.content_height + b.border[0]));
             let ext = [rect[0] - reach, rect[1] - reach, ew + 2.0 * reach, eh + 2.0 * reach];
-            let screen = aabb(self.cur_xf(), if style.has_transform() { transformed_bounds(&style, ext, rect) } else { ext });
+            let cur_xf = self.cur_xf();
+            let screen = if !style.has_transform() && cur_xf == IDENTITY {
+                ext
+            } else {
+                aabb(cur_xf, if style.has_transform() { transformed_bounds(&style, ext, rect) } else { ext })
+            };
             let clip = self.cur_clip();
-            if !three_d && (screen[0] >= clip[0] + clip[2] || screen[1] >= clip[1] + clip[3] || screen[0] + screen[2] <= clip[0] || screen[1] + screen[3] <= clip[1]) {
+            if screen[0] >= clip[0] + clip[2] || screen[1] >= clip[1] + clip[3] || screen[0] + screen[2] <= clip[0] || screen[1] + screen[3] <= clip[1] {
                 return;
             }
         }

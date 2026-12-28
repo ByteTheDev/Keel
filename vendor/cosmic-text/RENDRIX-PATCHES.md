@@ -33,6 +33,10 @@ marked `RENDRIX:` in the source. It is wired in through `[patch.crates-io]` in
    Otherwise a glyph kept the weight of the glyph rasterised before it.
 7. **Shaping plan cache.** `src/shape.rs` (`ShapeBuffer::plans`) reuses rustybuzz plans, which are expensive to
    build for a variable font.
+8. **Varied face cache.** `src/font/mod.rs` (`Font::rustybuzz_varied`) caches varied `rustybuzz::Face`
+   instances per variation-set id so `shape_fallback` does not clone the face and re-run `set_variations`
+   on every shaped run; `src/glyph_cache.rs` uses an `RwLock` for `VARIATIONS` to avoid cross-thread
+   contention during parallel text prewarming.
 
 Tests, in `rendrix-gfx/src/text.rs`: `variable_fonts_follow_weight_and_variation_settings`,
 `a_glyph_does_not_inherit_the_weight_of_the_one_before`, `a_family_without_italics_is_slanted_not_replaced` and

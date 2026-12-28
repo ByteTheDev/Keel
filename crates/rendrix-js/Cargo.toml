@@ -17,6 +17,7 @@ rendrix-dom.workspace = true
 rendrix-css.workspace = true
 rendrix-gfx.workspace = true
 rendrix-layout.workspace = true
+bytemuck.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 accesskit = "0.25"
