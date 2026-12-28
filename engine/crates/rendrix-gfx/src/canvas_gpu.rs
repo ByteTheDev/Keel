@@ -625,6 +625,17 @@ impl Recorder {
         self.limit();
     }
 
+    /// Fill an axis-aligned pixel rectangle `[x0, y0, x1, y1)` directly, with no `Region` allocation.
+    pub fn fill_rect(&mut self, bounds: [i32; 4], ink: &Ink, mix: &Mix) {
+        if bounds[0] >= bounds[2] || bounds[1] >= bounds[3] {
+            return;
+        }
+        let mut i = quad_of(bounds);
+        let b = self.ink(ink, &mut i, bounds);
+        self.push(i, FILL, mix, None, b);
+        self.limit();
+    }
+
     /// Fill a parallelogram, ellipse or capsule described by its quad (origin and edges).
     pub fn fill_quad(&mut self, kind: u32, quad: [[f32; 2]; 3], src: [f32; 2], ink: &Ink, mix: &Mix) {
         let mut i = Inst { o: quad[0], u: quad[1], v: quad[2], src: [src[0], src[1], 0.0, 0.0], ..Default::default() };
@@ -868,8 +879,12 @@ fn map_rows(ctx: &GpuContext, buf: &wgpu::Buffer, size: [u32; 2]) -> Option<Vec<
     buf.slice(..).map_async(wgpu::MapMode::Read, move |r| {
         let _ = tx.send(r.is_ok());
     });
-    let _ = ctx.device.poll(wgpu::PollType::Wait);
-    if rx.try_recv() != Ok(true) {
+    let mut mapped = None;
+    crate::context::wait_for_gpu(&ctx.device, || {
+        mapped = mapped.or_else(|| rx.try_recv().ok());
+        mapped.is_some()
+    });
+    if mapped.or_else(|| rx.try_recv().ok()) != Some(true) {
         return None;
     }
     let n = size[0] as usize * 4;

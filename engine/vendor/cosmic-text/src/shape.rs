@@ -75,9 +75,26 @@ impl Shaping {
     }
 }
 
+/// RENDRIX: what a shaping plan without font features depends on: the font, the id of its axis
+/// values, and the direction, script and language of the text.
+type PlanKey = (
+    fontdb::ID,
+    u32,
+    bool,
+    rustybuzz::Script,
+    Option<rustybuzz::Language>,
+);
+
+/// RENDRIX: plans to keep. Even long multilingual documents use a few dozen.
+const MAX_PLANS: usize = 256;
+
 /// A set of buffers containing allocations for shaped text.
 #[derive(Default)]
 pub struct ShapeBuffer {
+    /// RENDRIX: shaping plans in use. Making one looks up every feature in the font's tables, which
+    /// took longer than shaping a word with it.
+    plans: crate::HashMap<PlanKey, alloc::sync::Arc<rustybuzz::ShapePlan>>,
+
     /// Buffer for holding unicode text.
     rustybuzz_buffer: Option<rustybuzz::UnicodeBuffer>,
 
@@ -113,6 +130,7 @@ fn shape_fallback(
     start_run: usize,
     end_run: usize,
     span_rtl: bool,
+    slant: CacheKeyFlags,
 ) -> Vec<usize> {
     let run = &line[start_run..end_run];
 
@@ -152,28 +170,31 @@ fn shape_fallback(
         ));
     }
 
-    // RENDRIX: font variations change advances, so shape with the axes applied.
-    let variations = crate::variations_of(attrs.cache_key_flags);
-    let varied;
-    let face = if variations.is_empty() {
-        font.rustybuzz()
-    } else {
-        let mut f = font.rustybuzz().clone();
-        let vs: Vec<rustybuzz::Variation> = variations
-            .iter()
-            .map(|(tag, value)| rustybuzz::Variation { tag: rustybuzz::ttf_parser::Tag::from_bytes(tag), value: *value })
-            .collect();
-        f.set_variations(&vs);
-        varied = f;
-        &varied
+    // RENDRIX: font variations change advances, so shape with the axes applied (cached per Font + axes).
+    let varied = font.rustybuzz_varied(attrs.cache_key_flags);
+    let face = match &varied {
+        Some(f) => f.borrow_dependent(),
+        None => font.rustybuzz(),
     };
-    let shape_plan = rustybuzz::ShapePlan::new(
-        face,
-        buffer.direction(),
-        Some(buffer.script()),
-        buffer.language().as_ref(),
-        &rb_font_features,
-    );
+    let make_plan = || {
+        alloc::sync::Arc::new(rustybuzz::ShapePlan::new(
+            face,
+            buffer.direction(),
+            Some(buffer.script()),
+            buffer.language().as_ref(),
+            &rb_font_features,
+        ))
+    };
+    let shape_plan = if rb_font_features.is_empty() {
+        let axes = (attrs.cache_key_flags - CacheKeyFlags::FAKE_ITALIC).bits();
+        let key = (font.id(), axes, rtl, buffer.script(), buffer.language());
+        if scratch.plans.len() >= MAX_PLANS && !scratch.plans.contains_key(&key) {
+            scratch.plans.clear();
+        }
+        scratch.plans.entry(key).or_insert_with(make_plan).clone()
+    } else {
+        make_plan()
+    };
     let glyph_buffer = rustybuzz::shape_with_plan(face, &shape_plan, buffer);
     let glyph_infos = glyph_buffer.glyph_infos();
     let glyph_positions = glyph_buffer.glyph_positions();
@@ -210,7 +231,7 @@ fn shape_fallback(
             //TODO: color should not be related to shaping
             color_opt: attrs.color_opt,
             metadata: attrs.metadata,
-            cache_key_flags: attrs.cache_key_flags,
+            cache_key_flags: attrs.cache_key_flags | slant,
             metrics_opt: attrs.metrics_opt.map(|x| x.into()),
         });
     }
@@ -290,10 +311,20 @@ fn shape_run(
     let font = font_iter.next().expect("no default font found");
 
     let glyph_start = glyphs.len();
+    // RENDRIX: slant an upright face used for italic text.
+    let style = attrs.style;
+    let slant = |font_iter: &FontFallbackIter, font: &Font| {
+        if font_iter.slants(font.id(), style) {
+            CacheKeyFlags::FAKE_ITALIC
+        } else {
+            CacheKeyFlags::empty()
+        }
+    };
     let mut missing = {
+        let slant = slant(&font_iter, &font);
         let scratch = font_iter.shape_caches();
         shape_fallback(
-            scratch, glyphs, &font, line, attrs_list, start_run, end_run, span_rtl,
+            scratch, glyphs, &font, line, attrs_list, start_run, end_run, span_rtl, slant,
         )
     };
 
@@ -309,6 +340,7 @@ fn shape_run(
             font_iter.face_name(font.id())
         );
         let mut fb_glyphs = Vec::new();
+        let slant = slant(&font_iter, &font);
         let scratch = font_iter.shape_caches();
         let fb_missing = shape_fallback(
             scratch,
@@ -319,6 +351,7 @@ fn shape_run(
             start_run,
             end_run,
             span_rtl,
+            slant,
         );
 
         // Insert all matching glyphs

@@ -157,6 +157,8 @@ pub struct Engine {
     /// The user's "reduce motion" preference, what `@media (prefers-reduced-motion: reduce)`
     /// matches against. The platform owns the real value (an OS setting, or the browser's).
     pub reduced_motion: bool,
+    /// The user's "reduce transparency" preference, `@media (prefers-reduced-transparency)`.
+    pub reduced_transparency: bool,
     /// Safe-area insets (top, right, bottom, left) in CSS px, exposed as `env(safe-area-inset-*)`.
     pub safe_area: [f32; 4],
     /// On-screen keyboard height in CSS px, exposed as `env(keyboard-inset-height)`.
@@ -168,7 +170,7 @@ pub struct Engine {
 
     pub(crate) rules: RuleSet,
     pub(crate) rules_dirty: bool,
-    pub(crate) rules_media_sig: Option<(u32, u32, u32, bool, bool)>,
+    pub(crate) rules_media_sig: Option<(u32, u32, u32, bool, bool, bool)>,
     pub(crate) adopted_sheets: Vec<String>,
     pub(crate) loaded_fonts: HashSet<String>,
     pub(crate) styles: Vec<Option<Arc<ComputedStyle>>>,
@@ -189,7 +191,8 @@ pub struct Engine {
     motions: Vec<motion::Motion>,
     hits: Vec<HitEntry>,
     scrolls: Vec<ScrollInfo>,
-    rects: HashMap<NodeId, [f32; 4]>,
+    rects: RefCell<HashMap<NodeId, [f32; 4], std::hash::BuildHasherDefault<rendrix_layout::IdHasher>>>,
+    rects_dirty: std::cell::Cell<bool>,
     scroll: RefCell<HashMap<NodeId, (f32, f32)>>,
     /// Smooth scrolls in flight: (from, to, start time).
     scroll_anim: HashMap<NodeId, ((f32, f32), (f32, f32), f64)>,
@@ -287,6 +290,7 @@ impl Engine {
             scale: 1.0,
             dark: false,
             reduced_motion: false,
+            reduced_transparency: false,
             safe_area: [0.0; 4],
             keyboard_h: 0.0,
             threads: rendrix_sched::default_threads(),
@@ -307,7 +311,8 @@ impl Engine {
             motions: Vec::new(),
             hits: Vec::new(),
             scrolls: Vec::new(),
-            rects: HashMap::new(),
+            rects: RefCell::new(HashMap::default()),
+            rects_dirty: std::cell::Cell::new(false),
             scroll: RefCell::new(HashMap::new()),
             scroll_anim: HashMap::new(),
             snap_pending: HashMap::new(),
@@ -368,6 +373,14 @@ impl Engine {
     pub fn set_reduced_motion(&mut self, reduced: bool) {
         if self.reduced_motion != reduced {
             self.reduced_motion = reduced;
+            self.rules_dirty = true;
+        }
+    }
+
+    /// The user's reduced-transparency preference, for `@media (prefers-reduced-transparency)`.
+    pub fn set_reduced_transparency(&mut self, reduced: bool) {
+        if self.reduced_transparency != reduced {
+            self.reduced_transparency = reduced;
             self.rules_dirty = true;
         }
     }
@@ -524,6 +537,9 @@ impl Engine {
     }
 
     pub fn effect(&self, node: NodeId) -> Option<&Arc<rendrix_gfx::effects::Effect>> {
+        if self.effects.is_empty() {
+            return None;
+        }
         self.effects.get(&node)
     }
 
@@ -1059,7 +1075,7 @@ impl Engine {
 
     /// Viewport rects from the layout tree for boxes the painter did not reach, following
     /// scroll offsets like the painter does (transforms are not applied).
-    fn add_layout_rects(&self, n: &LayoutNode, origin: (f32, f32), rects: &mut HashMap<NodeId, [f32; 4]>, is_root: bool) {
+    fn add_layout_rects(&self, n: &LayoutNode, origin: (f32, f32), rects: &mut HashMap<NodeId, [f32; 4], std::hash::BuildHasherDefault<rendrix_layout::IdHasher>>, is_root: bool) {
         let Some(b) = self.layout_result.boxes.get(&n.id) else { return };
         let r = [origin.0 + b.x, origin.1 + b.y, b.width, b.height];
         if n.id & boxtree::ANON == 0 {
@@ -1077,14 +1093,41 @@ impl Engine {
         }
     }
 
+    /// Populate `self.rects` lazily on first geometry read after a paint, reusing its allocation.
+    fn ensure_rects(&self) {
+        if !self.rects_dirty.get() {
+            return;
+        }
+        self.rects_dirty.set(false);
+        let mut rects = self.rects.borrow_mut();
+        rects.clear();
+        for h in &self.hits {
+            rects.entry(h.node).or_insert(h.rect);
+        }
+        if let Some(tree) = &self.layout_tree {
+            // Boxes culled from painting (outside a clip or the viewport) still have geometry.
+            self.add_layout_rects(tree, (0.0, 0.0), &mut rects, true);
+        }
+    }
+
+    pub(crate) fn rect_of(&self, id: NodeId) -> Option<[f32; 4]> {
+        self.ensure_rects();
+        self.rects.borrow().get(&id).copied()
+    }
+
     fn paint(&mut self) {
         self.effect_running.set(false);
+        if self.validation_bubble.is_some() {
+            self.ensure_rects();
+        }
         let Some(tree) = self.layout_tree.take() else {
             let mut list = DisplayList::new(self.viewport.0, self.viewport.1, Color::WHITE);
             list.scenes = self.display.scenes.clone();
             self.display = Arc::new(list);
             self.motions.clear();
             self.hits.clear();
+            self.rects.borrow_mut().clear();
+            self.rects_dirty.set(false);
             return;
         };
         let html = self.doc.document_element().unwrap_or(0);
@@ -1118,18 +1161,12 @@ impl Engine {
             self.paint_view_transition(&mut list, &vt_ranges);
         }
         self.vt_ranges = vt_ranges;
-        let mut rects = HashMap::new();
-        for h in &hits {
-            rects.entry(h.node).or_insert(h.rect);
-        }
-        // Boxes culled from painting (outside a clip or the viewport) still have geometry.
-        self.add_layout_rects(&tree, (0.0, 0.0), &mut rects, true);
         list.scenes = self.display.scenes.clone();
         self.display = Arc::new(list);
         self.hits = hits;
         self.scrolls = scrolls;
-        self.rects = rects;
         self.layout_tree = Some(tree);
+        self.rects_dirty.set(true);
     }
 
     /// Advance the engine clock without producing a frame (so style/geometry reads from script see
@@ -1155,7 +1192,7 @@ impl Engine {
     /// Border-box rectangle of an element in viewport coordinates (x, y, w, h); transforms are applied
     /// to the returned bounding box.
     pub fn element_rect(&self, id: NodeId) -> Option<[f32; 4]> {
-        let r = *self.rects.get(&id)?;
+        let r = self.rect_of(id)?;
         // Apply the cumulative transform recorded for hit testing, if any. Boxes culled from
         // painting (scrolled out of view) have no hit entry and keep their layout rect.
         let inv = self.hits.iter().find(|h| h.node == id).and_then(|h| h.inv);
@@ -1252,7 +1289,7 @@ impl Engine {
     /// it otherwise, and always inside the viewport.
     pub fn validation_bubble_rect(&self) -> Option<[f32; 4]> {
         let bubble = self.validation_bubble.as_ref()?;
-        let control = *self.rects.get(&bubble.node)?;
+        let control = self.rect_of(bubble.node)?;
         let (w, h) = self.bubble_size(&bubble.message, control[2]);
         let gap = 6.0;
         let below = control[1] + control[3] + gap;
@@ -1469,7 +1506,7 @@ impl Engine {
     /// Content-box origin and width of a text control, for converting pointer positions to text offsets.
     pub fn text_origin(&self, id: NodeId) -> Option<(f32, f32, f32)> {
         let b = self.layout_result.boxes.get(&(id as u64))?;
-        let r = self.rects.get(&id)?;
+        let r = self.rect_of(id)?;
         let x = r[0] + b.border[3] + b.padding[3];
         let mut y = r[1] + b.border[0] + b.padding[0];
         let w = b.width - b.border[1] - b.border[3] - b.padding[1] - b.padding[3];
@@ -1573,6 +1610,7 @@ impl Engine {
             rendrix_css::Display::TableRow => "table-row",
             rendrix_css::Display::TableCell => "table-cell",
             rendrix_css::Display::ListItem => "list-item",
+            rendrix_css::Display::FlowRoot => "flow-root",
         };
         let position = match s.position {
             rendrix_css::Position::Static => "static",
@@ -1741,6 +1779,14 @@ impl Engine {
                 rendrix_css::WritingMode::HorizontalTb => "horizontal-tb",
                 rendrix_css::WritingMode::VerticalRl => "vertical-rl",
                 rendrix_css::WritingMode::VerticalLr => "vertical-lr",
+                rendrix_css::WritingMode::SidewaysRl => "sideways-rl",
+                rendrix_css::WritingMode::SidewaysLr => "sideways-lr",
+            }
+            .into(),
+            "text-orientation" => match s.text_orientation {
+                rendrix_css::TextOrientation::Mixed => "mixed",
+                rendrix_css::TextOrientation::Upright => "upright",
+                rendrix_css::TextOrientation::Sideways => "sideways",
             }
             .into(),
             "table-layout" => match s.table_layout {
@@ -1776,58 +1822,63 @@ impl Engine {
             "background-color" => color(s.background_color),
             "background" => color(s.background_color),
             "background-image" => {
-                if s.background_images.is_empty() {
+                if s.background_layer_count() == 0 {
                     "none".into()
                 } else {
-                    s.background_images
-                        .iter()
-                        .map(|img| match img {
-                            rendrix_css::BackgroundImage::Url(u) => format!("url(\"{u}\")"),
-                            rendrix_css::BackgroundImage::LinearGradient { angle, stops, repeating, .. } => {
-                                let deg = angle * 180.0 / std::f32::consts::PI;
-                                let stops = stops
-                                    .iter()
-                                    .map(|st| {
-                                        let c = color(st.color);
-                                        match st.pos {
-                                            Some(p) => format!("{c} {}%", (p * 100.0).round()),
-                                            None => c,
-                                        }
-                                    })
-                                    .collect::<Vec<_>>()
-                                    .join(", ");
-                                format!("{}linear-gradient({deg}deg, {stops})", if *repeating { "repeating-" } else { "" })
-                            }
-                            rendrix_css::BackgroundImage::RadialGradient { stops, repeating, .. } | rendrix_css::BackgroundImage::ConicGradient { stops, repeating, .. } => {
-                                let stops = stops
-                                    .iter()
-                                    .map(|st| {
-                                        let c = color(st.color);
-                                        match st.pos {
-                                            Some(p) => format!("{c} {}%", (p * 100.0).round()),
-                                            None => c,
-                                        }
-                                    })
-                                    .collect::<Vec<_>>()
-                                    .join(", ");
-                                format!("{}{}-gradient({stops})", if *repeating { "repeating-" } else { "" }, if matches!(img, rendrix_css::BackgroundImage::ConicGradient { .. }) { "conic" } else { "radial" })
+                    (0..s.background_layer_count())
+                        .map(|layer| {
+                            let Some(img) = s.background_layer(layer) else { return "none".into() };
+                            match img {
+                                rendrix_css::BackgroundImage::Url(u) => format!("url(\"{u}\")"),
+                                rendrix_css::BackgroundImage::LinearGradient { angle, stops, repeating, .. } => {
+                                    let deg = angle * 180.0 / std::f32::consts::PI;
+                                    let stops = stops
+                                        .iter()
+                                        .map(|st| {
+                                            let c = color(st.color);
+                                            match st.pos {
+                                                Some(p) => format!("{c} {}%", (p * 100.0).round()),
+                                                None => c,
+                                            }
+                                        })
+                                        .collect::<Vec<_>>()
+                                        .join(", ");
+                                    format!("{}linear-gradient({deg}deg, {stops})", if *repeating { "repeating-" } else { "" })
+                                }
+                                rendrix_css::BackgroundImage::RadialGradient { stops, repeating, .. } | rendrix_css::BackgroundImage::ConicGradient { stops, repeating, .. } => {
+                                    let stops = stops
+                                        .iter()
+                                        .map(|st| {
+                                            let c = color(st.color);
+                                            match st.pos {
+                                                Some(p) => format!("{c} {}%", (p * 100.0).round()),
+                                                None => c,
+                                            }
+                                        })
+                                        .collect::<Vec<_>>()
+                                        .join(", ");
+                                    format!("{}{}-gradient({stops})", if *repeating { "repeating-" } else { "" }, if matches!(img, rendrix_css::BackgroundImage::ConicGradient { .. }) { "conic" } else { "radial" })
+                                }
                             }
                         })
                         .collect::<Vec<_>>()
                         .join(", ")
                 }
             }
-            "background-repeat" => s
-                .background_repeat
-                .iter()
-                .map(|r| match r {
-                    rendrix_css::BackgroundRepeat::Repeat => "repeat",
-                    rendrix_css::BackgroundRepeat::NoRepeat => "no-repeat",
-                    rendrix_css::BackgroundRepeat::RepeatX => "repeat-x",
-                    rendrix_css::BackgroundRepeat::RepeatY => "repeat-y",
-                })
-                .collect::<Vec<_>>()
-                .join(", "),
+            "background-repeat" => (0..s.background_repeat.len()).map(|i| s.background_tiles(i).css()).collect::<Vec<_>>().join(", "),
+            "background-origin" | "background-clip" => {
+                use rendrix_css::BackgroundClip::*;
+                let (boxes, default) = if name == "background-origin" {
+                    (&s.background_origin, "padding-box")
+                } else {
+                    (&s.background_clip, "border-box")
+                };
+                if boxes.is_empty() { default.into() } else {
+                    boxes.iter().map(|b| match b {
+                        BorderBox => "border-box", PaddingBox => "padding-box", ContentBox => "content-box", Text => "text",
+                    }).collect::<Vec<_>>().join(", ")
+                }
+            }
             "background-position" => s
                 .background_position
                 .iter()
@@ -1909,7 +1960,55 @@ impl Engine {
                     CP::Polygon(pts) => format!("polygon({})", pts.iter().map(|(x, y)| format!("{} {}", dim(*x), dim(*y))).collect::<Vec<_>>().join(", ")),
                 }
             }
-            "mask-image" | "-webkit-mask-image" | "mask" => s.mask_image.as_deref().map(|u| format!("url(\"{u}\")")).unwrap_or_else(|| "none".into()),
+            "mask-image" | "-webkit-mask-image" | "mask" => {
+                if let Some(u) = s.mask_image.as_deref() {
+                    format!("url(\"{u}\")")
+                } else if let Some(g) = &s.mask_gradient {
+                    match g {
+                        rendrix_css::BackgroundImage::LinearGradient { repeating: true, .. } => "repeating-linear-gradient(...)".into(),
+                        rendrix_css::BackgroundImage::LinearGradient { .. } => "linear-gradient(...)".into(),
+                        rendrix_css::BackgroundImage::RadialGradient { repeating: true, .. } => "repeating-radial-gradient(...)".into(),
+                        rendrix_css::BackgroundImage::RadialGradient { .. } => "radial-gradient(...)".into(),
+                        rendrix_css::BackgroundImage::ConicGradient { repeating: true, .. } => "repeating-conic-gradient(...)".into(),
+                        rendrix_css::BackgroundImage::ConicGradient { .. } => "conic-gradient(...)".into(),
+                        rendrix_css::BackgroundImage::Url(u) => format!("url(\"{u}\")"),
+                    }
+                } else {
+                    "none".into()
+                }
+            }
+            "mask-size" | "-webkit-mask-size" => match s.mask_size {
+                rendrix_css::BackgroundSize::Auto => "auto".into(),
+                rendrix_css::BackgroundSize::Cover => "cover".into(),
+                rendrix_css::BackgroundSize::Contain => "contain".into(),
+                rendrix_css::BackgroundSize::Explicit(w, h) => format!("{} {}", dim(w), dim(h)),
+            },
+            "mask-position" | "-webkit-mask-position" => format!("{} {}", dim(s.mask_position.0), dim(s.mask_position.1)),
+            "mask-repeat" | "-webkit-mask-repeat" => match s.mask_repeat {
+                rendrix_css::BackgroundRepeat::Repeat => "repeat",
+                rendrix_css::BackgroundRepeat::NoRepeat => "no-repeat",
+                rendrix_css::BackgroundRepeat::RepeatX => "repeat-x",
+                rendrix_css::BackgroundRepeat::RepeatY => "repeat-y",
+            }
+            .into(),
+            "mask-mode" => match s.mask_mode {
+                rendrix_css::MaskMode::MatchSource => "match-source",
+                rendrix_css::MaskMode::Alpha => "alpha",
+                rendrix_css::MaskMode::Luminance => "luminance",
+            }
+            .into(),
+            "mask-origin" | "-webkit-mask-origin" => match s.mask_origin {
+                rendrix_css::MaskBox::BorderBox => "border-box",
+                rendrix_css::MaskBox::PaddingBox => "padding-box",
+                rendrix_css::MaskBox::ContentBox => "content-box",
+            }
+            .into(),
+            "mask-clip" | "-webkit-mask-clip" => match s.mask_clip {
+                rendrix_css::MaskBox::BorderBox => "border-box",
+                rendrix_css::MaskBox::PaddingBox => "padding-box",
+                rendrix_css::MaskBox::ContentBox => "content-box",
+            }
+            .into(),
             "caret-color" => s.caret_color.map(color).unwrap_or_else(|| "auto".into()),
             "user-select" => user_select.into(),
             "touch-action" => match s.touch_action { 7 => "auto".to_string(), 0 => "none".to_string(), m => [(1u8, "pan-x"), (2, "pan-y"), (4, "pinch-zoom")].iter().filter(|(b, _)| m & b != 0).map(|(_, n)| *n).collect::<Vec<_>>().join(" ") },
@@ -2031,110 +2130,237 @@ impl Engine {
     }
 }
 
-/// One containing block of the float/clear post-pass; see
-/// [`Engine::apply_float_clear`].
+/// Whether a box establishes a new Block Formatting Context (CSS 2.1 §9.4.1 / CSS Display 3):
+/// floats inside a BFC stay contained within it and never intrude across its boundary, and a BFC
+/// root with `height: auto` expands to contain its floats.
+fn establishes_bfc(style: &rendrix_css::ComputedStyle) -> bool {
+    use rendrix_css::{Display, Float, Overflow, Position};
+    style.float != Float::None
+        || matches!(style.position, Position::Absolute | Position::Fixed)
+        || matches!(
+            style.display,
+            Display::FlowRoot
+                | Display::InlineBlock
+                | Display::Flex
+                | Display::InlineFlex
+                | Display::Grid
+                | Display::InlineGrid
+                | Display::Table
+                | Display::InlineTable
+                | Display::TableCell
+                | Display::TableCaption
+        )
+        || matches!(style.overflow_x, Overflow::Hidden | Overflow::Scroll | Overflow::Auto)
+        || matches!(style.overflow_y, Overflow::Hidden | Overflow::Scroll | Overflow::Auto)
+        || style.column_count.is_some()
+        || style.column_width != rendrix_css::Dim::Auto
+}
+
+/// A float active in the current Block Formatting Context, in BFC-root coordinates.
+struct BfcFloat {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    side: rendrix_css::Float,
+    shape: FloatShape,
+}
+
+struct BfcState {
+    floats: Vec<BfcFloat>,
+    left_bottom: f32,
+    right_bottom: f32,
+}
+
+impl Default for BfcState {
+    fn default() -> Self {
+        Self { floats: Vec::new(), left_bottom: f32::NEG_INFINITY, right_bottom: f32::NEG_INFINITY }
+    }
+}
+
+fn subtree_has_float_or_clear(node: &LayoutNode) -> bool {
+    use rendrix_css::{Clear, Float};
+    node.style.float != Float::None
+        || node.style.clear != Clear::None
+        || node.children.iter().any(subtree_has_float_or_clear)
+}
+
+/// BFC-wide float/clear post-pass; see [`Engine::apply_float_clear`].
+///
+/// Floats belong to their Block Formatting Context (not just their immediate parent block), so a
+/// float inside one block container narrows lines and triggers `clear` in following sibling and
+/// nested blocks within the same BFC, while BFC boundaries (`overflow: hidden|scroll|auto`,
+/// `display: flow-root|flex|grid|table|inline-block`, floats, absolutes) isolate floats and
+/// expand their auto height to contain them.
 ///
 /// Returns whether a text block's float wrap changed, in which case the caller has to lay the
 /// tree out once more (the wrap changes line widths, so heights and positions depend on it).
 fn apply_float_clear(tree: &mut LayoutNode, out: &mut LayoutResult, image: &dyn Fn(&str) -> Option<ImageEntry>) -> bool {
-    use rendrix_css::{Clear, Float};
-
-    fn adjust(parent: &mut LayoutNode, out: &mut LayoutResult, image: &dyn Fn(&str) -> Option<ImageEntry>) -> bool {
-        // Floats and clears only re-arrange a container's own children. When none of this
-        // parent's children float or clear, the pass is a no-op for it: skip the child
-        // collect + sort entirely (the per-parent sort was a whole-tree cost on every
-        // layout, dominate or not) and only keep descending.
-        let relevant = parent.children.iter().any(|c| {
-            c.style.float != Float::None || c.style.clear != Clear::None
-        });
-        if !relevant {
-            return parent.children.iter_mut().fold(false, |changed, c| adjust(c, out, image) || changed);
+    fn process_bfc(root: &mut LayoutNode, expand_auto_height: bool, out: &mut LayoutResult, image: &dyn Fn(&str) -> Option<ImageEntry>) -> bool {
+        if !subtree_has_float_or_clear(root) {
+            return false;
         }
-        if let Some(pbox) = out.boxes.get(&parent.id).copied() {
-            let cx = pbox.border[3] + pbox.padding[3];
-            let cw = (pbox.width - pbox.border[1] - pbox.border[3] - pbox.padding[1] - pbox.padding[3]).max(0.0);
-            let mut kids: Vec<(u64, f32, f32)> = parent
-                .children
-                .iter()
-                .filter(|c| out.boxes.contains_key(&c.id))
-                .map(|c| {
-                    let b = &out.boxes[&c.id];
-                    (c.id, b.y, b.x)
-                })
-                .collect();
-            kids.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap().then(a.2.partial_cmp(&b.2).unwrap()));
-            let mut push = 0.0f32;
-            // Floats are out of flow: their space is handed back to the siblings after them, which
-            // is what lets text start at the top of the block and flow *beside* the float.
-            let mut pull = 0.0f32;
-            let (mut left_bottom, mut right_bottom) = (f32::NEG_INFINITY, f32::NEG_INFINITY);
-            // Floats placed in this block so far: floats pack side by side on a line.
-            let mut placed: Vec<FloatRect> = Vec::new();
-            for (id, _, _) in kids {
-                let Some(st) = parent.children.iter().find(|c| c.id == id).map(|c| c.style.clone()) else { continue };
-                let floating = st.float != Float::None;
-                let Some(b) = out.boxes.get_mut(&id) else { continue };
-                b.y += push - if floating { 0.0 } else { pull };
-                let req = match st.clear {
-                    Clear::Left => left_bottom,
-                    Clear::Right => right_bottom,
-                    Clear::Both => left_bottom.max(right_bottom),
-                    Clear::None => f32::NEG_INFINITY,
-                };
-                if b.y < req {
-                    let dy = req - b.y;
-                    b.y += dy;
-                    push += dy;
-                }
-                match st.float {
-                    Float::Left | Float::Right => {
-                        // The in-flow y the float would have without the siblings above it: a
-                        // float starts from the top of the block, not below the previous float.
-                        let (x, y) = place_float(b.width, b.height, b.y - push - pull, st.float, &placed, cx, cw);
-                        b.x = x;
-                        b.y = y;
-                        placed.push(FloatRect { x, y, w: b.width, h: b.height });
-                        match st.float {
-                            Float::Left => left_bottom = left_bottom.max(y + b.height),
-                            _ => right_bottom = right_bottom.max(y + b.height),
-                        }
-                        pull += b.height;
+        let mut bfc = BfcState::default();
+        let changed = walk_block(root, 0.0, 0.0, &mut bfc, true, out, image);
+        if expand_auto_height && !bfc.floats.is_empty() && matches!(root.style.height, rendrix_css::Dim::Auto) {
+            if let Some(pb) = out.boxes.get(&root.id).copied() {
+                let mut bottom = 0.0f32;
+                for c in &root.children {
+                    if let Some(b) = out.boxes.get(&c.id) {
+                        bottom = bottom.max(b.y + b.height);
                     }
-                    Float::None => {}
+                }
+                for f in &bfc.floats {
+                    bottom = bottom.max(f.y + f.h);
+                }
+                let height = bottom + pb.padding[2] + pb.border[2];
+                if let Some(b) = out.boxes.get_mut(&root.id) {
+                    b.height = b.height.max(height);
                 }
             }
-        }
-        let mut changed = wrap_text_around_floats(parent, out, image);
-        // A block that only wrapped floats keeps the content height its in-flow children need,
-        // even though the floats now sit beside them (browsers exclude floats from auto height).
-        {
-            if let Some(pb) = out.boxes.get(&parent.id).copied() {
-                if matches!(parent.style.height, rendrix_css::Dim::Auto) {
-                    let mut bottom = 0.0f32;
-                    for c in &parent.children {
-                        if c.style.float != Float::None {
-                            continue;
-                        }
-                        if let Some(b) = out.boxes.get(&c.id) {
-                            bottom = bottom.max(b.y + b.height);
-                        }
-                    }
-                    if bottom > 0.0 {
-                        let height = bottom + pb.padding[2] + pb.border[2];
-                        if let Some(b) = out.boxes.get_mut(&parent.id) {
-                            b.height = height;
-                        }
-                    }
-                }
-            }
-        }
-        for c in &mut parent.children {
-            changed |= adjust(c, out, image);
         }
         changed
     }
 
-    adjust(tree, out, image)
+    fn walk_block(
+        parent: &mut LayoutNode,
+        ox: f32,
+        oy: f32,
+        bfc: &mut BfcState,
+        is_bfc_root: bool,
+        out: &mut LayoutResult,
+        image: &dyn Fn(&str) -> Option<ImageEntry>,
+    ) -> bool {
+        use rendrix_css::{Clear, Float, Position};
+
+        // Fast skip: no active outer floats and no floats/clears anywhere inside this subtree.
+        if bfc.floats.is_empty() && !subtree_has_float_or_clear(parent) {
+            return false;
+        }
+        let Some(pbox) = out.boxes.get(&parent.id).copied() else { return false };
+        let cx = pbox.border[3] + pbox.padding[3];
+        let cw = (pbox.width - pbox.border[1] - pbox.border[3] - pbox.padding[1] - pbox.padding[3]).max(0.0);
+
+        let mut order: Vec<(usize, f32, f32)> = parent
+            .children
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, c)| out.boxes.get(&c.id).map(|b| (idx, b.y, b.x)))
+            .collect();
+        order.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.2.total_cmp(&b.2)));
+
+        let mut changed = false;
+        let mut push = 0.0f32;
+        let mut pull = 0.0f32;
+        let mut had_direct_float = false;
+        let mut had_descendant_height_change = false;
+
+        for (idx, _, _) in order {
+            let child = &mut parent.children[idx];
+            let st = child.style.clone();
+            if matches!(st.position, Position::Absolute | Position::Fixed) {
+                changed |= process_bfc(child, true, out, image);
+                continue;
+            }
+            let floating = st.float != Float::None;
+            let Some(orig_b) = out.boxes.get(&child.id).copied() else { continue };
+            let mut b = orig_b;
+            b.y += push - if floating { 0.0 } else { pull };
+            let req_bfc = match st.clear {
+                Clear::Left => bfc.left_bottom,
+                Clear::Right => bfc.right_bottom,
+                Clear::Both => bfc.left_bottom.max(bfc.right_bottom),
+                Clear::None => f32::NEG_INFINITY,
+            };
+            if oy + b.y < req_bfc {
+                let dy = req_bfc - (oy + b.y);
+                b.y += dy;
+                push += dy;
+            }
+
+            if floating {
+                had_direct_float = true;
+                let mt = st.margin[0].px().unwrap_or(0.0).max(0.0);
+                let mr = st.margin[1].px().unwrap_or(0.0).max(0.0);
+                let mb = st.margin[2].px().unwrap_or(0.0).max(0.0);
+                let ml = st.margin[3].px().unwrap_or(0.0).max(0.0);
+                let mw = b.width + ml + mr;
+                let mh = b.height + mt + mb;
+                let in_flow_top_bfc = oy + (b.y - push - pull);
+                let min_top = bfc.floats.iter().map(|f| f.y).fold(in_flow_top_bfc, f32::max);
+                let placed: Vec<FloatRect> = bfc.floats.iter().map(|f| FloatRect { x: f.x, y: f.y, w: f.w, h: f.h }).collect();
+                let (fx_bfc, fy_bfc) = place_float(mw, mh, min_top, st.float, &placed, ox + cx, cw);
+                b.x = fx_bfc + ml - ox;
+                b.y = fy_bfc + mt - oy;
+                out.boxes.insert(child.id, b);
+                match st.float {
+                    Float::Left => bfc.left_bottom = bfc.left_bottom.max(fy_bfc + mh),
+                    Float::Right => bfc.right_bottom = bfc.right_bottom.max(fy_bfc + mh),
+                    Float::None => {}
+                }
+                bfc.floats.push(BfcFloat {
+                    x: fx_bfc,
+                    y: fy_bfc,
+                    w: mw,
+                    h: mh,
+                    side: st.float,
+                    shape: FloatShape::new(&st, image),
+                });
+                pull += mh;
+                changed |= process_bfc(child, true, out, image);
+            } else {
+                out.boxes.insert(child.id, b);
+                if matches!(child.kind, rendrix_layout::LayoutKind::Text(_)) {
+                    changed |= wrap_text_node(child, ox, oy, &bfc.floats, out);
+                } else if establishes_bfc(&st) {
+                    let old_h = b.height;
+                    changed |= process_bfc(child, true, out, image);
+                    if let Some(nb) = out.boxes.get(&child.id) {
+                        let delta = nb.height - old_h;
+                        if delta.abs() > 0.01 {
+                            push += delta;
+                            had_descendant_height_change = true;
+                        }
+                    }
+                } else {
+                    let old_h = b.height;
+                    changed |= walk_block(child, ox + b.x, oy + b.y, bfc, false, out, image);
+                    if let Some(nb) = out.boxes.get(&child.id) {
+                        let delta = nb.height - old_h;
+                        if delta.abs() > 0.01 {
+                            push += delta;
+                            had_descendant_height_change = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        // A non-BFC block with `height: auto` follows its in-flow children (excluding floats), so a
+        // wrapper around a float collapses and lets following siblings flow up beside the float.
+        if !is_bfc_root && matches!(parent.style.height, rendrix_css::Dim::Auto) && (had_direct_float || had_descendant_height_change || push.abs() > 0.01 || pull.abs() > 0.01) {
+            let mut bottom = 0.0f32;
+            let mut has_in_flow = false;
+            for c in &parent.children {
+                if c.style.float != Float::None || matches!(c.style.position, Position::Absolute | Position::Fixed) {
+                    continue;
+                }
+                if let Some(b) = out.boxes.get(&c.id) {
+                    bottom = bottom.max(b.y + b.height);
+                    has_in_flow = true;
+                }
+            }
+            if has_in_flow || had_direct_float {
+                let height = bottom + pbox.padding[2] + pbox.border[2];
+                if let Some(b) = out.boxes.get_mut(&parent.id) {
+                    b.height = height;
+                }
+            }
+        }
+        changed
+    }
+
+    process_bfc(tree, false, out, image)
 }
 
 /// A placed float, in containing-block coordinates.
@@ -2182,7 +2408,7 @@ fn place_float(w: f32, h: f32, top: f32, side: rendrix_css::Float, placed: &[Flo
         }
     }
     // No line has room: under the last float on this side.
-    let (x, y) = (if left { cx } else { cx + cw - w }, top);
+    let x = if left { cx } else { cx + cw - w };
     let bottom = placed.iter().map(|p| p.y + p.h).fold(top, f32::max);
     (x, bottom)
 }
@@ -2217,29 +2443,6 @@ impl FloatShape {
             .reduce(|(l, r), (x, y)| (l.min(x), r.max(y)))
             .map(|(l, r)| (l * w, r * w))
     }
-}
-
-/// Give the text inside a block that sits next to floats the exclusion bands its lines flow
-/// around, in paragraph coordinates. Only the `float: left | right` boxes of this block are
-/// considered (floats never reach across containing blocks), which is the common case: text after
-/// a floated image or callout in the same block.
-fn wrap_text_around_floats(parent: &mut LayoutNode, out: &LayoutResult, image: &dyn Fn(&str) -> Option<ImageEntry>) -> bool {
-    use rendrix_css::Float;
-
-    let floats: Vec<([f32; 2], f32, f32, Float, FloatShape)> = parent
-        .children
-        .iter()
-        .filter(|c| c.style.float != Float::None)
-        .filter_map(|c| out.boxes.get(&c.id).map(|b| ([b.x, b.y], b.width, b.height, c.style.float, FloatShape::new(&c.style, image))))
-        .collect();
-    if floats.is_empty() {
-        return false;
-    }
-    let mut changed = false;
-    for child in &mut parent.children {
-        changed |= wrap_subtree(child, &floats, out);
-    }
-    changed
 }
 
 /// Horizontal extent of the part of a float shape intersecting a line box.
@@ -2283,89 +2486,78 @@ fn shape_span(shape: &rendrix_css::ClipPath, w: f32, h: f32, y0: f32, y1: f32) -
     (r.min(w) > l.max(0.0)).then_some((l.max(0.0), r.min(w)))
 }
 
-/// Apply the bands to every text node under `node`, accumulating offsets so the bands land in the
-/// text node's own paragraph coordinates.
-fn wrap_subtree(node: &mut LayoutNode, floats: &[([f32; 2], f32, f32, rendrix_css::Float, FloatShape)], out: &LayoutResult) -> bool {
+/// Apply the BFC's active float exclusion bands to a single text node at parent BFC origin
+/// `(ox, oy)`.
+fn wrap_text_node(node: &mut LayoutNode, ox: f32, oy: f32, floats: &[BfcFloat], out: &LayoutResult) -> bool {
     use rendrix_css::Float;
     use rendrix_layout::{FloatBand, FloatWrap};
 
     let Some(b) = out.boxes.get(&node.id).copied() else { return false };
-    let content_x = b.x + b.border[3] + b.padding[3];
-    let content_y = b.y + b.border[0] + b.padding[0];
-    let mut changed = false;
-    match &mut node.kind {
-        rendrix_layout::LayoutKind::Text(content) => {
-            let mut bands: Vec<FloatBand> = Vec::new();
-            let shaped = floats.iter().any(|f| f.4.rows.is_some() || f.4.basic != rendrix_css::ClipPath::None);
-            if shaped {
-                let line = content.container.line_height.resolve(content.container.font_size).max(1.0);
-                let end = floats.iter().map(|f| f.0[1] + f.2 - content_y).fold(0.0, f32::max);
-                // Include empty bands so a line above an inset shape cannot consume the paragraph.
-                let rows = ((end / line).ceil() as usize).min(4096);
-                for row in 0..rows {
-                    let top = row as f32 * line;
-                    let bottom = (row + 1) as f32 * line;
-                    let mut band = FloatBand { top, bottom, left: 0.0, right: 0.0 };
-                    for &([fx, fy], fw, fh, side, ref shape) in floats {
-                        let y = content_y + top - fy;
-                        if let Some((l, r)) = shape.span(fw, fh, y, y + line) {
-                            if side == Float::Left {
-                                band.left = band.left.max(fx + r - content_x);
-                            } else {
-                                band.right = band.right.max(content_x + b.width - fx - l);
-                            }
+    let rendrix_layout::LayoutKind::Text(content) = &node.kind else { return false };
+    let content_x = ox + b.x + b.border[3] + b.padding[3];
+    let content_y = oy + b.y + b.border[0] + b.padding[0];
+    let content_w = (b.width - b.border[1] - b.border[3] - b.padding[1] - b.padding[3]).max(0.0);
+
+    let mut bands: Vec<FloatBand> = Vec::new();
+    if !floats.is_empty() {
+        let shaped = floats.iter().any(|f| f.shape.rows.is_some() || f.shape.basic != rendrix_css::ClipPath::None);
+        if shaped {
+            let line = content.container.line_height.resolve(content.container.font_size).max(1.0);
+            let end = floats.iter().map(|f| f.y + f.h - content_y).fold(0.0, f32::max);
+            let rows = ((end / line).ceil() as usize).min(4096);
+            for row in 0..rows {
+                let top = row as f32 * line;
+                let bottom = (row + 1) as f32 * line;
+                let mut band = FloatBand { top, bottom, left: 0.0, right: 0.0 };
+                for f in floats {
+                    let y = content_y + top - f.y;
+                    if let Some((l, r)) = f.shape.span(f.w, f.h, y, y + line) {
+                        if f.side == Float::Left {
+                            band.left = band.left.max(f.x + r - content_x);
+                        } else {
+                            band.right = band.right.max(content_x + content_w - f.x - l);
                         }
                     }
-                    bands.push(band);
                 }
+                bands.push(band);
             }
-            for &([fx, fy], fw, fh, side, _) in floats.iter().filter(|_| !shaped) {
-                let top = fy - content_y;
-                let bottom = top + fh;
+        } else {
+            for f in floats {
+                let top = f.y - content_y;
+                let bottom = top + f.h;
                 if bottom <= 0.0 {
                     continue;
                 }
-                let left = if side == Float::Left { (fx + fw - content_x).max(0.0) } else { 0.0 };
-                let right = if side == Float::Right { (content_x + b.width - fx).max(0.0) } else { 0.0 };
+                let left = if f.side == Float::Left { (f.x + f.w - content_x).max(0.0) } else { 0.0 };
+                let right = if f.side == Float::Right { (content_x + content_w - f.x).max(0.0) } else { 0.0 };
                 if left > 0.0 || right > 0.0 {
                     bands.push(FloatBand { top: top.max(0.0), bottom, left, right });
                 }
             }
-
-            bands.sort_by(|a, b| a.top.total_cmp(&b.top));
-            // Merge overlapping floats into non-overlapping bands: a line beside two floats gets the
-            // wider of the two insets on each side.
-            let mut merged: Vec<FloatBand> = Vec::with_capacity(bands.len());
-            for band in bands {
-                match merged.last_mut() {
-                    Some(last) if band.top < last.bottom => {
-                        let old_bottom = last.bottom;
-                        last.bottom = last.bottom.max(band.bottom);
-                        last.left = last.left.max(band.left);
-                        last.right = last.right.max(band.right);
-                        if band.bottom > old_bottom {
-                            last.bottom = band.bottom;
-                        }
-                    }
-                    _ => merged.push(band),
-                }
-            }
-            let previous = content.float_wrap.as_deref().cloned().unwrap_or_default();
-            if previous.bands != merged {
-                let wrap = std::sync::Arc::new(FloatWrap { bands: merged });
-                if let rendrix_layout::LayoutKind::Text(slot) = &mut node.kind {
-                    *slot = std::sync::Arc::new((**slot).clone().with_float_wrap(wrap));
-                }
-                changed = true;
-            }
-        }
-        _ => {
-            for child in &mut node.children {
-                changed |= wrap_subtree(child, floats, out);
-            }
         }
     }
-    changed
+
+    bands.sort_by(|a, b| a.top.total_cmp(&b.top));
+    let mut merged: Vec<FloatBand> = Vec::with_capacity(bands.len());
+    for band in bands {
+        match merged.last_mut() {
+            Some(last) if band.top < last.bottom => {
+                last.bottom = last.bottom.max(band.bottom);
+                last.left = last.left.max(band.left);
+                last.right = last.right.max(band.right);
+            }
+            _ => merged.push(band),
+        }
+    }
+    let previous = content.float_wrap.as_deref().cloned().unwrap_or_default();
+    if previous.bands != merged {
+        let wrap = std::sync::Arc::new(FloatWrap { bands: merged });
+        if let rendrix_layout::LayoutKind::Text(slot) = &mut node.kind {
+            *slot = std::sync::Arc::new((**slot).clone().with_float_wrap(wrap));
+        }
+        return true;
+    }
+    false
 }
 
 /// Single-line text controls centre their line box vertically in the content box, as browsers
@@ -2394,9 +2586,27 @@ fn serialize_filter(ops: &[rendrix_css::FilterOp]) -> String {
                 let c = |v: f32| (v * 255.0).round();
                 format!("drop-shadow(rgba({}, {}, {}, {}) {dx}px {dy}px {}px)", c(color.r), c(color.g), c(color.b), color.a, sigma * 2.0)
             }
+            rendrix_css::FilterOp::LiquidGlass(g) => serialize_liquid_glass(g),
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// Every argument spelled out, so the result parses back to the same glass.
+fn serialize_liquid_glass(g: &rendrix_css::LiquidGlass) -> String {
+    let n = |v: f32| (v * 1000.0).round() / 1000.0;
+    let mut out = format!(
+        "liquid-glass(bezel {}px, refraction {}px, dispersion {}, highlight {}, light {}deg",
+        n(g.bezel), n(g.refraction), n(g.dispersion), n(g.highlight), n(g.light.to_degrees())
+    );
+    if g.tint.a > 0.0 {
+        let c = |v: f32| (v * 255.0).round();
+        out += &format!(", tint rgba({}, {}, {}, {})", c(g.tint.r), c(g.tint.g), c(g.tint.b), n(g.tint.a));
+    }
+    if let Some(m) = g.merge {
+        out += &format!(", merge {}px", n(m));
+    }
+    out + ")"
 }
 
 #[cfg(test)]

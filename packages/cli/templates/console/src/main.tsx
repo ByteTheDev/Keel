@@ -1,151 +1,137 @@
 import { render } from "rendrix/jsx-runtime";
 
-type Level = "info" | "warn" | "error" | "debug";
-interface Line { ts: string; level: Level; src: string; msg: string }
+// ---- data: sample lines from a parcel-tracking service ------------------------------------
+type Level = "debug" | "info" | "warn" | "error";
+interface Line { at: number; level: Level; service: string; text: string; fields: { [key: string]: string } }
+const LEVELS: Level[] = ["error", "warn", "info", "debug"];
+const SERVICES = ["api", "tracking", "labels", "courier-sync", "email"];
+const SLOT = 10_000; // one column of the chart
+const SLOTS = 60;
 
-const services = [
-  { name: "gateway", state: "success", cpu: 34 },
-  { name: "auth", state: "success", cpu: 12 },
-  { name: "ledger", state: "warning", cpu: 81 },
-  { name: "search-indexer", state: "success", cpu: 47 },
-  { name: "mailer", state: "danger", cpu: 0 },
-  { name: "scheduler", state: "success", cpu: 6 },
-];
-const sample: [Level, string, string][] = [
-  ["info", "gateway", "GET /v2/accounts 200 12ms"],
-  ["info", "gateway", "POST /v2/transfers 201 48ms"],
-  ["debug", "auth", "token refreshed sub=u_8421 ttl=900s"],
-  ["warn", "ledger", "slow query 412ms: SELECT * FROM entries WHERE …"],
-  ["info", "search-indexer", "indexed 1,204 docs in 3.1s"],
-  ["error", "mailer", "SMTP 421 4.7.0 try again later (attempt 3/5)"],
-  ["info", "scheduler", "cron nightly-rollup started"],
-  ["warn", "gateway", "upstream ledger p95=402ms above budget"],
-];
+let seed = 7;
+const pick = (n: number) => { seed = (seed * 48271) % 2147483647; return seed % n; };
+const parcel = () => `PX${100000 + pick(899999)}`;
 
-let active = "gateway";
-let levelFilter: Level | "all" = "all";
+/** One made-up line. Replace this with a file you follow, a socket or a child process. */
+function sample(at: number, trouble: boolean): Line {
+  const p = parcel(), ms = String(8 + pick(140));
+  if (trouble && pick(3) > 0) {
+    return pick(3) === 0
+      ? { at, level: "error", service: "courier-sync", text: `gave up on depot Leeds after 5 tries, 212 scans not fetched`, fields: { depot: "leeds", tries: "5", cause: "connect ETIMEDOUT 10.4.2.18:443", next_try: "in 60 s" } }
+      : { at, level: "warn", service: "courier-sync", text: `depot Leeds did not answer within 2000 ms, trying again`, fields: { depot: "leeds", timeout: "2000 ms", attempt: String(1 + pick(4)) } };
+  }
+  const options: (() => Line)[] = [
+    () => ({ at, level: "info", service: "api", text: `GET /v2/parcels/${p} 200 in ${ms} ms`, fields: { method: "GET", path: `/v2/parcels/${p}`, status: "200", duration: `${ms} ms`, client: "web" } }),
+    () => ({ at, level: "info", service: "api", text: `GET /v2/parcels/${p} 200 in ${ms} ms`, fields: { method: "GET", path: `/v2/parcels/${p}`, status: "200", duration: `${ms} ms`, client: "ios" } }),
+    () => ({ at, level: "info", service: "tracking", text: `${p} scanned at Bristol, out for delivery`, fields: { parcel: p, depot: "bristol", van: `B${10 + pick(30)}` } }),
+    () => ({ at, level: "info", service: "labels", text: `printed ${2 + pick(40)} labels on printer 3`, fields: { printer: "3", format: "4x6 zpl" } }),
+    () => ({ at, level: "info", service: "email", text: `sent “Your parcel arrives today” for ${p}`, fields: { parcel: p, template: "arriving-today", provider_ms: ms } }),
+    () => ({ at, level: "debug", service: "tracking", text: `cache hit for ${p}, ${2 + pick(50)} s old`, fields: { parcel: p, cache: "hit" } }),
+    () => ({ at, level: "debug", service: "courier-sync", text: `fetched ${20 + pick(200)} scans from depot Bristol`, fields: { depot: "bristol", duration: `${ms} ms` } }),
+    () => ({ at, level: "warn", service: "labels", text: `${p} has no house number, label printed anyway`, fields: { parcel: p, field: "address.line1" } }),
+  ];
+  return options[pick(20) === 0 ? 7 : pick(7)]!();
+}
+
+const end = Date.now();
+const log: Line[] = [];
+for (let slot = SLOTS - 1; slot >= 0; slot--) {
+  const trouble = slot > 12 && slot < 19;
+  const count = 4 + pick(6) + (trouble ? 9 : 0);
+  for (let i = 0; i < count; i++) log.push(sample(end - slot * SLOT - SLOT + Math.floor(((i + 0.5) * SLOT) / count), trouble));
+}
+
+// ---- state --------------------------------------------------------------------------------
+let query = "";
+let service = "";
 let paused = false;
-let seq = 0;
-const lines: Line[] = [];
-const stamp = () => { const d = new Date(); return d.toTimeString().slice(0, 8) + "." + String(d.getMilliseconds()).padStart(3, "0"); };
+let slotShown: number | null = null; // the start time of the ten seconds clicked in the chart
+let opened: Line | null = null;
+const shown = new Set<Level>(["error", "warn", "info"]);
 
-function push(level: Level, src: string, msg: string): void {
-  lines.push({ ts: stamp(), level, src, msg });
-  if (lines.length > 400) lines.shift();
-}
-for (let i = 0; i < 26; i++) { const s = sample[i % sample.length]!; push(s[0], s[1], s[2]); }
+const two = (n: number) => String(n).padStart(2, "0");
+const clock = (t: number, ms = false) => { const d = new Date(t); return `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}${ms ? "." + String(d.getMilliseconds()).padStart(3, "0") : ""}`; };
 
-const sideHost = (<aside class="sidebar"></aside>) as HTMLElement;
-const logHost = (<div class="log"></div>) as HTMLElement;
-const headHost = (<div class="pane-head"></div>) as HTMLElement;
-
-function drawSide(): void {
-  render(
-    <>
-      <div class="sidebar-section eyebrow" style="margin-top: 4px">Services · prod</div>
-      {services.map((s) => (
-        <div class={["svc", s.name === active ? "active" : ""]} onClick={() => { active = s.name; draw(); }}>
-          <span class={["dot", "dot-" + s.state]}></span>
-          <span class="truncate">{s.name}</span>
-          <span class="cpu">{s.cpu}%</span>
-        </div>
-      ))}
-      <div class="grow"></div>
-      <div class="kv small" style="grid-template-columns: 70px 1fr">
-        <span class="k">cluster</span><span class="v">eu-west-3</span>
-        <span class="k">nodes</span><span class="v">12 / 12</span>
-        <span class="k">build</span><span class="v">a41f9c2</span>
-      </div>
-    </>,
-    sideHost,
-  );
-}
-
-function drawHead(): void {
-  const levels: (Level | "all")[] = ["all", "info", "warn", "error", "debug"];
-  render(
-    <>
-      <span class="strong">{active}</span>
-      <span class="badge badge-success">running</span>
-      <div class="grow"></div>
-      <div class="seg">
-        {levels.map((l) => <button class={l === levelFilter ? "active" : ""} onClick={() => { levelFilter = l; drawLog(); drawHead(); }}>{l}</button>)}
-      </div>
-      <button class="btn btn-sm" onClick={() => { paused = !paused; drawHead(); }}>{paused ? "Resume" : "Pause"}</button>
-    </>,
-    headHost,
-  );
-}
-
-function drawLog(): void {
-  const shown = lines.filter((l) => levelFilter === "all" || l.level === levelFilter);
-  render(
-    <>
-      {shown.map((l) => (
-        <div class="line">
-          <span class="ts">{l.ts}</span>
-          <span class={"lv-" + l.level}>{l.level.toUpperCase()}</span>
-          <span class="src">{l.src}</span>
-          <span>{l.msg}</span>
-        </div>
-      ))}
-    </>,
-    logHost,
-  );
-  logHost.scrollTop = 1e7;
-}
-
-function run(cmd: string): void {
-  push("debug", "shell", `$ ${cmd}`);
-  const [verb, arg] = cmd.split(/\s+/);
-  if (verb === "restart" && arg) push("info", arg, "restart requested, draining connections…");
-  else if (verb === "clear") lines.length = 0;
-  else if (verb === "help") push("info", "shell", "commands: restart <service> · clear · help");
-  else push("error", "shell", `unknown command: ${verb}`);
-  drawLog();
-}
+// ---- view ---------------------------------------------------------------------------------
+const levels = (<div class="levels"></div>) as HTMLElement;
+const volume = (<div class="volume" role="group" aria-label="Lines over time"></div>) as HTMLElement;
+const lines = (<div class="lines"></div>) as HTMLElement;
 
 function draw(): void {
-  drawSide();
-  drawHead();
-  drawLog();
+  const q = query.toLowerCase();
+  const matching = log.filter((l) => (!service || l.service === service) && (!q || `${l.service} ${l.text}`.toLowerCase().includes(q)));
+  const visible = matching.filter((l) => shown.has(l.level));
+  const inSlot = slotShown === null ? visible : visible.filter((l) => l.at >= slotShown! && l.at < slotShown! + SLOT);
+  const newest = inSlot.slice(-200).reverse();
+
+  render(
+    <>
+      {LEVELS.map((level) => (
+        <label class={level}>
+          <input type="checkbox" checked={shown.has(level)} onChange={() => { if (!shown.delete(level)) shown.add(level); draw(); }} />
+          {{ error: "Errors", warn: "Warnings", info: "Info", debug: "Debug" }[level]} <span class="count">{matching.filter((l) => l.level === level).length}</span>
+        </label>
+      ))}
+      <p>{slotShown === null ? "Last ten minutes" : `${clock(slotShown)} to ${clock(slotShown + SLOT)}`}</p>
+      {slotShown === null ? null : <button class="btn btn-sm" onClick={() => { slotShown = null; draw(); }}>Show all</button>}
+    </>,
+    levels,
+  );
+
+  const first = Math.floor(log.at(-1)!.at / SLOT) - SLOTS + 1;
+  const slots = Array.from({ length: SLOTS }, (_, i) => visible.filter((l) => Math.floor(l.at / SLOT) === first + i));
+  const top = Math.max(12, ...slots.map((s) => s.length));
+  render(
+    <>
+      {slots.map((slot, i) => {
+        const start = (first + i) * SLOT;
+        return (
+          <button class="slot" aria-label={`${clock(start)}, ${slot.length} lines`} aria-pressed={String(start === slotShown)} onClick={() => { slotShown = slotShown === start ? null : start; draw(); }}>
+            {LEVELS.map((level) => <span class={level} style={{ height: `${(slot.filter((l) => l.level === level).length / top) * 88}%` }}></span>)}
+          </button>
+        );
+      })}
+    </>,
+    volume,
+  );
+
+  const at = lines.scrollTop;
+  render(
+    <>
+      {newest.map((l) => (
+        <>
+          <button class={["line", l.level]} aria-expanded={String(l === opened)} onClick={() => { opened = l === opened ? null : l; draw(); }}>
+            <span class="at">{clock(l.at, true)}</span><span class="level">{l.level}</span><span class="service">{l.service}</span><span class="truncate">{l.text}</span>
+          </button>
+          {l === opened ? <dl class="detail">{Object.entries(l.fields).map(([key, value]) => <><dt>{key}</dt><dd>{value}</dd></>)}</dl> : null}
+        </>
+      ))}
+      {newest.length ? null : <p class="none">No lines match. Tick another level, or clear the search.</p>}
+    </>,
+    lines,
+  );
+  lines.scrollTop = at;
 }
 
-const prompt = (<input class="input" placeholder="type a command — try: help" />) as HTMLInputElement;
-prompt.addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && prompt.value.trim()) { run(prompt.value.trim()); prompt.value = ""; }
-});
+const search = (<input class="input search" type="search" placeholder="Search, for example a parcel number" aria-label="Search lines" />) as HTMLInputElement;
+search.addEventListener("input", () => { query = search.value.trim(); draw(); });
+const choose = (
+  <select class="select" aria-label="Service">
+    <option value="">All services</option>
+    {SERVICES.map((s) => <option value={s}>{s}</option>)}
+  </select>
+) as HTMLSelectElement;
+choose.addEventListener("change", () => { service = choose.value; draw(); });
+const pause = (<button class="btn">Pause</button>) as HTMLElement;
+pause.addEventListener("click", () => { paused = !paused; pause.textContent = paused ? "Resume" : "Pause"; });
 
-const meter = (label: string, value: string, seed: number) => (
-  <div class="meter">
-    <div class="row-between small"><span class="faint">{label}</span><span class="strong">{value}</span></div>
-    <div class="bars">{Array.from({ length: 32 }, (_, i) => <span style={{ height: `${20 + Math.abs(Math.sin(i * 0.7 + seed)) * 80}%` }}></span>)}</div>
-  </div>
-);
-
-render(
-  <div class="console">
-    <div class="titlebar">
-      <span class="accent strong">▲ orbit</span>
-      <span class="faint">/</span><span>prod</span><span class="faint">/</span><span>logs</span>
-      <div class="grow"></div>
-      <span class="faint small">connected · 38ms</span><span class="dot dot-success"></span>
-    </div>
-    {sideHost}
-    <main class="pane">
-      {headHost}
-      <div class="meters">{meter("req/s", "2,418", 1)}{meter("p95", "84ms", 2)}{meter("errors", "0.4%", 3)}</div>
-      {logHost}
-      <div class="prompt"><span class="accent">orbit ❯</span>{prompt}</div>
-    </main>
-  </div>,
-  document.getElementById("root")!,
-);
+render(<main class="viewer"><header class="bar">{search}{choose}{pause}</header>{levels}{volume}{lines}</main>, document.getElementById("root")!);
 draw();
 
 setInterval(() => {
-  if (paused) return;
-  const s = sample[seq++ % sample.length]!;
-  push(s[0], s[1], s[2]);
-  drawLog();
-}, 1200);
+  // Reading an open line or a chosen moment holds the list still, like Pause does.
+  if (paused || opened || slotShown !== null) return;
+  log.push(sample(Date.now(), false));
+  if (log.length > 5000) log.shift();
+  draw();
+}, 1400);

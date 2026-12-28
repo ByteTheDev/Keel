@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Rendrix liquid glass</title>
+    <link rel="stylesheet" href="styles.css" />
+    <script type="module" src="src/main.ts"></script>
+  </head>
+  <body>
+    <main>
+      <h1>Tidal<br />Season</h1>
+      <p class="lede">Forty nights of low light, slow water and field recordings from the northern coast. Drag the panel over this text.</p>
+      <div class="poster" aria-hidden="true"><i></i><i></i><i></i></div>
+    </main>
+
+    <section id="panel" aria-label="Glass controls">
+      <header>Glass <span id="variant" role="group" aria-label="Variant"><button data-variant="regular" class="on">Regular</button><button data-variant="clear">Clear</button></span></header>
+      <label>Refraction <input id="refraction" type="range" min="-60" max="80" value="34" /></label>
+      <label>Bezel <input id="bezel" type="range" min="0" max="60" value="22" /></label>
+      <label>Frost <input id="blur" type="range" min="0" max="20" value="6" /></label>
+      <label>Dispersion <input id="dispersion" type="range" min="0" max="100" value="12" /></label>
+    </section>
+
+    <nav id="dock" aria-label="Actions">
+      <button id="more" aria-expanded="false" aria-label="More actions">+</button>
+      <button class="extra" tabindex="-1" aria-label="Like">♥</button>
+      <button class="extra" tabindex="-1" aria-label="Star">★</button>
+      <button class="extra" tabindex="-1" aria-label="Play">▶</button>
+    </nav>
+  </body>
+</html>

@@ -1,13 +1,6 @@
 (function () {
   "use strict";
 
-  var reduceMotion = false;
-  try {
-    reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  } catch (error) {
-    reduceMotion = false;
-  }
-
   // ---------------------------------------------------------------------------
   // Syntax highlighting for the demo editor.
   // Rules use only non-capturing groups, so match indexes map to rule order.
@@ -117,32 +110,55 @@
     return { tabs: tabs, select: select };
   }
 
-  var fileTabs = document.querySelector(".tabs");
-  if (fileTabs) {
-    wireTabs(fileTabs, function (tab, tabs) {
-      tabs.forEach(function (other) {
-        document.getElementById(other.getAttribute("aria-controls")).hidden = other !== tab;
-      });
+  function showPanel(tab, tabs) {
+    tabs.forEach(function (other) {
+      document.getElementById(other.getAttribute("aria-controls")).hidden = other !== tab;
+    });
+  }
+
+  var fileTabs = document.getElementById("file-tabs");
+  if (fileTabs) wireTabs(fileTabs, showPanel);
+
+  var appTabs = document.getElementById("app-tabs");
+  if (appTabs) {
+    wireTabs(appTabs, function (tab, tabs) {
+      showPanel(tab, tabs);
+      var name = tab.getAttribute("data-template");
+      document.getElementById("app-cmd").textContent = "--template " + name;
+      document.getElementById("apps").setAttribute("data-app", name);
+      if (tab.scrollIntoView) tab.scrollIntoView({ block: "nearest", inline: "nearest" });
+    });
+    // Hidden screenshots are lazy; fetch them once the page has loaded so switching is instant.
+    window.addEventListener("load", function () {
+      document.querySelectorAll("img[data-later]").forEach(function (img) { img.loading = "eager"; });
+    });
+  }
+
+  var menu = document.querySelector(".nav-menu");
+  if (menu) {
+    menu.addEventListener("click", function (event) {
+      if (event.target.closest("a")) menu.open = false;
+    });
+    document.addEventListener("click", function (event) {
+      if (!menu.contains(event.target)) menu.open = false;
+    });
+    menu.addEventListener("keydown", function (event) {
+      if (event.key !== "Escape") return;
+      menu.open = false;
+      menu.querySelector("summary").focus();
     });
   }
 
   // ---------------------------------------------------------------------------
-  // Copy buttons. Either copy a code element's text or a data-copy-text value.
+  // Copy buttons copy the code they sit beside, or the file open in the editor.
   // ---------------------------------------------------------------------------
   document.querySelectorAll(".copy").forEach(function (button) {
     button.addEventListener("click", function () {
       var text = "";
-      var fromId = button.getAttribute("data-copy-from");
-      var literal = button.getAttribute("data-copy-text");
 
       if (button.hasAttribute("data-copy-active")) {
         var visible = button.closest(".editor").querySelector(".panel:not([hidden]) code");
         text = visible ? visible.textContent : "";
-      } else if (fromId) {
-        var source = document.getElementById(fromId);
-        text = source ? source.textContent : "";
-      } else if (literal !== null) {
-        text = literal;
       } else {
         var block = button.parentElement.querySelector("code");
         text = block ? block.textContent : "";
@@ -178,9 +194,6 @@
   // Mark the navigation link for the section currently in view.
   // ---------------------------------------------------------------------------
   var navLinks = document.querySelectorAll(".nav-links a[href^='#']");
-  var sectionIds = Array.prototype.map.call(navLinks, function (link) {
-    return link.getAttribute("href").slice(1);
-  });
 
   if ("IntersectionObserver" in window) {
     var activeObserver = new IntersectionObserver(
@@ -202,11 +215,9 @@
       { rootMargin: "-45% 0px -50% 0px" }
     );
 
-    sectionIds.forEach(function (id) {
-      var section = document.getElementById(id);
-      if (section) {
-        activeObserver.observe(section);
-      }
+    // Sections without a link are observed too, so the previous link does not stay marked.
+    document.querySelectorAll("main > section").forEach(function (section) {
+      activeObserver.observe(section);
     });
   }
 })();

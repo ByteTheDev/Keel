@@ -498,6 +498,43 @@ export const gfx: {
   memoryBudget: number;
 };
 
+export interface RendrixGlassOptions {
+  /** `regular` (default) is frosted and keeps text readable; `clear` shows the backdrop sharply. */
+  variant?: "regular" | "clear";
+  /** Frost, in px. */
+  blur?: number;
+  /** Colour intensity of what shows through; 1 leaves it alone. */
+  saturation?: number;
+  /** Width of the curved edge, in px. */
+  bezel?: number;
+  /** How far the edge bends the backdrop, in px. Negative makes the glass concave. */
+  refraction?: number;
+  /** Colour fringing at the edge, 0 to 1. */
+  dispersion?: number;
+  /** Strength of the light on the rim, 0 to 1. */
+  highlight?: number;
+  /** Where the light comes from, in degrees clockwise from the top. */
+  light?: number;
+  /** Any CSS colour, laid over the backdrop. */
+  tint?: string;
+  /** Make the element's children the glass; shapes closer than this many px flow together. */
+  merge?: number;
+}
+export interface RendrixGlass {
+  readonly element: HTMLElement;
+  /** Change options; the others keep their values. */
+  set(options: RendrixGlassOptions): this;
+  /** Restore the inline `backdrop-filter` the element had. */
+  dispose(): void;
+}
+/** Liquid glass, over `backdrop-filter: liquid-glass()`. See docs/LIQUID_GLASS.md. */
+export const glass: {
+  /** The `backdrop-filter` value for these options. */
+  css(options?: RendrixGlassOptions): string;
+  /** Make an element glass. Follows `prefers-reduced-transparency`. One per element: a new one replaces it. */
+  apply(element: HTMLElement, options?: RendrixGlassOptions): RendrixGlass;
+};
+
 declare const rendrix: {
   version: string;
   engine: "rendrix";
@@ -512,6 +549,7 @@ declare const rendrix: {
   globalShortcut: typeof globalShortcut;
   tray: typeof tray;
   gfx: typeof gfx;
+  glass: typeof glass;
   sys: typeof sys;
   env: typeof env;
   process: typeof process;

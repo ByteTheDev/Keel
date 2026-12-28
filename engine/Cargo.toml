@@ -87,3 +87,5 @@ taffy = { path = "vendor/taffy" }
 cosmic-text = { path = "vendor/cosmic-text" }
 # wgpu-core 25.0.2 without a deadlock on device loss; see vendor/wgpu-core/RENDRIX-PATCHES.md.
 wgpu-core = { path = "vendor/wgpu-core" }
+# wgpu-hal 25.0.2 with native Metal completion waiting; see vendor/wgpu-hal/RENDRIX-PATCHES.md.
+wgpu-hal = { path = "vendor/wgpu-hal" }

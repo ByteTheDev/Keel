@@ -1,8 +1,8 @@
 # Rendrix Performance Audit
 
-Original audit: 2026-11-14; latest measurements recorded here: 2026-12-21 (graphics). Platform: Windows 11,
-NVIDIA GeForce RTX 3060, Vulkan, 125% DPI, headless and windowed. All numbers are measurements on this
-machine only; macOS/Linux have not been measured.
+Original audit: 2026-11-14; latest measurements recorded here: 2026-12-26 (macOS). Platform, unless a section says
+otherwise: Windows 11, NVIDIA GeForce RTX 3060, Vulkan, 125% DPI, headless and windowed. macOS was measured on one
+Apple M6; Linux has not been measured.
 
 > **Read this as a chronological log, not a single result.** Each section below is dated and captures the
 > numbers from one run (or a small set of runs) at that point in the tree. Later sections supersede earlier
@@ -15,6 +15,8 @@ machine only; macOS/Linux have not been measured.
 
 ## Executive summary
 
+- **macOS (2026-12-26, Apple M6):** most scenarios are now level with or faster than the Windows reference;
+  the first frame costs more than before because text uses the right fonts. See "macOS on Apple silicon" below.
 - **Graphics (2026-12-21, release build, interleaved A/B against 0.6.6):** Canvas 2D scenes take
   3–240 times less time per frame, pages with cached layers 1.5–3.3 times less; DOM scenarios, startup and
   process memory are unchanged. See "Graphics expansion" below.
@@ -561,7 +563,7 @@ Where it comes from and where it stops:
 - `putImageData` used to pass pixels as a list of numbers; it now passes the buffer.
 - Fading cards get cheaper on the GPU only. The 2.5 ms of style, layout and display list are as before.
 - Draw calls: one per canvas in the shape scenarios (four with four canvases). 40 cards are 41 draws in 42 passes:
-  each cached layer is still composited in a pass of its own.
+  each cached layer was composited in a pass of its own (merged since; see the macOS section).
 - Renderer textures: 32 MB of atlases in every scenario, 47 MB with 40 cards (layers and the cache).
 - GPU time by itself comes from timestamp queries through DevTools and is not part of this table.
 
@@ -575,9 +577,65 @@ headless: 215 → 216 MB.
 the coverage loop had no constant bound. The loop is now a bounded binary search and a test draws that
 combination. An earlier run suggested that 3D had become slower (5.1 → 10.9 ms); that build had the same loop, and with the fix the scene takes 0.7 ms.
 
+## macOS on Apple silicon (2026-12-26)
+
+Apple M6, Metal, release builds, headless at 1×, medians in ms. "Before" is the tree at `a179f97`. The Windows
+column repeats the 0.6.7 figures of the RTX 3060 machine from the sections above: a different computer, so it is a
+target to compare with, not an A/B. `bench 1000` is the median of three interleaved runs; `bench graphics` is one run
+per build.
+
+| `bench 1000` | Windows | Mac before | Mac after |
+|---|---:|---:|---:|
+| Idle frame | 0.29 | 1.71 | 0.47 |
+| Class toggle | 1.24 | 2.07 | 0.80 |
+| Text edit | 1.94 | 2.93 | 0.96 |
+| Hover | 0.41 | 1.98 | 0.50 |
+| Scroll | 0.91 | 2.71 | 0.89 |
+| Add and remove ten items | 1.66 | 3.37 | 0.75 |
+| Resize | 5.65 | 4.18 | 1.95 |
+| Toggle from script | 1.22 | 2.17 | 0.72 |
+| Startup, before the first frame | 431.5 | 33.5 | 37.3 |
+| First frame, CPU | 123.9 | 29.5 | 42.1 |
+
+| `bench graphics` | Windows | Mac before | Mac after |
+|---|---:|---:|---:|
+| 10,000 canvas shapes | 25.0 | 10.14 | 8.88 |
+| 50,000 canvas shapes | 119 | 46.8 | 41.2 |
+| 60 large gradients, 1920×1080 | 2.92 | 3.39 | 1.94 |
+| One small change in a 1920×1080 canvas | 0.39 | 1.87 | 0.48 |
+| `putImageData` 512×512 | 1.17 | 2.20 | 0.51 |
+| 1,000 text labels | 3.84 | 3.28 | 1.61 |
+| 40 translucent cards, one changes | 1.33 | 2.15 | 0.65 |
+| 40 translucent cards, all fade | 3.58 | 2.69 | 1.30 |
+| 40 translucent cards, idle | 0.82 | 2.05 | 0.48 |
+| 3D scene alone | 0.55 | 1.83 | 0.47 |
+| WebGPU compute | 3.01 | 2.35 | 0.82 |
+| WebGPU, 100,000 instances | 0.60 | 1.78 | 0.67 |
+| Animated shader on 8 elements | 0.51 | 2.06 | 0.56 |
+
+What changed, and how to read it:
+
+- **Waiting for the GPU.** wgpu's Metal backend sleeps in 1 ms steps, so every wait cost up to a millisecond more than
+  the work. `wait_for_gpu` polls every 50 µs for the first 20 ms. This is most of the gain in both tables. It speeds
+  up readbacks, captures and headless frames; a window does not wait this way to present, so its frame rate does not
+  change. The CPU phases also read lower without any change to layout code, presumably because the core no longer
+  sleeps between frames.
+- **Fewer render passes, on every platform.** Consecutive draws to one target share a pass, which matters on a
+  tile-based GPU that loads and stores the target for each one. 40 idle cards went from 42 passes to 1.
+  Shader effects run ahead of the pass that shows them, so 8 of them take 9 passes instead of 17.
+- **Presenting from a render thread**, as Windows already did. In a window at 120 Hz the frame rate is the same before
+  and after (120 fps with up to 6 ms of script per frame, 80 fps with 12 ms), and a 1 ms timer is late by a median of
+  3–4 ms instead of 7 ms, because script no longer blocks on the display. The gain disappears with 12 ms of script.
+- **The first frame got slower.** The system font is now shaped at the right weight and optical size, which
+  takes longer than the wrong face did. A cache of shaping plans recovers about half of the extra cost.
+
+An idle window used no measurable CPU time over 15 s. Frame rates come from the frame callbacks.
+Resize, maximize, minimize and restore, full screen, focus and several windows were run on the unlocked desktop.
+
 ## What has not been measured
 
-- macOS/Linux performance (untested platform).
+- Linux performance (untested platform), and macOS on Intel or any chip other than the M6.
+- The merged render passes and the font matching changes of 2026-12-26 on Windows.
 - A quiet-machine *phase* breakdown of cold start: the total and first frame are now quiet (99.5 ms /
   454.3 ms, 2026-12-10) but the per-phase rows in `StartupBreakdown` were not captured in that window.
 - Large-interface scaling beyond 9009 nodes.
@@ -585,7 +643,7 @@ combination. An earlier run suggested that 3D had become slower (5.1 → 10.9 ms
 - Atlas pressure (`Renderer::atlas_evictions()` is public, but the harness does not report it). Texture memory
   is reported by `bench graphics`.
 - Damage tracking in a real window: tests check its pixels and its counters, no benchmark times it.
-- The graphics work on any GPU other than the RTX 3060.
+- The graphics work on any GPU other than the RTX 3060 and the Apple M6.
 - Multi-frame animation cost over time.
 - Per-scenario allocation bytes on the reference setup (harness records them; no published medians here).
 

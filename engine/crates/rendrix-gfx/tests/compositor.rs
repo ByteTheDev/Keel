@@ -71,7 +71,7 @@ fn partial_redraws_match_full_ones_whatever_changes() {
     let Some(mut p) = pair() else { return };
     let mut rng = Rng(7);
     let mut items: Vec<Item> = (0..40).map(|i| rect((i % 8) as f32 * 25.0, (i / 8) as f32 * 30.0, 30.0, 34.0, Color::rgba(0.02 * i as f32, 0.5, 1.0 - 0.02 * i as f32, if i % 3 == 0 { 0.5 } else { 1.0 }))).collect();
-    items.push(Item::Shadow(ShadowItem { rect: [60.0, 60.0, 40.0, 30.0], radii: [6.0; 4], blur: 12.0, color: Color::rgba(0.0, 0.0, 0.0, 0.6), inset: false, hole: [0.0; 4] }));
+    items.push(Item::Shadow(ShadowItem { rect: [60.0, 60.0, 40.0, 30.0], radii: [6.0; 4], blur: 12.0, color: Color::rgba(0.0, 0.0, 0.0, 0.6), inset: false, hole: [0.0; 4], hole_radii: [0.0; 4] }));
     let mut partial = 0;
     for frame in 0..80 {
         let i = rng.next(items.len() as u32) as usize;
@@ -79,7 +79,7 @@ fn partial_redraws_match_full_ones_whatever_changes() {
         match rng.next(6) {
             0 => drop(items.remove(i)),
             1 => items.insert(i, rect(at.0, at.1, 12.0, 9.0, Color::rgba(1.0, 0.0, 0.0, 0.7))),
-            2 => items.insert(i, Item::Shadow(ShadowItem { rect: [at.0, at.1, 14.0, 10.0], radii: [2.0; 4], blur: 8.0, color: Color::rgba(0.0, 0.0, 1.0, 0.5), inset: false, hole: [0.0; 4] })),
+            2 => items.insert(i, Item::Shadow(ShadowItem { rect: [at.0, at.1, 14.0, 10.0], radii: [2.0; 4], blur: 8.0, color: Color::rgba(0.0, 0.0, 1.0, 0.5), inset: false, hole: [0.0; 4], hole_radii: [0.0; 4] })),
             3 => {} // the same frame again
             _ => {
                 if let Item::Rect(r) = &mut items[i] {
@@ -119,7 +119,7 @@ fn layered(opacity: f32, blur: f32, inner: Color, shift: f32) -> DisplayList {
     l.push(rect(0.0, 0.0, 100.0, 160.0, Color::rgba(0.9, 0.9, 0.2, 1.0)));
     l.push(Item::PushTransform([1.0, 0.0, 0.0, 1.0, shift, 0.0]));
     let filter = if blur > 0.0 { vec![FilterOp::Blur(blur)] } else { vec![] };
-    l.push(Item::PushLayer(LayerInfo { rect: [40.0, 40.0, 80.0, 60.0], opacity, filter, radius: 8.0, ..Default::default() }));
+    l.push(Item::PushLayer(LayerInfo { rect: [40.0, 40.0, 80.0, 60.0], opacity, filter, radii: [8.0; 4], ..Default::default() }));
     l.push(rect(40.0, 40.0, 80.0, 60.0, inner));
     l.push(Item::PushLayer(LayerInfo { rect: [50.0, 50.0, 20.0, 20.0], opacity: 0.5, ..Default::default() }));
     l.push(rect(50.0, 50.0, 20.0, 20.0, Color::BLACK));
@@ -193,7 +193,7 @@ fn effect(ctx: &GpuContext, code: &str, uniforms: &[f32], animate: bool, margin:
 fn with_effect(e: &Arc<Effect>, xf: [f32; 6], radius: f32) -> DisplayList {
     let mut l = list();
     l.push(Item::PushTransform(xf));
-    l.push(Item::PushLayer(LayerInfo { rect: [40.0, 40.0, 80.0, 60.0], opacity: 1.0, radius, effect: Some(e.clone()), ..Default::default() }));
+    l.push(Item::PushLayer(LayerInfo { rect: [40.0, 40.0, 80.0, 60.0], opacity: 1.0, radii: [radius; 4], effect: Some(e.clone()), ..Default::default() }));
     l.push(rect(40.0, 40.0, 40.0, 60.0, Color::rgba(1.0, 0.0, 0.0, 1.0)));
     l.push(Item::PopLayer);
     l.push(Item::PopTransform);
@@ -272,4 +272,180 @@ fn frames_can_be_timed_on_the_gpu() {
     p.reusing.set_timing(false);
     p.draw(&list());
     assert!(p.reusing.frame_stats().gpu_micros.is_none());
+}
+
+#[test]
+fn layers_that_only_need_compositing_share_a_pass() {
+    let Some(mut p) = pair() else { return };
+    let mut l = list();
+    for k in 0..20 {
+        let x = (k % 10) as f32 * 18.0;
+        l.push(rect(x, 100.0, 15.0, 15.0, Color::BLACK));
+        l.push(Item::PushLayer(LayerInfo { rect: [x, 10.0, 30.0, 30.0], opacity: 0.7, ..Default::default() }));
+        l.push(rect(x, 10.0, 30.0, 30.0, Color::rgba(0.05 * k as f32, 0.0, 0.0, 1.0)));
+        l.push(Item::PopLayer);
+    }
+    (0..4).for_each(|_| drop(p.draw(&l)));
+    let s = p.reusing.frame_stats();
+    assert_eq!((s.layers_reused, s.passes), (20, 1), "{s:?}");
+}
+
+/// The renderer that reuses layers merges passes that the other one has to keep apart.
+#[test]
+fn merged_passes_keep_the_painting_order() {
+    let Some(mut p) = pair() else { return };
+    let mut rng = Rng(11);
+    for scene in 0..25 {
+        let mut l = list();
+        for _ in 0..14 {
+            let mut at = || [rng.next(150) as f32, rng.next(110) as f32, 20.0 + rng.next(50) as f32, 20.0 + rng.next(40) as f32];
+            let (r, inner) = (at(), at());
+            let c = Color::rgba(rng.next(10) as f32 / 10.0, rng.next(10) as f32 / 10.0, 0.4, 0.8);
+            let mut info = LayerInfo { rect: r, opacity: 0.6, radii: [5.0; 4], ..Default::default() };
+            match rng.next(7) {
+                0 => {
+                    l.push(rect(r[0], r[1], r[2], r[3], c));
+                    continue;
+                }
+                1 => info.filter = vec![FilterOp::Blur(3.0)],
+                2 => info.filter = vec![FilterOp::DropShadow { dx: 4.0, dy: 5.0, sigma: 2.0, color: Color::BLACK }],
+                3 if scene % 2 == 0 => info.backdrop = vec![FilterOp::Blur(2.0)],
+                _ => {}
+            }
+            l.push(Item::PushLayer(info));
+            l.push(rect(r[0], r[1], r[2], r[3], c));
+            if rng.next(3) == 0 {
+                l.push(Item::PushLayer(LayerInfo { rect: inner, opacity: 0.5, ..Default::default() }));
+                l.push(rect(inner[0], inner[1], inner[2], inner[3], Color::WHITE));
+                l.push(Item::PopLayer);
+            }
+            l.push(Item::PopLayer);
+        }
+        (0..4).for_each(|_| drop(p.draw(&l)));
+        assert!(p.reusing.frame_stats().passes < p.fresh.frame_stats().passes);
+    }
+}
+
+/// Effects run ahead of the pass that shows them, and the pooled targets they draw into must not be
+/// reused while that pass still needs them.
+#[test]
+fn effects_do_not_split_the_pass_that_shows_them() {
+    let Some(mut p) = pair() else { return };
+    let mut l = list();
+    let shades: Vec<_> = (0..24).map(|k| effect(&p.ctx, "fn effect(in: EffectInput) -> vec4f { return vec4f(u.v0, in.time * 0.0, 1.0, 1.0); }", &[k as f32 / 24.0], true, 0.0)).collect();
+    for (k, e) in shades.iter().enumerate() {
+        let (x, y) = ((k % 8) as f32 * 24.0, (k / 8) as f32 * 24.0);
+        l.push(Item::PushLayer(LayerInfo { rect: [x, y, 20.0, 20.0], opacity: 1.0, effect: Some(e.clone()), ..Default::default() }));
+        l.push(rect(x, y, 20.0, 20.0, Color::BLACK));
+        l.push(Item::PopLayer);
+    }
+    for _ in 0..4 {
+        let img = p.draw(&l);
+        for k in 0..24 {
+            let got = px(&img, (k % 8) * 24 + 10, (k / 8) * 24 + 10);
+            assert!(near(got, [(k as f32 / 24.0 * 255.0) as u8, 0, 255, 255]), "effect {k}: {got:?}");
+        }
+    }
+    let s = p.reusing.frame_stats();
+    assert!(s.passes <= 24 + 3, "{s:?}");
+}
+
+/// The picture of `l` at `scale`, as a lookup by logical position.
+fn at_scale(p: &mut Pair, l: &DisplayList, scale: f32) -> impl Fn(f32, f32) -> [u8; 4] {
+    let (w, h) = ((SIZE.0 as f32 * scale) as u32, (SIZE.1 as f32 * scale) as u32);
+    let img = p.fresh.render_to_rgba(l, &mut p.text, (w, h), scale);
+    move |x, y| {
+        let i = (((y * scale) as u32 * w + (x * scale) as u32) * 4) as usize;
+        img[i..i + 4].try_into().unwrap()
+    }
+}
+
+const SCALES: [f32; 4] = [1.0, 1.25, 1.5, 2.0];
+const RED: Color = Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
+
+/// Layers land where they belong on displays of every density.
+#[test]
+fn layers_stay_in_place_at_every_scale() {
+    let Some(mut p) = pair() else { return };
+    let base = LayerInfo { rect: [100.0, 80.0, 60.0, 40.0], opacity: 1.0, ..Default::default() };
+    let e = effect(&p.ctx, "fn effect(in: EffectInput) -> vec4f { return sampleContent(in.uv); }", &[], false, 0.0);
+    let kinds = [
+        ("opacity", LayerInfo { opacity: 0.999, ..base.clone() }),
+        ("blur", LayerInfo { filter: vec![FilterOp::Blur(1.0)], ..base.clone() }),
+        ("shadow", LayerInfo { filter: vec![FilterOp::DropShadow { dx: 0.0, dy: 0.0, sigma: 1.0, color: Color::BLACK }], ..base.clone() }),
+        ("polygon", LayerInfo { polygon: vec![[0.0, 0.0], [60.0, 0.0], [60.0, 40.0], [0.0, 40.0]], ..base.clone() }),
+        ("blend", LayerInfo { blend: rendrix_css::BlendMode::Multiply, ..base.clone() }),
+        ("backdrop", LayerInfo { backdrop: vec![FilterOp::Blur(1.0)], ..base.clone() }),
+        ("effect", LayerInfo { effect: Some(e), ..base.clone() }),
+    ];
+    for scale in SCALES {
+        for (name, info) in &kinds {
+            for nested in [false, true] {
+                let mut l = list();
+                if nested {
+                    l.push(Item::PushLayer(LayerInfo { rect: [90.0, 70.0, 80.0, 60.0], opacity: 1.0, isolate: true, ..Default::default() }));
+                    l.push(rect(90.0, 70.0, 80.0, 60.0, Color::WHITE));
+                }
+                l.push(Item::PushLayer(info.clone()));
+                l.push(rect(100.0, 80.0, 60.0, 40.0, RED));
+                l.push(Item::PopLayer);
+                if nested {
+                    l.push(Item::PopLayer);
+                }
+                let px = at_scale(&mut p, &l, scale);
+                for (x, y, want) in [(130.0, 100.0, [255, 0, 0, 255]), (107.0, 87.0, [255, 0, 0, 255]), (153.0, 113.0, [255, 0, 0, 255]), (92.0, 100.0, [255; 4]), (130.0, 127.5, [255; 4])] {
+                    assert!(near(px(x, y), want), "{name} at scale {scale}, nested {nested}: {:?} at {x},{y}", px(x, y));
+                }
+            }
+        }
+    }
+}
+
+/// A group is as large as what it paints: only `overflow` and masks cut its children.
+#[test]
+fn what_reaches_out_of_a_layer_is_not_cut() {
+    let Some(mut p) = pair() else { return };
+    let kinds = [LayerInfo { opacity: 0.999, ..Default::default() }, LayerInfo { opacity: 1.0, isolate: true, ..Default::default() }, LayerInfo { opacity: 1.0, filter: vec![FilterOp::Blur(0.5)], ..Default::default() }];
+    for scale in SCALES {
+        for info in &kinds {
+            for clipped in [false, true] {
+                let mut l = list();
+                l.push(Item::PushTransform([1.0, 0.0, 0.0, 1.0, 10.0, 0.0]));
+                l.push(Item::PushLayer(LayerInfo { rect: [50.0, 50.0, 40.0, 40.0], radii: [20.0; 4], ..info.clone() }));
+                if clipped {
+                    l.push(Item::PushClip { rect: [50.0, 50.0, 40.0, 40.0], radius: 0.0 });
+                }
+                l.push(rect(20.0, 20.0, 140.0, 110.0, RED));
+                if clipped {
+                    l.push(Item::PopClip);
+                }
+                l.push(Item::PopLayer);
+                l.push(Item::PopTransform);
+                let px = at_scale(&mut p, &l, scale);
+                assert!(near(px(80.0, 70.0), [255, 0, 0, 255]));
+                for (x, y) in [(36.0, 26.0), (160.0, 26.0), (160.0, 124.0), (36.0, 124.0)] {
+                    let want = if clipped { [255; 4] } else { [255, 0, 0, 255] };
+                    assert!(near(px(x, y), want), "scale {scale}, clipped {clipped}: {:?} at {x},{y}", px(x, y));
+                }
+            }
+        }
+    }
+}
+
+/// A backdrop is cut by the clips around it, and what follows in the same pass is not.
+#[test]
+fn the_clip_of_a_backdrop_ends_with_it() {
+    let Some(mut p) = pair() else { return };
+    let mut l = list();
+    l.push(Item::PushClip { rect: [20.0, 20.0, 30.0, 30.0], radius: 0.0 });
+    l.push(Item::PushLayer(LayerInfo { rect: [20.0, 20.0, 80.0, 30.0], opacity: 1.0, backdrop: vec![FilterOp::Invert(1.0)], ..Default::default() }));
+    l.push(Item::PopLayer);
+    l.push(Item::PopClip);
+    l.push(rect(120.0, 20.0, 30.0, 30.0, RED));
+    for scale in SCALES {
+        let px = at_scale(&mut p, &l, scale);
+        for (x, want) in [(35.0, [0, 0, 0, 255]), (75.0, [255; 4]), (135.0, [255, 0, 0, 255])] {
+            assert!(near(px(x, 35.0), want), "scale {scale}: {:?} at {x}", px(x, 35.0));
+        }
+    }
 }

@@ -135,6 +135,15 @@ impl GpuContext {
     }
 }
 
+/// Block until the GPU has finished what was submitted to it.
+///
+/// On Metal, our vendored `wgpu-hal` waits natively on `MTLCommandBuffer::wait_until_completed()`
+/// (see `engine/vendor/wgpu-hal/RENDRIX-PATCHES.md`), so `PollType::Wait` wakes immediately
+/// without polling or timer wakeups.
+pub fn wait_for_gpu(device: &wgpu::Device, _done: impl FnMut() -> bool) {
+    let _ = device.poll(wgpu::PollType::Wait);
+}
+
 /// Features enabled when the adapter has them: the ones the WebGPU standard defines, which
 /// applications can then ask for. Nothing in the renderer depends on them.
 pub fn optional_features() -> wgpu::Features {
