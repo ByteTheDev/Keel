@@ -4,18 +4,18 @@
 
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { BuildError } from '../src/app/build.mjs';
-import { index as docsIndex, readDoc, search } from '../src/docs.mjs';
-import { serve } from '../src/mcp.mjs';
-import { setup } from '../src/setup.mjs';
-import { build, check, clean, dev, doctor, init, pack, render, run, templateNames, themeNames, ui } from '../src/app/commands.mjs';
-import { infoCmd, inspectCmd, benchmarkCmd, profileCmd, testCmd, auditCmd, migrateCmd, upgradeCmd } from '../src/app/dx.mjs';
-import { generateSbom, generateLicenseReport, verifyPackage } from '../src/app/supply-chain.mjs';
+import { BuildError } from '../src/errors.mjs';
+
+// Each command loads what it needs: the TypeScript compiler alone takes longer to import than
+// a whole `rendrix run` of an already-built program.
+const commands = () => import('../src/app/commands.mjs');
+const dx = () => import('../src/app/dx.mjs');
+const supply = () => import('../src/app/supply-chain.mjs');
 
 const require = createRequire(import.meta.url);
 const VERSION = require('../package.json').version;
 
-const HELP = `rendrix ${VERSION}: build native apps with TypeScript, DOM and CSS (no Chromium, Electron or WebView)
+const help = ({ templateNames, themeNames }) => `rendrix ${VERSION}: build native apps with TypeScript, DOM and CSS (no Chromium, Electron or WebView)
 
 Usage:
   rendrix init <dir> [--name N] [--template T] [--theme X]  create a new project (templates: ${templateNames().join(', ')})
@@ -23,7 +23,13 @@ Usage:
   rendrix dev [dir] [--devtools] [--devtools-port P]  build, run with the overlay/protocol devtools, and rebuild on change
   rendrix native init|build|check|test|types|inspect|package [dir] [rust|c|cpp] [--release]
   rendrix build [dir] [--out file] [--no-typecheck] [--check-js] compile to a .rdxapp bundle
-  rendrix run [dir] [--devtools] [--devtools-port P]  build and run once
+  rendrix run [dir] [--devtools] [--devtools-port P] [-- args]  build and run a project once
+  rendrix run <file.ts|tsx|js|html> [options] [args]  run one file, no project needed
+      scripts run without a window or GPU; .tsx, .html and code that uses the DOM open one.
+      --headless | --window    force either        --typecheck   type-check first (off by default)
+      --allow-read[=paths] --allow-write[=paths] --allow-net[=hosts] --allow-env[=names]
+      --allow-run[=programs] | -A                  everything else is denied
+      --screenshot out.png [--size WxH]            render offscreen       --no-cache
   rendrix check [dir] [--check-js] [--strict]       type-check, and flag CSS the engine ignores
   rendrix package [dir] [--out file] [--runtime P] [--target TRIPLE] [--icon FILE] [--installer none|nsis|zip|tarball] [--sign] [--manifest file] [--manifest-key key.pem] [--publish-url url] [--app-version x.y.z]
   build a standalone executable, .app bundle (macOS) or tarball (Linux)
@@ -67,9 +73,10 @@ Options (any command that takes [dir] defaults to the current directory):
 `;
 
 function parse(argv) {
-  const opts = { _: [], runtimeArgs: [] };
+  const opts = { _: [], runtimeArgs: [], scriptArgs: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
+    if (a === '--') { opts.scriptArgs = argv.slice(i + 1); break; }
     if (a === '--no-typecheck') opts.typecheck = false;
     else if (a === '--check-js') opts.checkJs = true;
     else if (a === '--strict') opts.strict = true;
@@ -112,7 +119,8 @@ function parse(argv) {
   return opts;
 }
 
-function docs(opts) {
+async function docs(opts) {
+  const { index: docsIndex, readDoc, search } = await import('../src/docs.mjs');
   const page = opts._[0];
   if (opts.search !== undefined) {
     const hits = search(opts.search);
@@ -131,41 +139,49 @@ function docs(opts) {
 async function main() {
   const argv = process.argv.slice(2);
   if (argv[0] === 'native') return (await import('../src/app/native.mjs')).nativeCommand(argv.slice(1));
-  if (argv.includes('--help') || argv.includes('-h')) { console.log(HELP); return 0; }
-  if (argv[0] === '--version') { console.log(VERSION); return 0; }
+  // A program's own arguments may include -h; stop looking at the first file or `--`.
+  const own = argv[0] === 'run' ? argv.slice(0, argv.findIndex((a, i) => i && (a === '--' || /\.(m?[jt]sx?|html?|rdxapp)$/i.test(a))) >>> 0) : argv;
+  if (own.includes('--help') || own.includes('-h')) { console.log(help(await commands())); return 0; }
+  if (argv[0] === '--version' || argv[0] === 'version') { console.log(VERSION); return 0; }
   const cmd = argv[0] && !argv[0].startsWith('-') ? argv.shift() : 'help';
+  if (cmd === 'run') {
+    const { parseRun, isStandalone, runFile } = await import('../src/app/standalone.mjs');
+    const request = parseRun(argv);
+    if (isStandalone(request.entry)) return runFile(request);
+    if (Object.keys(request.permissions).length || request.flags.allowAll) throw new BuildError('a project declares its permissions in rendrix.json; --allow-* applies to single files');
+  }
   const opts = parse(argv);
   const dir = path.resolve(opts._[0] || '.');
   switch (cmd) {
-    case 'init': if (!opts._[0]) throw new BuildError('usage: rendrix init <dir>'); return init(opts._[0], opts);
-    case 'ui': return ui(opts._[0], opts._.slice(1), opts);
-    case 'build': await build(dir, opts); return 0;
-    case 'check': await check(dir, opts); return 0;
-    case 'run': return run(dir, opts);
-    case 'dev': await dev(dir, opts); return 0;
-    case 'package': await pack(dir, opts); return 0;
-    case 'render': if (!opts._[0]) throw new BuildError('usage: rendrix render <page.html|dir> -o out.png|out.pdf|frames/'); await render(opts._[0], opts); return 0;
-    case 'clean': await clean(dir); return 0;
-    case 'info': return infoCmd(dir, opts, VERSION);
-    case 'inspect': if (!opts._[0]) throw new BuildError('usage: rendrix inspect <dir|app.rdxapp|exe>'); return inspectCmd(opts._[0], opts);
-    case 'benchmark': return benchmarkCmd(dir, opts);
-    case 'profile': if (!opts._[0]) throw new BuildError('usage: rendrix profile <dir|app.rdxapp>'); return profileCmd(opts._[0], opts);
-    case 'test': return testCmd(dir, opts);
-    case 'audit': return auditCmd(dir, opts);
-    case 'migrate': return migrateCmd(dir, opts);
-    case 'sbom': console.log(JSON.stringify(await generateSbom(dir, { cliVersion: VERSION }), null, 2)); return 0;
-    case 'licenses': console.log(JSON.stringify(await generateLicenseReport(dir), null, 2)); return 0;
-    case 'verify': if (!opts._[0]) throw new BuildError('usage: rendrix verify <file>'); { const r = await verifyPackage(path.resolve(opts._[0])); console.log(JSON.stringify(r, null, 2)); return r.valid ? 0 : 1; }
-    case 'upgrade': return upgradeCmd(opts, VERSION);
-    case 'doctor': return doctor(dir, opts);
+    case 'init': if (!opts._[0]) throw new BuildError('usage: rendrix init <dir>'); return (await commands()).init(opts._[0], opts);
+    case 'ui': return (await commands()).ui(opts._[0], opts._.slice(1), opts);
+    case 'build': await (await commands()).build(dir, opts); return 0;
+    case 'check': await (await commands()).check(dir, opts); return 0;
+    case 'run': return (await commands()).run(dir, opts);
+    case 'dev': await (await commands()).dev(dir, opts); return 0;
+    case 'package': await (await commands()).pack(dir, opts); return 0;
+    case 'render': if (!opts._[0]) throw new BuildError('usage: rendrix render <page.html|dir> -o out.png|out.pdf|frames/'); await (await commands()).render(opts._[0], opts); return 0;
+    case 'clean': await (await commands()).clean(dir); return 0;
+    case 'info': return (await dx()).infoCmd(dir, opts, VERSION);
+    case 'inspect': if (!opts._[0]) throw new BuildError('usage: rendrix inspect <dir|app.rdxapp|exe>'); return (await dx()).inspectCmd(opts._[0], opts);
+    case 'benchmark': return (await dx()).benchmarkCmd(dir, opts);
+    case 'profile': if (!opts._[0]) throw new BuildError('usage: rendrix profile <dir|app.rdxapp>'); return (await dx()).profileCmd(opts._[0], opts);
+    case 'test': return (await dx()).testCmd(dir, opts);
+    case 'audit': return (await dx()).auditCmd(dir, opts);
+    case 'migrate': return (await dx()).migrateCmd(dir, opts);
+    case 'sbom': console.log(JSON.stringify(await (await supply()).generateSbom(dir, { cliVersion: VERSION }), null, 2)); return 0;
+    case 'licenses': console.log(JSON.stringify(await (await supply()).generateLicenseReport(dir), null, 2)); return 0;
+    case 'verify': if (!opts._[0]) throw new BuildError('usage: rendrix verify <file>'); { const r = await (await supply()).verifyPackage(path.resolve(opts._[0])); console.log(JSON.stringify(r, null, 2)); return r.valid ? 0 : 1; }
+    case 'upgrade': return (await dx()).upgradeCmd(opts, VERSION);
+    case 'doctor': return (await commands()).doctor(dir, opts);
     case 'docs': return docs(opts);
-    case 'setup': return setup(opts);
+    case 'setup': return (await import('../src/setup.mjs')).setup(opts);
     case 'mcp':
-      if (opts._[0] === 'install') return setup(opts);
+      if (opts._[0] === 'install') return (await import('../src/setup.mjs')).setup(opts);
       if (opts._[0]) throw new BuildError('usage: rendrix mcp [install]');
-      await serve(VERSION); return 0;
+      await (await import('../src/mcp.mjs')).serve(VERSION); return 0;
     case 'version': console.log(VERSION); return 0;
-    case 'help': default: console.log(HELP); return cmd === 'help' ? 0 : 2;
+    case 'help': default: console.log(help(await commands())); return cmd === 'help' ? 0 : 2;
   }
 }
 

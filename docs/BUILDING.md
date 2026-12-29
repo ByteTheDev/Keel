@@ -21,10 +21,13 @@ cargo test --workspace                      # 410 Rust tests / 2 ignored in the 
 cargo build --release -p rendrix-runtime    # engine/target/release/rendrix-runtime[.exe]
 ```
 
+None of this is needed to use Rendrix: `npm install -g @renasine-studios/rendrix` includes a prebuilt
+runtime for macOS arm64/x64, Linux arm64/x64 and Windows x64.
+
 An npm-installed CLI includes the matching runtime package for macOS arm64/x64, Linux arm64/x64, and
 Windows x64. A packaged app embeds that native runtime with the compiled app bundle, so its EXE or
 `.app` runs Rendrix under the hood without requiring Node or a separate Rendrix install. Runtime
-lookup checks `RENDRIX_RUNTIME`, local `engine/target/{release,debug}` builds, the installed platform
+lookup checks `RENDRIX_RUNTIME`, `engine/target/{release,debug}` in a checkout, the installed platform
 package, then `$RENDRIX_HOME/runtime/<platform>-<arch>/`. Other/cross targets need a matching runtime
 supplied with `RENDRIX_HOME` or `--runtime`.
 

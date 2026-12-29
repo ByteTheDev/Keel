@@ -13,7 +13,7 @@ The script refuses a version that is not newer than the current one.
 
 ## What the script does
 
-The current version lives in **twenty-six** tokens across twelve files. Missing one is what makes a
+The current version lives in **twenty-seven** tokens across twelve files. Missing one is what makes a
 release silently inconsistent, so the script owns all of them and refuses to run if any token
 has disappeared:
 
@@ -24,8 +24,8 @@ has disappeared:
 | `packages/types/package.json` | types package `version` |
 | `packages/runtime-*/package.json` | five platform runtime package versions |
 | `packages/cli/package.json` | five runtime `optionalDependencies` versions |
-| `engine/Cargo.toml` | `[workspace.package] version` — all nine crates inherit it via `version.workspace = true` |
-| `engine/Cargo.lock` | one `version` per `rendrix-*` package (nine entries) |
+| `engine/Cargo.toml` | `[workspace.package] version` — all ten crates inherit it via `version.workspace = true` |
+| `engine/Cargo.lock` | one `version` per `rendrix-*` package (ten entries) |
 | `engine/crates/rendrix-js/src/prelude/web.js` | `rendrix.version` in the frozen public API |
 | `bun.lock` | the `packages/cli` and `packages/types` workspace entries |
 
@@ -54,19 +54,21 @@ doc regeneration, for a tree where `website/` is not present.
 
 ## The tag workflow
 
-`.github/workflows/release.yml` runs on `push: tags: ['v*']`:
+`.github/workflows/release.yml` runs on `push: tags: ['v*']`, in this order. A failure stops everything after it.
 
-1. `node scripts/release.mjs --check` — every version token agrees.
-2. the tag equals `packages/cli/package.json`'s version, or the job fails without publishing.
-3. `node website/build-docs.mjs --check` — committed docs are current.
-4. `node --test packages/cli/test/*.test.mjs` — the CLI suite (runtime tests skip themselves
-   when no runtime binary is built).
-5. Build and publish the platform runtime packages (macOS arm64/x64, Linux arm64/x64, Windows x64).
-6. `npm publish --provenance --access public` in `packages/cli`, authenticated as `NPM_TOKEN`.
+1. **verify**: version tokens agree, the tag equals the CLI version, generated docs are current, tooling tests.
+2. **build**: one release binary per platform. `scripts/check-portability.mjs` rejects a binary that needs a newer
+   glibc than 2.35, the Visual C++ redistributable, or a newer macOS than 11. Then the size budget.
+3. **install**: on each platform, the packed packages are installed on a `PATH` without Cargo and used
+   (`scripts/smoke-install.mjs`), and the CLI tests run against that binary.
+4. **clean-linux**: the same in a Debian 12 container that has only Node.
+5. **publish**: `scripts/stage-runtime.mjs` puts each tested binary and its SHA-256 into its package; runtime
+   packages are published, then the CLI, then the published CLI is installed from npm and run.
 
-A manual **workflow_dispatch** run does the same checks and then `npm publish --dry-run`, which
-exercises packaging and the provenance handshake without touching the registry. Use it to prove
-the pipeline before cutting a real tag.
+Versions already on the registry are skipped, so a release that stopped half way can be re-run.
+
+A manual **workflow_dispatch** run does all of this with `npm publish --dry-run`. **Run it before the first tag
+after a change to the workflow or the native dependencies.**
 
 ## The npm half needs the `NPM_TOKEN` secret
 
@@ -89,7 +91,13 @@ mints a short-lived token over OIDC and removes the long-lived secret. The workf
 
 ## Runtime packages
 
-The release workflow publishes platform-specific runtime packages before the CLI. The CLI lists them
-as `optionalDependencies`, so npm installs the package matching the host OS and architecture. The
-workflow currently builds macOS arm64/x64, Linux arm64/x64, and Windows x64. Other targets need an
-explicit runtime distribution (`RENDRIX_HOME` or `--runtime`).
+`packages/runtime-<platform>-<arch>` hold one binary each. The CLI lists them as `optionalDependencies` at its own
+exact version, and refuses a binary whose version, size or SHA-256 differs from its `runtime.json`. Neither
+`bin/` nor `runtime.json` is committed. To try the packages locally:
+
+```sh
+npm run runtime
+node scripts/smoke-install.mjs            # --manager npm|npx|pnpm|yarn|bun
+```
+
+Other targets need an explicit runtime (`RENDRIX_RUNTIME`, `RENDRIX_HOME` or `--runtime`).

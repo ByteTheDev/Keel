@@ -5,7 +5,7 @@ import os from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { buildApp, BuildError } from '../src/app/build.mjs';
-import { init, clean, templateNames, findRuntime, packExecutable, MAGIC, pack } from '../src/app/commands.mjs';
+import { init, clean, templateNames, tsconfigPathTo, findRuntime, packExecutable, MAGIC, pack } from '../src/app/commands.mjs';
 
 async function project(files) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'rendrix-cli-test-'));
@@ -253,6 +253,12 @@ test('a compiled bundle runs in the real runtime and responds to a scripted clic
     assert.equal(r.status, 0, r.stderr + r.stdout);
     assert.match(r.stdout, /\[expect\] ok/);
   } finally { await cleanup(dir); }
+});
+
+test('tsconfig paths stay usable when there is no relative path to them', () => {
+  assert.equal(tsconfigPathTo('C:\\tmp\\app', 'D:\\repo\\types', path.win32), 'D:/repo/types');
+  assert.equal(tsconfigPathTo('C:\\repo\\app', 'C:\\repo\\types', path.win32), '../types');
+  assert.equal(tsconfigPathTo('/repo', '/repo/types', path.posix), './types');
 });
 
 test('every init template type-checks, builds and starts headlessly', async () => {
