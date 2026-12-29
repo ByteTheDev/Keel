@@ -543,8 +543,10 @@ const windowExt = Object.freeze({
   restoreState: () => { const raw = N('kv_get', '__window_state__'); if (!raw) return null; const s = JSON.parse(raw); if (s.width && s.height) N('window_resize', s.width, s.height); if (s.x !== undefined && s.y !== undefined) N('window_set_position', s.x, s.y); return s; },
 });
 
-const rendrixExpanded = Object.freeze({
-  ...rendrixPublic,
+// Descriptors, not a spread: `args` and `exitCode` are accessors and must stay live.
+const rendrixExpanded = Object.freeze(Object.defineProperties({}, {
+  ...Object.getOwnPropertyDescriptors(rendrixPublic),
+  ...Object.getOwnPropertyDescriptors({
   window: windowExt,
   fs: fsExt,
   sys: sysApi,
@@ -564,7 +566,8 @@ const rendrixExpanded = Object.freeze({
   permissions: permissionsApi,
   runtime: runtimeApi,
   features: featuresApi,
-});
+  }),
+}));
 
 // Replace `rendrix` global & export helper hook for DB/Net async completions.
 Object.defineProperty(global, 'rendrix', { value: rendrixExpanded, writable: false, configurable: true, enumerable: true });

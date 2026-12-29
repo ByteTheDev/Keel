@@ -3,10 +3,25 @@
 ## Requirements
 
 * Node.js 18 or newer.
-* Rust (stable) and a C/C++ toolchain, to build the runtime from the repository.
-* A GPU driver for Vulkan, Metal or DirectX 12.
+* A GPU driver for Vulkan, Metal or DirectX 12, to draw.
 
-## Build the runtime (from a repository checkout)
+```sh
+npm install -g @renasine-studios/rendrix
+rendrix doctor
+```
+
+That includes the native runtime; see [Install](install.md) for supported platforms.
+
+## Run a file
+
+```sh
+echo 'console.log("hello", ...rendrix.args)' > hello.js
+rendrix run hello.js world
+```
+
+## Work on Rendrix itself (from a repository checkout)
+
+This needs Rust (stable) and a C/C++ toolchain.
 
 ```sh
 git clone https://github.com/ByteTheDev/Rendrix
@@ -16,8 +31,8 @@ npm run runtime                                  # cargo build --release -p rend
 node packages/cli/bin/rendrix.mjs doctor
 ```
 
-The CLI looks for the runtime in `RENDRIX_RUNTIME`, then `engine/target/{release,debug}`, then
-`$RENDRIX_HOME/runtime/<platform>-<arch>/`.
+The CLI looks for the runtime in `RENDRIX_RUNTIME`, then (in a checkout) `engine/target/{release,debug}`, then
+the installed platform package, then `$RENDRIX_HOME/runtime/<platform>-<arch>/`.
 
 ## Create an app
 

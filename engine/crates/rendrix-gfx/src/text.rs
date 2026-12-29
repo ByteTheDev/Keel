@@ -349,6 +349,17 @@ impl TextSystem {
         TextSystem { fonts, font_state: FontState::Loading(rx), swash: SwashCache::new(), cache: HashMap::default(), templates: rendrix_layout::IdMap::default(), clock: 0, installed: HashSet::new(), shape_count: 0, rewrap_count: 0, cache_hits: 0, shape_nanos: 0, rewrap_nanos: 0, font_revision: 1, given: ShapedText::default() }
     }
 
+    /// Load the fonts on first use, on this thread. For programs that will likely never
+    /// draw text.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn deferred() -> Self {
+        let locale = sys_locale::get_locale().unwrap_or_else(|| "en-US".to_string());
+        let fonts = FontSystem::new_with_locale_and_db(locale, fontdb::Database::new());
+        // A closed channel sends `ensure_loaded` down its synchronous path.
+        let (_, rx) = std::sync::mpsc::channel();
+        TextSystem { fonts, font_state: FontState::Loading(rx), swash: SwashCache::new(), cache: HashMap::default(), templates: rendrix_layout::IdMap::default(), clock: 0, installed: HashSet::new(), shape_count: 0, rewrap_count: 0, cache_hits: 0, shape_nanos: 0, rewrap_nanos: 0, font_revision: 1, given: ShapedText::default() }
+    }
+
     /// Block until the background font-DB load (if any) finished and install the result.
     /// Idempotent; every `fonts`/`installed` consumer calls it first.
     fn ensure_loaded(&mut self) {
