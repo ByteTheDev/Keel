@@ -6,7 +6,7 @@
 //! incremental mutators (`set_camera`, `set_mesh_transform`, `set_mesh_instances`, etc.); the
 //! renderer reads scenes back when it composites [`SceneDraw`] viewports from the display list.
 
-use glam::{EulerRot, Mat4, Vec3, Vec4};
+use glam::{EulerRot, Mat4, Quat, Vec3, Vec4};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -44,21 +44,29 @@ impl Default for Camera {
 }
 
 impl Camera {
-    /// `proj * view` for a viewport with `width/height` aspect. Uses the wgpu NDC
-    /// convention (Z in [0,1], Y-up); aspect is guarded against degenerate rects.
-    pub fn view_proj(&self, width: f32, height: f32) -> Mat4 {
+    /// Camera view matrix (world -> RH view space, looking along -Z).
+    pub fn view(&self) -> Mat4 {
+        let up = if self.up.length_squared() > 1e-9 { self.up.normalize() } else { Vec3::Y };
+        let fwd = (self.target - self.position).normalize_or_zero();
+        let safe_up = if fwd.dot(up).abs() > 0.999 { Vec3::Z } else { up };
+        glam::camera::rh::view::look_at_mat4(self.position, self.target, safe_up)
+    }
+
+    /// Camera perspective projection matrix (wgpu NDC Z in [0, 1], Y-up).
+    pub fn proj(&self, width: f32, height: f32) -> Mat4 {
         let aspect = if height.abs() < 1e-6 { 1.0 } else { (width / height).max(1e-6) };
-        let proj = glam::camera::rh::proj::directx::perspective(
+        glam::camera::rh::proj::directx::perspective(
             self.fov_y_deg.to_radians(),
             aspect,
             self.near,
             self.far,
-        );
-        let up = if self.up.length_squared() > 1e-9 { self.up.normalize() } else { Vec3::Y };
-        let fwd = (self.target - self.position).normalize_or_zero();
-        let safe_up = if fwd.dot(up).abs() > 0.999 { Vec3::Z } else { up };
-        let view = glam::camera::rh::view::look_at_mat4(self.position, self.target, safe_up);
-        proj * view
+        )
+    }
+
+    /// `proj * view` for a viewport with `width/height` aspect. Uses the wgpu NDC
+    /// convention (Z in [0,1], Y-up); aspect is guarded against degenerate rects.
+    pub fn view_proj(&self, width: f32, height: f32) -> Mat4 {
+        self.proj(width, height) * self.view()
     }
 
     /// World-space ray `(origin, normalized_dir)` for normalized viewport coordinates
@@ -76,17 +84,36 @@ impl Camera {
     }
 }
 
-/// One vertex of CPU-side geometry: position + normal + UV.
+/// One vertex of CPU-side geometry: position + normal + UV + optional skeletal skinning.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Vertex3 {
     pub pos: [f32; 3],
     pub normal: [f32; 3],
     pub uv: [f32; 2],
+    /// Up to 4 joint indices into the mesh's skin palette.
+    pub joints: [u16; 4],
+    /// Normalized skinning weights (sum == 0.0 means rigid/unskinned).
+    pub weights: [f32; 4],
 }
 
-/// Geometry kinds: built-in procedural primitives + custom indexed triangle meshes.
+impl Vertex3 {
+    #[inline]
+    pub fn basic(pos: [f32; 3], normal: [f32; 3], uv: [f32; 2]) -> Self {
+        Vertex3 { pos, normal, uv, joints: [0; 4], weights: [0.0; 4] }
+    }
+}
+
+/// One morph target (blend shape): per-vertex position and optional normal deltas.
+#[derive(Debug, Clone)]
+pub struct MorphTarget {
+    pub delta_pos: Vec<[f32; 3]>,
+    pub delta_normal: Vec<[f32; 3]>,
+}
+
+/// Geometry kinds: empty group/bone node, built-in procedural primitives, or indexed triangles.
 #[derive(Debug, Clone)]
 pub enum Geometry {
+    Empty,
     Box,
     Plane,
     Sphere,
@@ -95,13 +122,21 @@ pub enum Geometry {
     Torus,
     Capsule,
     Icosphere,
-    Tris { geo_id: u64, verts: Vec<Vertex3>, indices: Vec<u32> },
+    Tris {
+        geo_id: u64,
+        verts: Vec<Vertex3>,
+        indices: Vec<u32>,
+        /// Rest-pose vertices retained when `morph_targets` is non-empty.
+        base_verts: Vec<Vertex3>,
+        morph_targets: Vec<MorphTarget>,
+    },
 }
 
 impl Geometry {
     /// Local-space bounding sphere (centre, radius) for frustum culling and raycast broadphase.
     pub fn bounds(&self) -> ([f32; 3], f32) {
         match self {
+            Geometry::Empty => ([0.0; 3], 0.0),
             Geometry::Box => ([0.0; 3], 0.8660255),
             Geometry::Plane => ([0.0; 3], std::f32::consts::FRAC_1_SQRT_2),
             Geometry::Sphere => ([0.0; 3], 0.5),
@@ -117,6 +152,7 @@ impl Geometry {
     /// Borrow or build triangle data for CPU-side raycasting.
     pub fn triangles(&self) -> (Vec<Vertex3>, Vec<u32>) {
         match self {
+            Geometry::Empty => (Vec::new(), Vec::new()),
             Geometry::Box => build_box(),
             Geometry::Plane => build_plane(),
             Geometry::Sphere => build_sphere(),
@@ -127,6 +163,47 @@ impl Geometry {
             Geometry::Icosphere => build_icosphere(2),
             Geometry::Tris { verts, indices, .. } => (verts.clone(), indices.clone()),
         }
+    }
+
+    /// Recompute morphed vertex positions & normals from `base_verts` + `weights`, bumping `geo_id`.
+    pub fn apply_morph_weights(&mut self, weights: &[f32]) -> bool {
+        let Geometry::Tris { geo_id, verts, base_verts, morph_targets, .. } = self else {
+            return false;
+        };
+        if morph_targets.is_empty() || base_verts.len() != verts.len() {
+            return false;
+        }
+        verts.copy_from_slice(base_verts);
+        for (ti, target) in morph_targets.iter().enumerate() {
+            let w = weights.get(ti).copied().unwrap_or(0.0);
+            if w.abs() < 1e-6 {
+                continue;
+            }
+            for (vi, dp) in target.delta_pos.iter().enumerate() {
+                if let Some(v) = verts.get_mut(vi) {
+                    v.pos[0] += dp[0] * w;
+                    v.pos[1] += dp[1] * w;
+                    v.pos[2] += dp[2] * w;
+                }
+            }
+            for (vi, dn) in target.delta_normal.iter().enumerate() {
+                if let Some(v) = verts.get_mut(vi) {
+                    v.normal[0] += dn[0] * w;
+                    v.normal[1] += dn[1] * w;
+                    v.normal[2] += dn[2] * w;
+                }
+            }
+        }
+        for v in verts.iter_mut() {
+            let l = (v.normal[0] * v.normal[0] + v.normal[1] * v.normal[1] + v.normal[2] * v.normal[2]).sqrt();
+            if l > 1e-6 {
+                v.normal[0] /= l;
+                v.normal[1] /= l;
+                v.normal[2] /= l;
+            }
+        }
+        *geo_id = next_geo_id();
+        true
     }
 }
 
@@ -185,6 +262,17 @@ pub struct Material {
     pub emissive_texture_id: Option<u32>,
     pub clearcoat: f32,
     pub clearcoat_roughness: f32,
+    /// Physical glass transmission / refraction (0..1).
+    pub transmission: f32,
+    /// Index of refraction for transmission (default 1.5 for glass).
+    pub ior: f32,
+    /// Optical thickness for refraction distortion & Beer-Lambert absorption.
+    pub thickness: f32,
+    pub attenuation_color: [f32; 3],
+    /// Optional registered custom WGSL fragment shader id.
+    pub shader_id: Option<u32>,
+    /// Up to 4 `vec4<f32>` user uniforms passed to custom WGSL shaders.
+    pub shader_uniforms: [[f32; 4]; 4],
     pub alpha_mode: AlphaMode,
     pub alpha_cutoff: f32,
     pub uv_scale: [f32; 2],
@@ -212,6 +300,12 @@ impl Default for Material {
             emissive_texture_id: None,
             clearcoat: 0.0,
             clearcoat_roughness: 0.1,
+            transmission: 0.0,
+            ior: 1.5,
+            thickness: 0.5,
+            attenuation_color: [1.0, 1.0, 1.0],
+            shader_id: None,
+            shader_uniforms: [[0.0; 4]; 4],
             alpha_mode: AlphaMode::Opaque,
             alpha_cutoff: 0.0,
             uv_scale: [1.0, 1.0],
@@ -224,24 +318,92 @@ impl Default for Material {
     }
 }
 
+/// Skeletal skin binding a list of scene node indices to inverse bind matrices.
+#[derive(Debug, Clone)]
+pub struct Skin {
+    pub joints: Vec<usize>,
+    pub inverse_bind_matrices: Vec<Mat4>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnimPath {
+    Translation,
+    Rotation,
+    Scale,
+    Weights,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnimInterp {
+    Linear,
+    Step,
+    CubicSpline,
+}
+
+#[derive(Debug, Clone)]
+pub struct AnimChannel {
+    pub target_node: usize,
+    pub path: AnimPath,
+    pub interp: AnimInterp,
+    pub times: Vec<f32>,
+    /// Flat values: 3 floats/key for Translation/Scale, 4 for Rotation (xyzw), N for Weights.
+    pub values: Vec<f32>,
+}
+
+#[derive(Debug, Clone)]
+pub struct AnimationClip {
+    pub name: String,
+    pub duration: f32,
+    pub channels: Vec<AnimChannel>,
+}
+
+#[derive(Debug, Clone)]
+pub struct AnimState {
+    pub clip_index: usize,
+    pub time: f32,
+    pub speed: f32,
+    pub looping: bool,
+    pub playing: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct Mesh {
     pub name: Option<String>,
     pub geometry: Geometry,
     pub material: Material,
-    /// World matrix for the single-copy case; build with [`mat4_from_trs`].
+    /// Optional parent node index in `Scene::meshes` for scene-graph hierarchy.
+    pub parent: Option<usize>,
+    /// Local transform matrix relative to `parent` (or world when `parent` is `None`).
     pub transform: Mat4,
-    /// When non-empty, the world matrix of each copy of the same geometry. The GPU renderer
-    /// draws every copy from one instance buffer in a single draw call.
+    /// Decomposed local TRS used by skeletal/keyframe animations.
+    pub local_pos: Vec3,
+    pub local_rot: Quat,
+    pub local_scale: Vec3,
+    /// Optional skin index in `Scene::skins` for GPU vertex skinning.
+    pub skin_index: Option<usize>,
+    /// Active morph target weights.
+    pub morph_weights: Vec<f32>,
+    /// When non-empty, local/world matrices of each instanced copy.
     pub instances: Vec<Mat4>,
     /// Local-space bounding sphere, derived from the geometry at parse time.
     pub bounds: ([f32; 3], f32),
-    /// Visibility toggle (invisible meshes skip draw, shadow, and raycast passes).
+    /// Visibility toggle (propagates to descendants).
     pub visible: bool,
 }
 
 impl Mesh {
-    /// Every world matrix this mesh draws with: the single `transform`, or the instance list.
+    /// Every world matrix this mesh draws with, given its resolved scene-graph `world` matrix.
+    pub fn world_matrices_with(&self, world: Mat4) -> Vec<Mat4> {
+        if self.instances.is_empty() {
+            vec![world]
+        } else if self.parent.is_some() {
+            self.instances.iter().map(|m| world * *m).collect()
+        } else {
+            self.instances.clone()
+        }
+    }
+
+    /// Every world matrix this mesh draws with (for root meshes without a parent).
     pub fn world_matrices(&self) -> std::borrow::Cow<'_, [Mat4]> {
         if self.instances.is_empty() {
             std::borrow::Cow::Owned(vec![self.transform])
@@ -250,73 +412,83 @@ impl Mesh {
         }
     }
 
-    /// World-space bounding sphere around every copy: centres transformed, radius grown by the
-    /// largest basis-vector length (exact for uniform scale, conservative otherwise).
+    pub fn world_sphere_with(&self, world: Mat4) -> ([f32; 3], f32) {
+        let matrices = self.world_matrices_with(world);
+        sphere_for_matrices(self.bounds, &matrices)
+    }
+
+    /// World-space bounding sphere around every copy (standalone/root helper).
     pub fn world_sphere(&self) -> ([f32; 3], f32) {
         let matrices = self.world_matrices();
-        let (mut centre, mut radius) = (Vec3::ZERO, 0.0f32);
-        for (i, m) in matrices.iter().enumerate() {
-            let c = m.transform_point3(Vec3::from(self.bounds.0));
-            let r = self.bounds.1
-                * m.x_axis
-                    .truncate()
-                    .length()
-                    .max(m.y_axis.truncate().length())
-                    .max(m.z_axis.truncate().length())
-                    .max(1e-9);
-            if i == 0 {
+        sphere_for_matrices(self.bounds, &matrices)
+    }
+}
+
+fn sphere_for_matrices(bounds: ([f32; 3], f32), matrices: &[Mat4]) -> ([f32; 3], f32) {
+    let (mut centre, mut radius) = (Vec3::ZERO, 0.0f32);
+    for (i, m) in matrices.iter().enumerate() {
+        let c = m.transform_point3(Vec3::from(bounds.0));
+        let r = bounds.1
+            * m.x_axis
+                .truncate()
+                .length()
+                .max(m.y_axis.truncate().length())
+                .max(m.z_axis.truncate().length())
+                .max(1e-9);
+        if i == 0 {
+            (centre, radius) = (c, r);
+            continue;
+        }
+        let d = c.distance(centre);
+        if d + r > radius {
+            if d + radius > r {
+                let grown = (radius + d + r) * 0.5;
+                centre = centre + (c - centre) * ((d + r - grown) / d.max(1e-6));
+                radius = grown;
+            } else {
                 (centre, radius) = (c, r);
-                continue;
-            }
-            let d = c.distance(centre);
-            if d + r > radius {
-                if d + radius > r {
-                    let grown = (radius + d + r) * 0.5;
-                    centre = centre + (c - centre) * ((d + r - grown) / d.max(1e-6));
-                    radius = grown;
-                } else {
-                    (centre, radius) = (c, r);
-                }
             }
         }
-        ([centre.x, centre.y, centre.z], radius)
     }
+    ([centre.x, centre.y, centre.z], radius)
 }
 
 /// Shadow-map settings for a scene. Off by default: existing scenes opt in with `"shadows": true`.
 #[derive(Debug, Clone, Copy)]
 pub struct ShadowSettings {
     pub enabled: bool,
-    /// Edge length of the directional depth map. Point lights use a cube map with half this per face.
     pub map_size: u32,
-    /// Depth-comparison bias; the shader also offsets along the normal scaled by slope.
     pub bias: f32,
-    /// PCF filter radius in texels (default 1.5 for smooth soft penumbras).
     pub radius: f32,
+    /// Number of directional shadow cascades (1..=3; 3 = full CSM).
+    pub cascades: u32,
     /// Whether the first point light casts a cube-map shadow.
     pub point: bool,
+    /// Whether the first spot light casts a perspective shadow map.
+    pub spot: bool,
 }
 
 impl Default for ShadowSettings {
     fn default() -> Self {
-        ShadowSettings { enabled: false, map_size: 2048, bias: 0.0012, radius: 1.75, point: true }
+        ShadowSettings { enabled: false, map_size: 2048, bias: 0.0012, radius: 1.75, cascades: 3, point: true, spot: true }
     }
 }
 
-/// Procedural sky / IBL environment lighting and optional skybox dome.
+/// Procedural sky or HDRI cubemap IBL environment lighting and optional skybox dome.
 #[derive(Debug, Clone, Copy)]
 pub struct Environment {
-    /// IBL strength (0.0 disables analytic sky IBL and falls back to ambient/hemisphere).
     pub intensity: f32,
     pub sky_color: [f32; 3],
     pub horizon_color: [f32; 3],
     pub ground_color: [f32; 3],
-    /// Direction *toward* the sun (normalized).
     pub sun_dir: [f32; 3],
     pub sun_color: [f32; 3],
     pub sun_intensity: f32,
-    /// Draw the procedural sky gradient + sun disk as the 3D viewport background.
     pub skybox: bool,
+    /// Optional uploaded HDRI cubemap id in `SceneStore::hdris`.
+    pub hdri_id: Option<u32>,
+    /// Horizontal Y-axis rotation of the HDRI environment in degrees.
+    pub rotation_deg: f32,
 }
 
 impl Default for Environment {
@@ -330,6 +502,8 @@ impl Default for Environment {
             sun_color: [1.0, 0.95, 0.84],
             sun_intensity: 2.2,
             skybox: false,
+            hdri_id: None,
+            rotation_deg: 0.0,
         }
     }
 }
@@ -347,6 +521,8 @@ impl Environment {
                 sun_color: [1.0, 0.95, 0.84],
                 sun_intensity: 2.6,
                 skybox: true,
+                hdri_id: None,
+                rotation_deg: 0.0,
             }),
             "sunset" | "golden" | "dusk" => Some(Environment {
                 intensity: 1.0,
@@ -357,6 +533,8 @@ impl Environment {
                 sun_color: [1.0, 0.65, 0.3],
                 sun_intensity: 4.5,
                 skybox: true,
+                hdri_id: None,
+                rotation_deg: 0.0,
             }),
             "night" | "moonlit" => Some(Environment {
                 intensity: 0.7,
@@ -367,6 +545,8 @@ impl Environment {
                 sun_color: [0.6, 0.76, 1.0],
                 sun_intensity: 1.4,
                 skybox: true,
+                hdri_id: None,
+                rotation_deg: 0.0,
             }),
             "studio" | "softbox" => Some(Environment {
                 intensity: 1.05,
@@ -377,6 +557,8 @@ impl Environment {
                 sun_color: [1.0, 0.98, 0.95],
                 sun_intensity: 2.4,
                 skybox: false,
+                hdri_id: None,
+                rotation_deg: 0.0,
             }),
             "city" | "cyber" | "neon" => Some(Environment {
                 intensity: 0.9,
@@ -387,6 +569,8 @@ impl Environment {
                 sun_color: [0.45, 0.85, 1.0],
                 sun_intensity: 2.8,
                 skybox: true,
+                hdri_id: None,
+                rotation_deg: 0.0,
             }),
             _ => None,
         }
@@ -436,11 +620,13 @@ pub struct PostProcess {
     pub bloom_threshold: f32,
     pub bloom_intensity: f32,
     pub bloom_radius: f32,
+    pub ssao_enabled: bool,
+    pub ssao_radius: f32,
+    pub ssao_intensity: f32,
+    pub ssao_bias: f32,
     pub vignette: f32,
     pub saturation: f32,
     pub contrast: f32,
-    /// When true, material base colors & albedo/emissive textures are treated as sRGB
-    /// and converted to linear for PBR shading, then encoded back to sRGB on output.
     pub srgb: bool,
 }
 
@@ -454,6 +640,10 @@ impl Default for PostProcess {
             bloom_threshold: 1.0,
             bloom_intensity: 0.45,
             bloom_radius: 1.0,
+            ssao_enabled: false,
+            ssao_radius: 0.45,
+            ssao_intensity: 1.15,
+            ssao_bias: 0.025,
             vignette: 0.0,
             saturation: 1.0,
             contrast: 1.0,
@@ -520,12 +710,17 @@ pub struct Lighting {
 pub struct Scene {
     pub camera: Camera,
     pub meshes: Vec<Mesh>,
+    pub skins: Vec<Skin>,
+    pub animations: Vec<AnimationClip>,
+    pub anim_states: Vec<AnimState>,
     pub lights: Vec<Light>,
     pub shadows: ShadowSettings,
     pub background: [f32; 4],
     pub environment: Environment,
     pub fog: Fog,
     pub post: PostProcess,
+    /// Elapsed scene time in seconds (passed to custom shaders).
+    pub time: f32,
     /// Bumped on every mutation.
     pub revision: u64,
 }
@@ -657,40 +852,203 @@ impl Scene {
         out
     }
 
-    /// Indices of visible meshes whose world sphere intersects the view frustum.
+    /// Compute resolved `(world_matrix, world_visible)` for every node in the scene graph.
+    pub fn compute_world_transforms(&self) -> Vec<(Mat4, bool)> {
+        let n = self.meshes.len();
+        let mut world = vec![Mat4::IDENTITY; n];
+        let mut vis = vec![false; n];
+        let mut state = vec![0u8; n]; // 0 = unvisited, 1 = visiting (cycle guard), 2 = done
+        fn resolve(
+            i: usize,
+            meshes: &[Mesh],
+            world: &mut [Mat4],
+            vis: &mut [bool],
+            state: &mut [u8],
+        ) {
+            if state[i] == 2 {
+                return;
+            }
+            if state[i] == 1 {
+                // Cycle guard: treat as root.
+                world[i] = meshes[i].transform;
+                vis[i] = meshes[i].visible;
+                return;
+            }
+            state[i] = 1;
+            let (pw, pv) = match meshes[i].parent {
+                Some(p) if p < meshes.len() && p != i => {
+                    resolve(p, meshes, world, vis, state);
+                    (world[p], vis[p])
+                }
+                _ => (Mat4::IDENTITY, true),
+            };
+            world[i] = pw * meshes[i].transform;
+            vis[i] = pv && meshes[i].visible;
+            state[i] = 2;
+        }
+        for i in 0..n {
+            resolve(i, &self.meshes, &mut world, &mut vis, &mut state);
+        }
+        world.into_iter().zip(vis).collect()
+    }
+
+    /// Build the flat GPU joint matrix palette across all skinned meshes and return `(palette, mesh_joint_offsets)`.
+    pub fn compute_skin_matrices(&self, worlds: &[(Mat4, bool)]) -> (Vec<[[f32; 4]; 4]>, Vec<u32>) {
+        let mut palette: Vec<[[f32; 4]; 4]> = Vec::new();
+        let mut offsets = vec![0u32; self.meshes.len()];
+        for (mi, mesh) in self.meshes.iter().enumerate() {
+            let Some(si) = mesh.skin_index else { continue };
+            let Some(skin) = self.skins.get(si) else { continue };
+            if skin.joints.is_empty() {
+                continue;
+            }
+            // Reserve index 0 as identity so offset > 0 unambiguously means "skinned" (offset - 1 is base).
+            if palette.is_empty() {
+                palette.push(Mat4::IDENTITY.to_cols_array_2d());
+            }
+            let base = palette.len() as u32;
+            offsets[mi] = base;
+            let inv_mesh = worlds.get(mi).map(|w| w.0.inverse()).unwrap_or(Mat4::IDENTITY);
+            let max_joints = skin.joints.len().min(128);
+            for j in 0..max_joints {
+                let joint_node = skin.joints[j];
+                let joint_world = worlds.get(joint_node).map(|w| w.0).unwrap_or(Mat4::IDENTITY);
+                let ibm = skin.inverse_bind_matrices.get(j).copied().unwrap_or(Mat4::IDENTITY);
+                let m = inv_mesh * joint_world * ibm;
+                palette.push(m.to_cols_array_2d());
+            }
+        }
+        if palette.is_empty() {
+            palette.push(Mat4::IDENTITY.to_cols_array_2d());
+        }
+        (palette, offsets)
+    }
+
+    /// Advance active animation clips by `dt` seconds and apply animated TRS & morph weights.
+    pub fn step_animations(&mut self, dt: f32) -> bool {
+        self.time += dt.max(0.0);
+        if self.anim_states.is_empty() || self.animations.is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        let mut dirty_nodes: Vec<usize> = Vec::new();
+        let mut dirty_morphs: Vec<usize> = Vec::new();
+        for st in &mut self.anim_states {
+            if !st.playing {
+                continue;
+            }
+            let Some(clip) = self.animations.get(st.clip_index) else { continue };
+            let dur = clip.duration.max(1e-5);
+            st.time += dt * st.speed;
+            if st.looping {
+                st.time = st.time.rem_euclid(dur);
+            } else if st.time >= dur {
+                st.time = dur;
+                st.playing = false;
+            } else if st.time < 0.0 {
+                st.time = 0.0;
+                st.playing = false;
+            }
+            let t = st.time;
+            for ch in &clip.channels {
+                let Some(node) = self.meshes.get_mut(ch.target_node) else { continue };
+                if ch.times.is_empty() {
+                    continue;
+                }
+                match ch.path {
+                    AnimPath::Translation => {
+                        if let Some(v) = sample_vec3_channel(&ch.times, &ch.values, ch.interp, t) {
+                            node.local_pos = v;
+                            dirty_nodes.push(ch.target_node);
+                            changed = true;
+                        }
+                    }
+                    AnimPath::Scale => {
+                        if let Some(v) = sample_vec3_channel(&ch.times, &ch.values, ch.interp, t) {
+                            node.local_scale = v;
+                            dirty_nodes.push(ch.target_node);
+                            changed = true;
+                        }
+                    }
+                    AnimPath::Rotation => {
+                        if let Some(q) = sample_quat_channel(&ch.times, &ch.values, ch.interp, t) {
+                            node.local_rot = q;
+                            dirty_nodes.push(ch.target_node);
+                            changed = true;
+                        }
+                    }
+                    AnimPath::Weights => {
+                        if let Some(w) = sample_weights_channel(&ch.times, &ch.values, ch.interp, t) {
+                            node.morph_weights = w;
+                            dirty_morphs.push(ch.target_node);
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        dirty_nodes.sort_unstable();
+        dirty_nodes.dedup();
+        for idx in dirty_nodes {
+            if let Some(m) = self.meshes.get_mut(idx) {
+                m.transform = Mat4::from_scale_rotation_translation(m.local_scale, m.local_rot, m.local_pos);
+            }
+        }
+        dirty_morphs.sort_unstable();
+        dirty_morphs.dedup();
+        for idx in dirty_morphs {
+            if let Some(m) = self.meshes.get_mut(idx) {
+                let w = m.morph_weights.clone();
+                if m.geometry.apply_morph_weights(&w) {
+                    m.bounds = m.geometry.bounds();
+                }
+            }
+        }
+        changed
+    }
+
+    /// Indices of visible non-empty meshes whose world sphere intersects the view frustum.
     pub fn visible_meshes(&self, view_proj: &Mat4) -> Vec<usize> {
+        let worlds = self.compute_world_transforms();
+        self.visible_meshes_with_worlds(view_proj, &worlds)
+    }
+
+    pub fn visible_meshes_with_worlds(&self, view_proj: &Mat4, worlds: &[(Mat4, bool)]) -> Vec<usize> {
         let planes = frustum_planes(view_proj);
         self.meshes
             .iter()
             .enumerate()
-            .filter(|(_, m)| {
-                if !m.visible {
+            .filter(|(i, m)| {
+                if matches!(m.geometry, Geometry::Empty) || !worlds[*i].1 {
                     return false;
                 }
-                let (c, r) = m.world_sphere();
+                // Skinned meshes can deform outside their rest-pose local bounds; keep conservative margin.
+                let (c, r) = m.world_sphere_with(worlds[*i].0);
+                let r = if m.skin_index.is_some() { r * 2.5 + 1.0 } else { r };
                 sphere_visible(&planes, Vec3::from(c), r)
             })
             .map(|(i, _)| i)
             .collect()
     }
 
-    /// Raycast against all visible meshes and their instances, returning hits sorted nearest-first.
+    /// Raycast against all visible meshes and their instances (respecting parent hierarchy).
     pub fn raycast(&self, origin: Vec3, dir: Vec3) -> Vec<RaycastHit> {
         let dir = dir.normalize_or_zero();
         if dir.length_squared() < 1e-9 {
             return Vec::new();
         }
+        let worlds = self.compute_world_transforms();
         let mut hits = Vec::new();
         for (mi, mesh) in self.meshes.iter().enumerate() {
-            if !mesh.visible {
+            if matches!(mesh.geometry, Geometry::Empty) || !worlds[mi].1 {
                 continue;
             }
-            let (sc, sr) = mesh.world_sphere();
+            let (sc, sr) = mesh.world_sphere_with(worlds[mi].0);
             if !ray_intersects_sphere(origin, dir, Vec3::from(sc), sr) {
                 continue;
             }
             let (verts, indices) = mesh.geometry.triangles();
-            let matrices = mesh.world_matrices();
+            let matrices = mesh.world_matrices_with(worlds[mi].0);
             for (ii, world) in matrices.iter().enumerate() {
                 let c = world.transform_point3(Vec3::from(mesh.bounds.0));
                 let r = mesh.bounds.1
@@ -835,12 +1193,94 @@ pub fn sphere_visible(planes: &[Vec4; 6], center: Vec3, radius: f32) -> bool {
 // Shadow views
 // -------------------------------------------------------------------------------------------
 
-/// Sphere around every shadow-casting visible mesh in the scene.
-pub fn scene_sphere(meshes: &[Mesh]) -> (Vec3, f32) {
+fn find_keyframe(times: &[f32], t: f32) -> (usize, usize, f32) {
+    if times.len() <= 1 || t <= times[0] {
+        return (0, 0, 0.0);
+    }
+    let last = times.len() - 1;
+    if t >= times[last] {
+        return (last, last, 0.0);
+    }
+    let hi = times.partition_point(|&x| x <= t).clamp(1, last);
+    let lo = hi - 1;
+    let span = (times[hi] - times[lo]).max(1e-6);
+    (lo, hi, ((t - times[lo]) / span).clamp(0.0, 1.0))
+}
+
+fn sample_vec3_channel(times: &[f32], values: &[f32], interp: AnimInterp, t: f32) -> Option<Vec3> {
+    let (lo, hi, f) = find_keyframe(times, t);
+    let stride = if interp == AnimInterp::CubicSpline { 9 } else { 3 };
+    if values.len() < (hi + 1) * stride {
+        return None;
+    }
+    if interp == AnimInterp::Step || lo == hi {
+        let base = lo * stride + if interp == AnimInterp::CubicSpline { 3 } else { 0 };
+        return Some(Vec3::new(values[base], values[base + 1], values[base + 2]));
+    }
+    if interp == AnimInterp::CubicSpline {
+        let dt = (times[hi] - times[lo]).max(1e-6);
+        let p0 = Vec3::new(values[lo * 9 + 3], values[lo * 9 + 4], values[lo * 9 + 5]);
+        let m0 = Vec3::new(values[lo * 9 + 6], values[lo * 9 + 7], values[lo * 9 + 8]) * dt;
+        let m1 = Vec3::new(values[hi * 9], values[hi * 9 + 1], values[hi * 9 + 2]) * dt;
+        let p1 = Vec3::new(values[hi * 9 + 3], values[hi * 9 + 4], values[hi * 9 + 5]);
+        let f2 = f * f;
+        let f3 = f2 * f;
+        return Some(
+            p0 * (2.0 * f3 - 3.0 * f2 + 1.0)
+                + m0 * (f3 - 2.0 * f2 + f)
+                + p1 * (-2.0 * f3 + 3.0 * f2)
+                + m1 * (f3 - f2),
+        );
+    }
+    let a = Vec3::new(values[lo * 3], values[lo * 3 + 1], values[lo * 3 + 2]);
+    let b = Vec3::new(values[hi * 3], values[hi * 3 + 1], values[hi * 3 + 2]);
+    Some(a.lerp(b, f))
+}
+
+fn sample_quat_channel(times: &[f32], values: &[f32], interp: AnimInterp, t: f32) -> Option<Quat> {
+    let (lo, hi, f) = find_keyframe(times, t);
+    let stride = if interp == AnimInterp::CubicSpline { 12 } else { 4 };
+    if values.len() < (hi + 1) * stride {
+        return None;
+    }
+    let base = |idx: usize| idx * stride + if interp == AnimInterp::CubicSpline { 4 } else { 0 };
+    let qa = Quat::from_xyzw(values[base(lo)], values[base(lo) + 1], values[base(lo) + 2], values[base(lo) + 3]).normalize();
+    if interp == AnimInterp::Step || lo == hi {
+        return Some(qa);
+    }
+    let qb = Quat::from_xyzw(values[base(hi)], values[base(hi) + 1], values[base(hi) + 2], values[base(hi) + 3]).normalize();
+    Some(qa.slerp(qb, f))
+}
+
+fn sample_weights_channel(times: &[f32], values: &[f32], interp: AnimInterp, t: f32) -> Option<Vec<f32>> {
+    if times.is_empty() {
+        return None;
+    }
+    let (lo, hi, f) = find_keyframe(times, t);
+    let mult = if interp == AnimInterp::CubicSpline { 3 } else { 1 };
+    let count = values.len() / (times.len() * mult);
+    if count == 0 {
+        return None;
+    }
+    let off = |idx: usize| idx * count * mult + if interp == AnimInterp::CubicSpline { count } else { 0 };
+    let mut out = vec![0.0f32; count];
+    for c in 0..count {
+        let a = values[off(lo) + c];
+        let b = values[off(hi) + c];
+        out[c] = if interp == AnimInterp::Step || lo == hi { a } else { a + (b - a) * f };
+    }
+    Some(out)
+}
+
+/// Sphere around every shadow-casting visible mesh using resolved world transforms.
+pub fn scene_sphere_with_worlds(meshes: &[Mesh], worlds: &[(Mat4, bool)]) -> (Vec3, f32) {
     let (mut centre, mut radius) = (Vec3::ZERO, 0.0f32);
     let mut first = true;
-    for m in meshes.iter().filter(|m| m.visible) {
-        let (c, r) = m.world_sphere();
+    for (i, m) in meshes.iter().enumerate() {
+        if matches!(m.geometry, Geometry::Empty) || !worlds[i].1 {
+            continue;
+        }
+        let (c, r) = m.world_sphere_with(worlds[i].0);
         let c = Vec3::from(c);
         if first {
             (centre, radius) = (c, r);
@@ -859,6 +1299,12 @@ pub fn scene_sphere(meshes: &[Mesh]) -> (Vec3, f32) {
         }
     }
     (centre, radius.max(1.0))
+}
+
+/// Sphere around every shadow-casting visible mesh in the scene.
+pub fn scene_sphere(meshes: &[Mesh]) -> (Vec3, f32) {
+    let worlds: Vec<(Mat4, bool)> = meshes.iter().map(|m| (m.transform, m.visible)).collect();
+    scene_sphere_with_worlds(meshes, &worlds)
 }
 
 fn shadow_up(dir: Vec3) -> Vec3 {
@@ -891,6 +1337,102 @@ pub fn directional_shadow_vp_snapped(centre: Vec3, radius: f32, travel_dir: Vec3
         proj.w_axis.x += rx;
         proj.w_axis.y += ry;
     }
+    proj * view
+}
+
+/// Compute 3 Cascaded Shadow Map (CSM) view-projection matrices and view-space split depths.
+/// Uses practical split scheme (`lambda = 0.65`) and rotation-invariant frustum bounding spheres
+/// with texel snapping so shadows never shimmer when orbiting the camera.
+pub fn csm_shadow_vps(
+    cam: &Camera,
+    width: f32,
+    height: f32,
+    travel_dir: Vec3,
+    cascades: u32,
+    map_size: u32,
+    scene_centre: Vec3,
+    scene_radius: f32,
+) -> ([Mat4; 3], [f32; 3]) {
+    let count = cascades.clamp(1, 3);
+    if count == 1 {
+        let vp = directional_shadow_vp_snapped(scene_centre, scene_radius, travel_dir, map_size);
+        return ([vp, vp, vp], [cam.far, cam.far, cam.far]);
+    }
+    let aspect = if height.abs() < 1e-6 { 1.0 } else { (width / height).max(1e-6) };
+    let near = cam.near.max(0.05);
+    let max_dist = cam.far.min((scene_radius * 5.0).max(32.0)).max(near + 2.0);
+    let lambda = 0.65f32;
+    let mut splits = [max_dist; 3];
+    for i in 0..count as usize {
+        let p = (i + 1) as f32 / count as f32;
+        let log_s = near * (max_dist / near).powf(p);
+        let uni_s = near + (max_dist - near) * p;
+        splits[i] = log_s * lambda + uni_s * (1.0 - lambda);
+    }
+    let up = if cam.up.length_squared() > 1e-9 { cam.up.normalize() } else { Vec3::Y };
+    let fwd = (cam.target - cam.position).normalize_or_zero();
+    let safe_up = if fwd.dot(up).abs() > 0.999 { Vec3::Z } else { up };
+    let view = glam::camera::rh::view::look_at_mat4(cam.position, cam.target, safe_up);
+    let inv_view = view.inverse();
+    let tan_half_y = (cam.fov_y_deg.to_radians() * 0.5).tan();
+    let tan_half_x = tan_half_y * aspect;
+
+    let mut vps = [Mat4::IDENTITY; 3];
+    let mut prev_z = near;
+    for i in 0..3 {
+        let next_z = splits[i.min(count as usize - 1)];
+        let (hn, wn) = (prev_z * tan_half_y, prev_z * tan_half_x);
+        let (hf, wf) = (next_z * tan_half_y, next_z * tan_half_x);
+        let corners_view = [
+            Vec3::new(-wn, -hn, -prev_z), Vec3::new(wn, -hn, -prev_z),
+            Vec3::new(wn, hn, -prev_z),   Vec3::new(-wn, hn, -prev_z),
+            Vec3::new(-wf, -hf, -next_z), Vec3::new(wf, -hf, -next_z),
+            Vec3::new(wf, hf, -next_z),   Vec3::new(-wf, hf, -next_z),
+        ];
+        let mut center = Vec3::ZERO;
+        let mut corners_w = [Vec3::ZERO; 8];
+        for k in 0..8 {
+            corners_w[k] = inv_view.transform_point3(corners_view[k]);
+            center += corners_w[k];
+        }
+        center *= 0.125;
+        let mut radius = 0.0f32;
+        for c in &corners_w {
+            radius = radius.max(c.distance(center));
+        }
+        // Stabilize radius & pull eye back by scene_radius so off-frustum tall casters still cast in.
+        let r = radius.max(1.0);
+        let dir = if travel_dir.length_squared() > 1e-12 {
+            travel_dir.normalize()
+        } else {
+            Vec3::new(0.35, -0.7, -0.9).normalize()
+        };
+        let pullback = (r + scene_radius).max(r * 2.0);
+        let eye = center - dir * pullback;
+        let lview = glam::camera::rh::view::look_at_mat4(eye, center, shadow_up(dir));
+        let mut lproj = glam::camera::rh::proj::directx::orthographic(-r, r, -r, r, 0.05, pullback + r * 2.0);
+        if map_size >= 16 {
+            let origin = (lproj * lview) * Vec4::new(0.0, 0.0, 0.0, 1.0);
+            let half = map_size as f32 * 0.5;
+            let sx = origin.x * half;
+            let sy = origin.y * half;
+            lproj.w_axis.x += (sx.round() - sx) / half;
+            lproj.w_axis.y += (sy.round() - sy) / half;
+        }
+        vps[i] = lproj * lview;
+        prev_z = next_z;
+    }
+    (vps, splits)
+}
+
+/// Perspective shadow view-projection for the first spot light.
+pub fn spot_shadow_vp(pos: Vec3, dir: Vec3, outer_cone_deg: f32, range: f32) -> Mat4 {
+    let d = if dir.length_squared() > 1e-12 { dir.normalize() } else { Vec3::NEG_Y };
+    let fov = (outer_cone_deg.clamp(5.0, 85.0) * 2.0).to_radians();
+    let far = if range > 0.0 { range.max(1.0) } else { 40.0 };
+    let near = (far * 0.005).clamp(0.05, 0.5);
+    let proj = glam::camera::rh::proj::directx::perspective(fov, 1.0, near, far);
+    let view = glam::camera::rh::view::look_at_mat4(pos, pos + d, shadow_up(d));
     proj * view
 }
 
@@ -930,7 +1472,7 @@ pub fn build_box() -> (Vec<Vertex3>, Vec<u32>) {
     for (n, corners) in faces {
         let base = verts.len() as u32;
         for (i, p) in corners.into_iter().enumerate() {
-            verts.push(Vertex3 { pos: p, normal: n, uv: face_uv[i] });
+            verts.push(Vertex3::basic(p, n, face_uv[i]));
         }
         idx.extend_from_slice(&[base, base + 2, base + 1, base, base + 3, base + 2]);
     }
@@ -952,11 +1494,7 @@ pub fn build_plane_subdivided(segs_x: usize, segs_y: usize) -> (Vec<Vertex3>, Ve
         let v = y as f32 / sy as f32;
         for x in 0..=sx {
             let u = x as f32 / sx as f32;
-            verts.push(Vertex3 {
-                pos: [u - 0.5, v - 0.5, 0.0],
-                normal: [0.0, 0.0, 1.0],
-                uv: [u, v],
-            });
+            verts.push(Vertex3::basic([u - 0.5, v - 0.5, 0.0], [0.0, 0.0, 1.0], [u, v]));
         }
     }
     let row = (sx + 1) as u32;
@@ -992,7 +1530,7 @@ pub fn build_sphere_detailed(segs: usize, rings: usize) -> (Vec<Vertex3>, Vec<u3
             let phi = std::f32::consts::TAU * u;
             let (sp, cp) = (phi.sin(), phi.cos());
             let n = [st * cp, ct, st * sp];
-            verts.push(Vertex3 { pos: [n[0] * 0.5, n[1] * 0.5, n[2] * 0.5], normal: n, uv: [u, v] });
+            verts.push(Vertex3::basic([n[0] * 0.5, n[1] * 0.5, n[2] * 0.5], n, [u, v]));
         }
     }
     let stride = (segs + 1) as u32;
@@ -1034,7 +1572,7 @@ pub fn build_cylinder(radius_top: f32, radius_bottom: f32, height: f32, segs: us
             let phi = std::f32::consts::TAU * u;
             let (sp, cp) = (phi.sin(), phi.cos());
             let n = Vec3::new(cp, slope, sp).normalize_or_zero();
-            verts.push(Vertex3 { pos: [cp * r, y, sp * r], normal: n.to_array(), uv: [u, v] });
+            verts.push(Vertex3::basic([cp * r, y, sp * r], n.to_array(), [u, v]));
         }
     }
     let stride = (segs + 1) as u32;
@@ -1049,16 +1587,12 @@ pub fn build_cylinder(radius_top: f32, radius_bottom: f32, height: f32, segs: us
     // Top cap (+Y)
     if rt > 1e-5 {
         let center = verts.len() as u32;
-        verts.push(Vertex3 { pos: [0.0, half_h, 0.0], normal: [0.0, 1.0, 0.0], uv: [0.5, 0.5] });
+        verts.push(Vertex3::basic([0.0, half_h, 0.0], [0.0, 1.0, 0.0], [0.5, 0.5]));
         let ring = verts.len() as u32;
         for i in 0..=segs {
             let phi = std::f32::consts::TAU * i as f32 / segs as f32;
             let (sp, cp) = (phi.sin(), phi.cos());
-            verts.push(Vertex3 {
-                pos: [cp * rt, half_h, sp * rt],
-                normal: [0.0, 1.0, 0.0],
-                uv: [cp * 0.5 + 0.5, sp * 0.5 + 0.5],
-            });
+            verts.push(Vertex3::basic([cp * rt, half_h, sp * rt], [0.0, 1.0, 0.0], [cp * 0.5 + 0.5, sp * 0.5 + 0.5]));
         }
         for i in 0..segs as u32 {
             idx.extend_from_slice(&[center, ring + i + 1, ring + i]);
@@ -1068,16 +1602,12 @@ pub fn build_cylinder(radius_top: f32, radius_bottom: f32, height: f32, segs: us
     // Bottom cap (-Y)
     if rb > 1e-5 {
         let center = verts.len() as u32;
-        verts.push(Vertex3 { pos: [0.0, -half_h, 0.0], normal: [0.0, -1.0, 0.0], uv: [0.5, 0.5] });
+        verts.push(Vertex3::basic([0.0, -half_h, 0.0], [0.0, -1.0, 0.0], [0.5, 0.5]));
         let ring = verts.len() as u32;
         for i in 0..=segs {
             let phi = std::f32::consts::TAU * i as f32 / segs as f32;
             let (sp, cp) = (phi.sin(), phi.cos());
-            verts.push(Vertex3 {
-                pos: [cp * rb, -half_h, sp * rb],
-                normal: [0.0, -1.0, 0.0],
-                uv: [cp * 0.5 + 0.5, sp * 0.5 + 0.5],
-            });
+            verts.push(Vertex3::basic([cp * rb, -half_h, sp * rb], [0.0, -1.0, 0.0], [cp * 0.5 + 0.5, sp * 0.5 + 0.5]));
         }
         for i in 0..segs as u32 {
             idx.extend_from_slice(&[center, ring + i, ring + i + 1]);
@@ -1108,7 +1638,7 @@ pub fn build_torus(radius: f32, tube: f32, radial_segs: usize, tubular_segs: usi
             let r_pos = radius + tube * cv;
             let pos = [r_pos * cu, tube * sv, r_pos * su];
             let n = [cv * cu, sv, cv * su];
-            verts.push(Vertex3 { pos, normal: n, uv: [u_frac * 2.0, v_frac] });
+            verts.push(Vertex3::basic(pos, n, [u_frac * 2.0, v_frac]));
         }
     }
     let stride = (ts + 1) as u32;
@@ -1150,11 +1680,7 @@ pub fn build_capsule(radius: f32, length: f32, cap_segs: usize, radial_segs: usi
             let u = i as f32 / rs as f32;
             let phi = std::f32::consts::TAU * u;
             let (sp, cp) = (phi.sin(), phi.cos());
-            verts.push(Vertex3 {
-                pos: [cp * ring_r, y, sp * ring_r],
-                normal: [cp * nr, ny, sp * nr],
-                uv: [u, v],
-            });
+            verts.push(Vertex3::basic([cp * ring_r, y, sp * ring_r], [cp * nr, ny, sp * nr], [u, v]));
         }
     }
     let stride = (rs + 1) as u32;
@@ -1224,7 +1750,7 @@ pub fn build_icosphere(subdivisions: u32) -> (Vec<Vertex3>, Vec<u32>) {
         .map(|n| {
             let u = 0.5 + n.z.atan2(n.x) / std::f32::consts::TAU;
             let v = 0.5 - n.y.clamp(-1.0, 1.0).asin() / std::f32::consts::PI;
-            Vertex3 { pos: (n * 0.5).to_array(), normal: n.to_array(), uv: [u, v] }
+            Vertex3::basic((n * 0.5).to_array(), n.to_array(), [u, v])
         })
         .collect();
     let indices = tris.into_iter().flat_map(|t| t).collect();
@@ -1265,6 +1791,10 @@ struct Desc {
     #[serde(default)]
     meshes: Vec<MeshDesc>,
     #[serde(default)]
+    skins: Vec<SkinDesc>,
+    #[serde(default)]
+    animations: Vec<AnimClipDesc>,
+    #[serde(default)]
     lights: Vec<LightDesc>,
     #[serde(default)]
     shadows: ShadowsDesc,
@@ -1280,7 +1810,34 @@ struct Desc {
     post: Option<serde_json::Value>,
 }
 
-/// `"shadows": true` or `{ "enabled": true, "mapSize": 2048, "bias": 0.0012, "radius": 1.75, "point": true }`.
+#[derive(Debug, Deserialize, Default)]
+struct SkinDesc {
+    #[serde(default)]
+    joints: Vec<usize>,
+    #[serde(rename = "inverseBindMatrices", default)]
+    inverse_bind_matrices: Vec<[f32; 16]>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct AnimClipDesc {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    channels: Vec<AnimChannelDesc>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AnimChannelDesc {
+    #[serde(rename = "targetNode", alias = "targetMesh")]
+    target_node: usize,
+    path: String,
+    #[serde(default, alias = "interpolation")]
+    interp: Option<String>,
+    times: Vec<f32>,
+    values: Vec<f32>,
+}
+
+/// `"shadows": true` or `{ "enabled": true, "mapSize": 2048, "bias": 0.0012, "radius": 1.75, "cascades": 3, "point": true, "spot": true }`.
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 enum ShadowsDesc {
@@ -1294,8 +1851,12 @@ enum ShadowsDesc {
         bias: f32,
         #[serde(default = "d_shadow_radius")]
         radius: f32,
+        #[serde(default = "d_cascades")]
+        cascades: u32,
         #[serde(default = "d_true")]
         point: bool,
+        #[serde(default = "d_true")]
+        spot: bool,
     },
 }
 
@@ -1306,7 +1867,9 @@ impl Default for ShadowsDesc {
             map_size: d_map_size(),
             bias: d_bias(),
             radius: d_shadow_radius(),
+            cascades: d_cascades(),
             point: true,
+            spot: true,
         }
     }
 }
@@ -1315,6 +1878,7 @@ fn d_true() -> bool { true }
 fn d_map_size() -> u32 { 2048 }
 fn d_bias() -> f32 { 0.0012 }
 fn d_shadow_radius() -> f32 { 1.75 }
+fn d_cascades() -> u32 { 3 }
 
 #[derive(Debug, Deserialize)]
 struct CameraDesc {
@@ -1357,6 +1921,12 @@ struct MeshDesc {
     #[serde(default)]
     name: Option<String>,
     #[serde(default)]
+    parent: Option<usize>,
+    #[serde(default)]
+    skin: Option<usize>,
+    #[serde(rename = "morphWeights", default)]
+    morph_weights: Vec<f32>,
+    #[serde(default)]
     geo: GeoDesc,
     #[serde(default)]
     material: MatDesc,
@@ -1366,6 +1936,14 @@ struct MeshDesc {
     instances: Vec<TrDesc>,
     #[serde(default = "d_true")]
     visible: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct MorphTargetDesc {
+    #[serde(rename = "deltaPos", default)]
+    delta_pos: Vec<f32>,
+    #[serde(rename = "deltaNormal", default)]
+    delta_normal: Vec<f32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1382,6 +1960,12 @@ struct GeoDesc {
     indices: Option<Vec<u32>>,
     #[serde(default)]
     uvs: Option<Vec<f32>>,
+    #[serde(default)]
+    joints: Option<Vec<u16>>,
+    #[serde(default)]
+    weights: Option<Vec<f32>>,
+    #[serde(rename = "morphTargets", default)]
+    morph_targets: Vec<MorphTargetDesc>,
     #[serde(default)]
     segments: Option<usize>,
     #[serde(default)]
@@ -1411,6 +1995,9 @@ impl Default for GeoDesc {
             normals: None,
             indices: None,
             uvs: None,
+            joints: None,
+            weights: None,
+            morph_targets: Vec::new(),
             segments: None,
             rings: None,
             radius_top: None,
@@ -1456,6 +2043,18 @@ struct MatDesc {
     clearcoat: f32,
     #[serde(rename = "clearcoatRoughness", default = "d_cc_rough")]
     clearcoat_roughness: f32,
+    #[serde(default)]
+    transmission: f32,
+    #[serde(default = "d_ior")]
+    ior: f32,
+    #[serde(default = "d_thickness")]
+    thickness: f32,
+    #[serde(rename = "attenuationColor", default)]
+    attenuation_color: Option<serde_json::Value>,
+    #[serde(rename = "shaderId", default)]
+    shader_id: Option<u32>,
+    #[serde(rename = "shaderUniforms", default)]
+    shader_uniforms: Option<serde_json::Value>,
     #[serde(rename = "alphaMode", default)]
     alpha_mode: Option<String>,
     #[serde(rename = "alphaCutoff", default = "d_cutoff")]
@@ -1493,6 +2092,12 @@ impl Default for MatDesc {
             emissive_texture_id: None,
             clearcoat: 0.0,
             clearcoat_roughness: d_cc_rough(),
+            transmission: 0.0,
+            ior: d_ior(),
+            thickness: d_thickness(),
+            attenuation_color: None,
+            shader_id: None,
+            shader_uniforms: None,
             alpha_mode: None,
             alpha_cutoff: d_cutoff(),
             uv_scale: None,
@@ -1505,6 +2110,9 @@ impl Default for MatDesc {
         }
     }
 }
+
+fn d_ior() -> f32 { 1.5 }
+fn d_thickness() -> f32 { 0.5 }
 
 fn d_rough() -> f32 { 0.8 }
 fn d_one() -> f32 { 1.0 }
@@ -1726,6 +2334,32 @@ fn parse_material_desc(tag: &str, mat: &MatDesc) -> Result<Material, String> {
         }
         _ => [1.0, 1.0],
     };
+    let mut shader_uniforms = [[0.0f32; 4]; 4];
+    if let Some(serde_json::Value::Array(arr)) = &mat.shader_uniforms {
+        if arr.first().is_some_and(|v| v.is_array()) {
+            for (r, row) in arr.iter().take(4).enumerate() {
+                if let Some(cols) = row.as_array() {
+                    for (c, val) in cols.iter().take(4).enumerate() {
+                        if let Some(f) = val.as_f64() {
+                            let f = f as f32;
+                            if f.is_finite() {
+                                shader_uniforms[r][c] = f;
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            for (i, val) in arr.iter().take(16).enumerate() {
+                if let Some(f) = val.as_f64() {
+                    let f = f as f32;
+                    if f.is_finite() {
+                        shader_uniforms[i / 4][i % 4] = f;
+                    }
+                }
+            }
+        }
+    }
     Ok(Material {
         base_color,
         metallic: mat.metallic,
@@ -1741,6 +2375,12 @@ fn parse_material_desc(tag: &str, mat: &MatDesc) -> Result<Material, String> {
         emissive_texture_id: mat.emissive_texture_id,
         clearcoat: if mat.clearcoat.is_finite() { mat.clearcoat.clamp(0.0, 1.0) } else { 0.0 },
         clearcoat_roughness: if mat.clearcoat_roughness.is_finite() { mat.clearcoat_roughness.clamp(0.02, 1.0) } else { 0.1 },
+        transmission: if mat.transmission.is_finite() { mat.transmission.clamp(0.0, 1.0) } else { 0.0 },
+        ior: if mat.ior.is_finite() { mat.ior.clamp(1.0, 2.5) } else { 1.5 },
+        thickness: if mat.thickness.is_finite() { mat.thickness.clamp(0.0, 10.0) } else { 0.5 },
+        attenuation_color: parse_rgb_hdr(&format!("{tag}.material.attenuationColor"), mat.attenuation_color.as_ref(), [1.0, 1.0, 1.0])?,
+        shader_id: mat.shader_id,
+        shader_uniforms,
         alpha_mode,
         alpha_cutoff: if alpha_mode == AlphaMode::Mask { mat.alpha_cutoff.clamp(0.0, 1.0) } else { 0.0 },
         uv_scale,
@@ -1756,7 +2396,15 @@ fn parse_mesh_desc(tag: &str, m: &MeshDesc) -> Result<Mesh, String> {
     let sz = parse_geo_size(m.geo.size.as_ref());
     let at = |i: usize, def: f32| sz.get(i).copied().unwrap_or(def);
     let mut size_scale = [1.0f32; 3];
-    let geometry = match m.geo.kind.to_ascii_lowercase().as_str() {
+    let make_tris = |verts: Vec<Vertex3>, indices: Vec<u32>| Geometry::Tris {
+        geo_id: next_geo_id(),
+        verts,
+        indices,
+        base_verts: Vec::new(),
+        morph_targets: Vec::new(),
+    };
+    let mut geometry = match m.geo.kind.to_ascii_lowercase().as_str() {
+        "empty" | "group" | "node" | "joint" => Geometry::Empty,
         "box" | "cube" => {
             if !sz.is_empty() {
                 let s0 = at(0, 1.0);
@@ -1771,7 +2419,7 @@ fn parse_mesh_desc(tag: &str, m: &MeshDesc) -> Result<Mesh, String> {
             }
             if let Some(segs) = m.geo.segments.filter(|&s| s > 1) {
                 let (verts, indices) = build_plane_subdivided(segs, m.geo.rings.unwrap_or(segs));
-                Geometry::Tris { geo_id: next_geo_id(), verts, indices }
+                make_tris(verts, indices)
             } else {
                 Geometry::Plane
             }
@@ -1783,7 +2431,7 @@ fn parse_mesh_desc(tag: &str, m: &MeshDesc) -> Result<Mesh, String> {
             }
             if m.geo.segments.is_some() || m.geo.rings.is_some() {
                 let (verts, indices) = build_sphere_detailed(m.geo.segments.unwrap_or(32), m.geo.rings.unwrap_or(24));
-                Geometry::Tris { geo_id: next_geo_id(), verts, indices }
+                make_tris(verts, indices)
             } else {
                 Geometry::Sphere
             }
@@ -1795,7 +2443,7 @@ fn parse_mesh_desc(tag: &str, m: &MeshDesc) -> Result<Mesh, String> {
                 let rb = m.geo.radius_bottom.unwrap_or(r);
                 let h = m.geo.height.unwrap_or(1.0);
                 let (verts, indices) = build_cylinder(rt, rb, h, m.geo.segments.unwrap_or(32));
-                Geometry::Tris { geo_id: next_geo_id(), verts, indices }
+                make_tris(verts, indices)
             } else {
                 if !sz.is_empty() {
                     let s0 = at(0, 1.0);
@@ -1807,7 +2455,7 @@ fn parse_mesh_desc(tag: &str, m: &MeshDesc) -> Result<Mesh, String> {
         "cone" => {
             if m.geo.radius.is_some() || m.geo.height.is_some() || m.geo.segments.is_some() {
                 let (verts, indices) = build_cone(m.geo.radius.unwrap_or(0.5), m.geo.height.unwrap_or(1.0), m.geo.segments.unwrap_or(32));
-                Geometry::Tris { geo_id: next_geo_id(), verts, indices }
+                make_tris(verts, indices)
             } else {
                 if !sz.is_empty() {
                     let s0 = at(0, 1.0);
@@ -1824,7 +2472,7 @@ fn parse_mesh_desc(tag: &str, m: &MeshDesc) -> Result<Mesh, String> {
                     m.geo.rings.unwrap_or(24),
                     m.geo.segments.unwrap_or(48),
                 );
-                Geometry::Tris { geo_id: next_geo_id(), verts, indices }
+                make_tris(verts, indices)
             } else {
                 if !sz.is_empty() {
                     let s0 = at(0, 1.0);
@@ -1841,7 +2489,7 @@ fn parse_mesh_desc(tag: &str, m: &MeshDesc) -> Result<Mesh, String> {
                     m.geo.rings.unwrap_or(12),
                     m.geo.segments.unwrap_or(28),
                 );
-                Geometry::Tris { geo_id: next_geo_id(), verts, indices }
+                make_tris(verts, indices)
             } else {
                 if !sz.is_empty() {
                     let s0 = at(0, 1.0);
@@ -1853,7 +2501,7 @@ fn parse_mesh_desc(tag: &str, m: &MeshDesc) -> Result<Mesh, String> {
         "icosphere" => {
             if let Some(sub) = m.geo.subdivisions {
                 let (verts, indices) = build_icosphere(sub);
-                Geometry::Tris { geo_id: next_geo_id(), verts, indices }
+                make_tris(verts, indices)
             } else {
                 if !sz.is_empty() {
                     let d = at(0, 0.5) * 2.0;
@@ -1937,24 +2585,63 @@ fn parse_mesh_desc(tag: &str, m: &MeshDesc) -> Result<Mesh, String> {
                 }
                 None => positions.iter().map(|p| [p[0] + 0.5, p[1] + 0.5]).collect(),
             };
-            let verts = positions
-                .into_iter()
-                .zip(normals)
-                .zip(uvs)
-                .map(|((pos, normal), uv)| Vertex3 { pos, normal, uv })
+            let joints: Vec<[u16; 4]> = match &m.geo.joints {
+                Some(j) if j.len() == positions.len() * 4 => j.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect(),
+                _ => vec![[0u16; 4]; positions.len()],
+            };
+            let weights: Vec<[f32; 4]> = match &m.geo.weights {
+                Some(w) if w.len() == positions.len() * 4 => w
+                    .chunks_exact(4)
+                    .map(|c| {
+                        let s = c[0] + c[1] + c[2] + c[3];
+                        if s > 1e-6 { [c[0] / s, c[1] / s, c[2] / s, c[3] / s] } else { [0.0; 4] }
+                    })
+                    .collect(),
+                _ => vec![[0.0f32; 4]; positions.len()],
+            };
+            let verts: Vec<Vertex3> = (0..positions.len())
+                .map(|k| Vertex3 { pos: positions[k], normal: normals[k], uv: uvs[k], joints: joints[k], weights: weights[k] })
                 .collect();
-            Geometry::Tris { geo_id: next_geo_id(), verts, indices }
+            let morph_targets: Vec<MorphTarget> = m
+                .geo
+                .morph_targets
+                .iter()
+                .map(|mt| MorphTarget {
+                    delta_pos: mt.delta_pos.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect(),
+                    delta_normal: mt.delta_normal.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect(),
+                })
+                .collect();
+            let base_verts = if morph_targets.is_empty() { Vec::new() } else { verts.clone() };
+            Geometry::Tris { geo_id: next_geo_id(), verts, indices, base_verts, morph_targets }
         }
-        other => return Err(format!("{tag}.geo.kind must be one of box|plane|sphere|cylinder|cone|torus|capsule|icosphere|tris, got \"{other}\"")),
+        other => return Err(format!("{tag}.geo.kind must be one of empty|box|plane|sphere|cylinder|cone|torus|capsule|icosphere|tris, got \"{other}\"")),
     };
+    if !m.morph_weights.is_empty() {
+        geometry.apply_morph_weights(&m.morph_weights);
+    }
     let material = parse_material_desc(tag, &m.material)?;
     let transform = parse_transform_desc(tag, &m.transform, size_scale)?;
+    let (local_scale, local_rot, local_pos) = transform.to_scale_rotation_translation();
     let bounds = geometry.bounds();
     let mut instances = Vec::with_capacity(m.instances.len());
     for (j, it) in m.instances.iter().enumerate() {
         instances.push(parse_transform_desc(&format!("{tag}.instances[{j}]"), it, size_scale)?);
     }
-    Ok(Mesh { name: m.name.clone(), geometry, material, transform, instances, bounds, visible: m.visible })
+    Ok(Mesh {
+        name: m.name.clone(),
+        geometry,
+        material,
+        parent: m.parent,
+        transform,
+        local_pos,
+        local_rot,
+        local_scale,
+        skin_index: m.skin,
+        morph_weights: m.morph_weights.clone(),
+        instances,
+        bounds,
+        visible: m.visible,
+    })
 }
 
 fn parse_light_desc(tag: &str, l: &LightDesc) -> Result<Light, String> {
@@ -2050,6 +2737,15 @@ fn parse_environment(v: Option<&serde_json::Value>) -> Result<Environment, Strin
             if let Some(b) = o.get("skybox").and_then(|v| v.as_bool()) {
                 env.skybox = b;
             }
+            if let Some(id) = o.get("hdriId").or_else(|| o.get("envMapId")).and_then(|v| v.as_u64()) {
+                env.hdri_id = Some(id as u32);
+                if env.intensity <= 0.0 {
+                    env.intensity = 1.0;
+                }
+            }
+            if let Some(rot) = o.get("rotationDeg").or_else(|| o.get("rotation")).and_then(|v| v.as_f64()) {
+                env.rotation_deg = rot as f32;
+            }
             Ok(env)
         }
         _ => Err("scene.environment must be a preset string, boolean, or object".into()),
@@ -2142,6 +2838,24 @@ fn parse_post(v: Option<&serde_json::Value>) -> Result<PostProcess, String> {
             _ => {}
         }
     }
+    if let Some(s) = o.get("ssao") {
+        match s {
+            serde_json::Value::Bool(en) => post.ssao_enabled = *en,
+            serde_json::Value::Object(so) => {
+                post.ssao_enabled = so.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+                if let Some(r) = so.get("radius").and_then(|v| v.as_f64()) {
+                    post.ssao_radius = (r as f32).clamp(0.05, 4.0);
+                }
+                if let Some(i) = so.get("intensity").and_then(|v| v.as_f64()) {
+                    post.ssao_intensity = (i as f32).clamp(0.0, 4.0);
+                }
+                if let Some(b) = so.get("bias").and_then(|v| v.as_f64()) {
+                    post.ssao_bias = (b as f32).clamp(0.0, 0.5);
+                }
+            }
+            _ => {}
+        }
+    }
     if let Some(v) = o.get("vignette").and_then(|v| v.as_f64()) {
         post.vignette = (v as f32).clamp(0.0, 1.0);
     }
@@ -2192,9 +2906,49 @@ impl Scene {
             lights.push(parse_light_desc(&format!("scene.lights[{i}]"), l)?);
         }
 
+        let skins: Vec<Skin> = desc
+            .skins
+            .into_iter()
+            .map(|sd| Skin {
+                joints: sd.joints,
+                inverse_bind_matrices: sd.inverse_bind_matrices.into_iter().map(|m| Mat4::from_cols_array(&m)).collect(),
+            })
+            .collect();
+
+        let animations: Vec<AnimationClip> = desc
+            .animations
+            .into_iter()
+            .map(|ad| {
+                let mut duration = 0.0f32;
+                let channels: Vec<AnimChannel> = ad
+                    .channels
+                    .into_iter()
+                    .filter_map(|cd| {
+                        let path = match cd.path.as_str() {
+                            "translation" => AnimPath::Translation,
+                            "rotation" => AnimPath::Rotation,
+                            "scale" => AnimPath::Scale,
+                            "weights" => AnimPath::Weights,
+                            _ => return None,
+                        };
+                        let interp = match cd.interp.as_deref() {
+                            Some("STEP") | Some("step") => AnimInterp::Step,
+                            Some("CUBICSPLINE") | Some("cubicspline") => AnimInterp::CubicSpline,
+                            _ => AnimInterp::Linear,
+                        };
+                        if let Some(&last) = cd.times.last() {
+                            duration = duration.max(last);
+                        }
+                        Some(AnimChannel { target_node: cd.target_node, path, interp, times: cd.times, values: cd.values })
+                    })
+                    .collect();
+                AnimationClip { name: ad.name, duration, channels }
+            })
+            .collect();
+
         let shadows = match desc.shadows {
             ShadowsDesc::Flag(enabled) => ShadowSettings { enabled, ..ShadowSettings::default() },
-            ShadowsDesc::Config { enabled, map_size, bias, radius, point } => {
+            ShadowsDesc::Config { enabled, map_size, bias, radius, cascades, point, spot } => {
                 if !(16..=8192).contains(&map_size) {
                     return Err(format!("scene.shadows.mapSize must be in 16..=8192, got {map_size}"));
                 }
@@ -2206,7 +2960,9 @@ impl Scene {
                     map_size: map_size.next_power_of_two().min(8192),
                     bias,
                     radius: if radius.is_finite() { radius.clamp(0.0, 8.0) } else { 1.75 },
+                    cascades: cascades.clamp(1, 3),
                     point,
+                    spot,
                 }
             }
         };
@@ -2220,7 +2976,21 @@ impl Scene {
         let fog = parse_fog(desc.fog.as_ref())?;
         let post = parse_post(desc.post.as_ref())?;
 
-        Ok(Scene { camera, meshes, lights, shadows, background, environment, fog, post, revision: 0 })
+        Ok(Scene {
+            camera,
+            meshes,
+            skins,
+            animations,
+            anim_states: Vec::new(),
+            lights,
+            shadows,
+            background,
+            environment,
+            fog,
+            post,
+            time: 0.0,
+            revision: 0,
+        })
     }
 }
 
@@ -2254,6 +3024,10 @@ pub struct SceneStore {
     scenes: HashMap<SceneId, Arc<Scene>>,
     pub(crate) textures: HashMap<TextureKey, Texture>,
     pub(crate) texture_revision: u64,
+    pub(crate) hdris: HashMap<u32, Arc<crate::hdri::HdriCubemap>>,
+    pub(crate) hdri_revision: u64,
+    pub(crate) custom_shaders: HashMap<u32, (String, u64)>,
+    pub(crate) shader_revision: u64,
 }
 
 impl SceneStore {
@@ -2318,6 +3092,8 @@ impl SceneStore {
         }
         let offset = max_tex.saturating_sub(crate::gltf::TEXTURE_ID_BASE);
         let remap = |opt: Option<u32>| opt.map(|t| if t >= crate::gltf::TEXTURE_ID_BASE { t + offset } else { t });
+        let node_base = mut_scene.meshes.len();
+        let skin_base = mut_scene.skins.len();
         let mut indices = Vec::with_capacity(parsed.meshes.len());
         for mut mesh in parsed.meshes {
             mesh.material.texture_id = remap(mesh.material.texture_id);
@@ -2325,11 +3101,32 @@ impl SceneStore {
             mesh.material.metallic_roughness_texture_id = remap(mesh.material.metallic_roughness_texture_id);
             mesh.material.ao_texture_id = remap(mesh.material.ao_texture_id);
             mesh.material.emissive_texture_id = remap(mesh.material.emissive_texture_id);
-            if let Some(root) = root_transform {
+            if let Some(p) = mesh.parent {
+                mesh.parent = Some(p + node_base);
+            } else if let Some(root) = root_transform {
                 mesh.transform = root * mesh.transform;
+                let (s, r, t) = mesh.transform.to_scale_rotation_translation();
+                mesh.local_scale = s;
+                mesh.local_rot = r;
+                mesh.local_pos = t;
+            }
+            if let Some(si) = mesh.skin_index {
+                mesh.skin_index = Some(si + skin_base);
             }
             indices.push(mut_scene.meshes.len());
             mut_scene.meshes.push(mesh);
+        }
+        for mut skin in parsed.skins {
+            for j in &mut skin.joints {
+                *j += node_base;
+            }
+            mut_scene.skins.push(skin);
+        }
+        for mut anim in parsed.animations {
+            for ch in &mut anim.channels {
+                ch.target_node += node_base;
+            }
+            mut_scene.animations.push(anim);
         }
         mut_scene.revision = revision();
         for tex in loaded.textures {
@@ -2379,8 +3176,130 @@ impl SceneStore {
         let s = Arc::make_mut(scene);
         let mesh = s.meshes.get_mut(index).ok_or_else(|| format!("RangeError: mesh index {index} out of range"))?;
         mesh.transform = mat;
+        let (sc, r, p) = mat.to_scale_rotation_translation();
+        mesh.local_scale = sc;
+        mesh.local_rot = r;
+        mesh.local_pos = p;
         s.revision = revision();
         Ok(())
+    }
+
+    pub fn set_mesh_parent(&mut self, id: SceneId, index: usize, parent: Option<usize>) -> Result<(), String> {
+        let scene = self.scenes.get_mut(&id).ok_or_else(|| "InvalidStateError: scene does not exist".to_string())?;
+        let s = Arc::make_mut(scene);
+        if index >= s.meshes.len() {
+            return Err(format!("RangeError: mesh index {index} out of range"));
+        }
+        if let Some(p) = parent {
+            if p >= s.meshes.len() || p == index {
+                return Err(format!("RangeError: invalid parent index {p}"));
+            }
+        }
+        s.meshes[index].parent = parent;
+        s.revision = revision();
+        Ok(())
+    }
+
+    pub fn set_morph_weights(&mut self, id: SceneId, index: usize, weights: Vec<f32>) -> Result<(), String> {
+        let scene = self.scenes.get_mut(&id).ok_or_else(|| "InvalidStateError: scene does not exist".to_string())?;
+        let s = Arc::make_mut(scene);
+        let mesh = s.meshes.get_mut(index).ok_or_else(|| format!("RangeError: mesh index {index} out of range"))?;
+        mesh.morph_weights = weights.clone();
+        if mesh.geometry.apply_morph_weights(&weights) {
+            mesh.bounds = mesh.geometry.bounds();
+        }
+        s.revision = revision();
+        Ok(())
+    }
+
+    pub fn play_animation(&mut self, id: SceneId, clip_name_or_idx: &str, looping: bool, speed: f32) -> Result<usize, String> {
+        let scene = self.scenes.get_mut(&id).ok_or_else(|| "InvalidStateError: scene does not exist".to_string())?;
+        let s = Arc::make_mut(scene);
+        let clip_index = if let Ok(i) = clip_name_or_idx.parse::<usize>() {
+            if i < s.animations.len() { i } else { return Err(format!("RangeError: animation index {i} out of range")); }
+        } else {
+            s.animations
+                .iter()
+                .position(|a| a.name == clip_name_or_idx)
+                .ok_or_else(|| format!("NotFoundError: animation '{clip_name_or_idx}' not found"))?
+        };
+        if let Some(st) = s.anim_states.iter_mut().find(|a| a.clip_index == clip_index) {
+            st.playing = true;
+            st.looping = looping;
+            st.speed = speed;
+            st.time = 0.0;
+        } else {
+            s.anim_states.push(AnimState { clip_index, time: 0.0, speed, looping, playing: true });
+        }
+        s.step_animations(0.0);
+        s.revision = revision();
+        Ok(clip_index)
+    }
+
+    pub fn stop_animation(&mut self, id: SceneId, clip_index: Option<usize>) -> Result<(), String> {
+        let scene = self.scenes.get_mut(&id).ok_or_else(|| "InvalidStateError: scene does not exist".to_string())?;
+        let s = Arc::make_mut(scene);
+        if let Some(ci) = clip_index {
+            s.anim_states.retain(|a| a.clip_index != ci);
+        } else {
+            s.anim_states.clear();
+        }
+        s.revision = revision();
+        Ok(())
+    }
+
+    pub fn step_animations(&mut self, id: SceneId, dt: f32) -> Result<bool, String> {
+        let scene = self.scenes.get_mut(&id).ok_or_else(|| "InvalidStateError: scene does not exist".to_string())?;
+        let s = Arc::make_mut(scene);
+        let changed = s.step_animations(dt);
+        s.revision = revision();
+        Ok(changed)
+    }
+
+    pub fn set_time(&mut self, id: SceneId, time: f32) -> Result<(), String> {
+        let scene = self.scenes.get_mut(&id).ok_or_else(|| "InvalidStateError: scene does not exist".to_string())?;
+        let s = Arc::make_mut(scene);
+        s.time = time;
+        s.revision = revision();
+        Ok(())
+    }
+
+    /// Decode an equirectangular `.hdr` (Radiance RGBE) or PNG/JPEG panorama into a prefiltered PMREM cubemap.
+    pub fn set_hdri(&mut self, id: u32, bytes: &[u8]) -> Result<(), String> {
+        let (w, h, px) = crate::hdri::decode_equirect(bytes)?;
+        let rev = revision();
+        let cube = crate::hdri::equirect_to_pmrem_cubemap(w, h, &px, 128, rev);
+        self.hdri_revision = rev;
+        self.hdris.insert(id, Arc::new(cube));
+        Ok(())
+    }
+
+    pub fn remove_hdri(&mut self, id: u32) {
+        if self.hdris.remove(&id).is_some() {
+            self.hdri_revision = revision();
+        }
+    }
+
+    pub fn has_hdri(&self, id: u32) -> bool {
+        self.hdris.contains_key(&id)
+    }
+
+    /// Register a custom WGSL fragment body (`fn fs_custom(in: VSOut, front_facing: bool) -> vec4<f32>`)
+    /// usable by any mesh material via `shaderId: id`.
+    pub fn register_shader(&mut self, id: u32, wgsl: String) -> Result<(), String> {
+        if wgsl.trim().is_empty() {
+            return Err("shader WGSL source cannot be empty".into());
+        }
+        let rev = revision();
+        self.shader_revision = rev;
+        self.custom_shaders.insert(id, (wgsl, rev));
+        Ok(())
+    }
+
+    pub fn remove_shader(&mut self, id: u32) {
+        if self.custom_shaders.remove(&id).is_some() {
+            self.shader_revision = revision();
+        }
     }
 
     pub fn set_mesh_instances(&mut self, id: SceneId, index: usize, instances_json: &str) -> Result<(), String> {

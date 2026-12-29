@@ -7,6 +7,7 @@ pub mod context;
 pub mod display;
 pub mod effects;
 pub mod gltf;
+pub mod hdri;
 pub mod renderer;
 pub mod scene3d;
 pub mod svg;
