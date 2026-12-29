@@ -7,18 +7,24 @@ import { zipStore, tarGz } from './archive.mjs';
 import { pngSize } from './icon.mjs';
 
 export const MAGIC = Buffer.from('RENDRAPP');
+export const BUNDLE_FILE = 'app.rdxapp';
 
-/** Append the bundle to a copy of the runtime (`[json][u64 LE length][RENDRAPP]`). */
-export async function packExecutable(runtimePath, bundle, outFile, target) {
-  const win = target ? target.platform === 'win32' : process.platform === 'win32';
-  let bytes = await readFile(runtimePath);
-  if (bytes.subarray(bytes.length - 8).equals(MAGIC)) {
+/** Strip any appended RENDRAPP bundle trailer from a runtime executable buffer. */
+export function stripTrailer(bytes) {
+  if (bytes.length >= 8 && bytes.subarray(bytes.length - 8).equals(MAGIC)) {
     const end = bytes.length - 16;
     if (end <= 0) throw new Error('Invalid runtime trailer: missing executable or length');
     const len = bytes.readBigUInt64LE(end);
     if (len === 0n || len >= BigInt(end)) throw new Error('Invalid runtime trailer: impossible bundle length');
-    bytes = bytes.subarray(0, end - Number(len));
+    return bytes.subarray(0, end - Number(len));
   }
+  return bytes;
+}
+
+/** Append the bundle to a copy of the runtime (`[json][u64 LE length][RENDRAPP]`). */
+export async function packExecutable(runtimePath, bundle, outFile, target) {
+  const win = target ? target.platform === 'win32' : process.platform === 'win32';
+  const bytes = stripTrailer(await readFile(runtimePath));
   const json = Buffer.from(JSON.stringify(bundle));
   const trailer = Buffer.alloc(16);
   trailer.writeBigUInt64LE(BigInt(json.length), 0);
@@ -56,21 +62,30 @@ export function macosPlist(project, version, { executable, iconName } = {}) {
   return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n${entries}\n</dict>\n</plist>\n`;
 }
 
-/** Create a fully formed .app bundle and return its executable and icon paths. */
+/** Create a fully formed .app bundle and return its executable, bundle, and icon paths.
+ *
+ * The Mach-O executable in `Contents/MacOS/` is written clean (without an appended bundle
+ * trailer) and the application bundle is stored in `Contents/Resources/app.rdxapp`, so
+ * `codesign --verify --strict` and Gatekeeper/notarization accept the bundle. */
 export async function writeMacApp({ appDir, project, version, runtime, bundle, target, icon, icns }) {
+  void target;
   const contents = path.join(appDir, 'Contents');
   const macos = path.join(contents, 'MacOS');
   const resources = path.join(contents, 'Resources');
   await mkdir(macos, { recursive: true });
   await mkdir(resources, { recursive: true });
   const executable = path.join(macos, project.name);
-  await packExecutable(runtime, bundle, executable, target);
+  const cleanRuntime = stripTrailer(await readFile(runtime));
+  await writeFile(executable, cleanRuntime);
+  await chmod(executable, 0o755);
+  const bundlePath = path.join(resources, BUNDLE_FILE);
+  await writeFile(bundlePath, JSON.stringify(bundle));
   const iconName = `${project.name}.icns`;
   await writeFile(path.join(resources, iconName), icns);
   await writeFile(path.join(contents, 'Info.plist'), macosPlist(project, version, { executable: project.name, iconName }));
   await writeFile(path.join(contents, 'PkgInfo'), 'APPLRNDX');
   if (icon && icon.ext === '.icns') await copyFile(icon.path, path.join(resources, iconName));
-  return { executable, iconPath: path.join(resources, iconName), appDir };
+  return { executable, bundlePath, iconPath: path.join(resources, iconName), appDir };
 }
 
 /** Recursively collect files below `dir` as ZIP entries with POSIX-relative names. */

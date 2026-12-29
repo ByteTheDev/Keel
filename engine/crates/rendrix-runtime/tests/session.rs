@@ -469,3 +469,35 @@ fn the_system_appearance_reaches_styles_and_script() {
     }
     assert_eq!(eval(&mut s, "[seen, gone, light]"), "[[true,false],0,true]");
 }
+
+#[test]
+fn mousedown_reports_click_count_and_wheel_fires_scroll_event() {
+    let mut s = session(
+        PAGE,
+        "globalThis.downs = [];
+         globalThis.ups = [];
+         globalThis.scrolls = [];
+         const btn = document.getElementById('a');
+         btn.addEventListener('mousedown', e => downs.push(e.detail));
+         btn.addEventListener('mouseup', e => ups.push(e.detail));
+         const list = document.getElementById('list');
+         list.addEventListener('scroll', () => scrolls.push(list.scrollTop));",
+    );
+    let (bx, by) = center(&mut s, "#a");
+    for _ in 0..3 {
+        s.pointer_down(bx, by, 0);
+        s.pointer_up(bx, by, 0);
+    }
+    assert_eq!(eval(&mut s, "downs"), "[1,2,3]", "rapid clicks increment mousedown.detail");
+    assert_eq!(eval(&mut s, "ups"), "[1,2,3]", "mouseup.detail matches click count");
+
+    // Clicking at a different position resets the click count to 1.
+    s.pointer_down(bx + 20.0, by, 0);
+    s.pointer_up(bx + 20.0, by, 0);
+    assert_eq!(eval(&mut s, "downs"), "[1,2,3,1]");
+
+    // Wheel scrolling dispatches a `scroll` event on the scrolled container.
+    let (lx, ly) = center(&mut s, "#list");
+    s.wheel(lx, ly, 0.0, 40.0);
+    assert_eq!(eval(&mut s, "scrolls"), "[40]");
+}
