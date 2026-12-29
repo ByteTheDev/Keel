@@ -55,6 +55,20 @@
       "file": "project.md"
     },
     {
+      "id": "troubleshooting",
+      "title": "Troubleshooting",
+      "group": "Start",
+      "summary": "Diagnose installation, builds, rendering and permissions.",
+      "sections": [
+        "Installation and runtime",
+        "Build and type errors",
+        "Blank window or unexpected layout",
+        "Permissions and data",
+        "Headless runs and packaging"
+      ],
+      "file": "troubleshooting.md"
+    },
+    {
       "id": "design",
       "title": "Designing apps",
       "group": "Start",
@@ -141,6 +155,41 @@
         "Permissions at run time"
       ],
       "file": "javascript.md"
+    },
+    {
+      "id": "adapters",
+      "title": "Framework adapters",
+      "group": "Reference",
+      "summary": "Use React, Solid or Vue with the Rendrix DOM.",
+      "sections": [
+        "Choose an adapter",
+        "Run an example from a checkout",
+        "JSX and updates"
+      ],
+      "file": "adapters.md"
+    },
+    {
+      "id": "storage",
+      "title": "Storage",
+      "group": "Reference",
+      "summary": "Persist application data and understand storage limits.",
+      "sections": [
+        "Save and restore a setting",
+        "Location and quota",
+        "Database and credentials"
+      ],
+      "file": "storage.md"
+    },
+    {
+      "id": "native-modules",
+      "title": "Native modules",
+      "group": "Reference",
+      "summary": "Develop and use trusted native modules.",
+      "sections": [
+        "Create and inspect a module",
+        "Use and distribute"
+      ],
+      "file": "native-modules.md"
     },
     {
       "id": "native-api",

@@ -55,7 +55,7 @@ jobs:
             serial=""
             if [ "${{ runner.os }}" = "Linux" ]; then serial="-- --test-threads=1"; fi
           else
-            pkgs="-p rendrix-css -p rendrix-dom -p rendrix-layout -p rendrix-media -p rendrix-web"
+            pkgs="-p rendrix-css -p rendrix-dom -p rendrix-layout -p rendrix-media -p rendrix-web -p rendrix-compile"
             serial=""
           fi
           cargo test --manifest-path engine/Cargo.toml $pkgs $serial

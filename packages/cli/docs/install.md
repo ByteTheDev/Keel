@@ -60,7 +60,7 @@ architectures. There, build the runtime from the repository and point `RENDRIX_R
 | The runtime needs `libasound.so.2` | `sudo apt-get install libasound2` (`libasound2t64` on newer releases) |
 | The runtime is damaged, or its version differs from the CLI's | Reinstall the package |
 
-Yarn 2+ can hold back packages published in the last day (`npmMinimalAgeGate`), which includes a new runtime.
+More in [Troubleshooting](troubleshooting.md). Yarn 2+ can hold back packages published in the last day (`npmMinimalAgeGate`), which includes a new runtime.
 
 ## MCP server
 
