@@ -148,6 +148,9 @@ struct FontDbLoad {
 /// overlaps DOM parse + JS evaluation on the startup path; `ensure_loaded` joins it before
 /// the first font use. Nothing outside `TextSystem` can observe the difference.
 enum FontState {
+    /// Do not scan or spawn a font loader thread unless text shaping is actually requested.
+    #[cfg(not(target_arch = "wasm32"))]
+    Deferred,
     Loading(std::sync::mpsc::Receiver<FontDbLoad>),
     Loaded,
 }
@@ -331,6 +334,35 @@ impl TextSystem {
         Self::with_font_cache(font_cache_location())
     }
 
+    /// Create a [`TextSystem`] that performs zero upfront work (no background thread, no font scan,
+    /// no disk cache read) until text shaping or font lookup is actually requested. Used by
+    /// headless script and backend service runtimes that do not render UI.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn new_deferred() -> Self {
+        let fonts = FontSystem::new_with_locale_and_db("en-US".to_string(), fontdb::Database::new());
+        TextSystem {
+            fonts,
+            font_state: FontState::Deferred,
+            swash: SwashCache::new(),
+            cache: HashMap::default(),
+            templates: rendrix_layout::IdMap::default(),
+            clock: 0,
+            installed: HashSet::new(),
+            shape_count: 0,
+            rewrap_count: 0,
+            cache_hits: 0,
+            shape_nanos: 0,
+            rewrap_nanos: 0,
+            font_revision: 1,
+            given: ShapedText::default(),
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn new_deferred() -> Self {
+        Self::new()
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     fn with_font_cache(cache: Option<std::path::PathBuf>) -> Self {
         let locale = sys_locale::get_locale().unwrap_or_else(|| "en-US".to_string());
@@ -353,15 +385,22 @@ impl TextSystem {
     /// Idempotent; every `fonts`/`installed` consumer calls it first.
     fn ensure_loaded(&mut self) {
         let state = std::mem::replace(&mut self.font_state, FontState::Loaded);
-        let FontState::Loading(rx) = state else { return };
-        let load = match rx.recv() {
-            Ok(load) => load,
-            Err(_) => {
-                // The loader thread died (never expected). Fall back to a synchronous
-                // load so a font-DB failure can never take the engine down.
+        let load = match state {
+            FontState::Loaded => return,
+            #[cfg(not(target_arch = "wasm32"))]
+            FontState::Deferred => {
                 let locale = sys_locale::get_locale().unwrap_or_else(|| "en-US".to_string());
                 load_font_db(&locale, font_cache_location().as_deref())
             }
+            FontState::Loading(rx) => match rx.recv() {
+                Ok(load) => load,
+                Err(_) => {
+                    // The loader thread died (never expected). Fall back to a synchronous
+                    // load so a font-DB failure can never take the engine down.
+                    let locale = sys_locale::get_locale().unwrap_or_else(|| "en-US".to_string());
+                    load_font_db(&locale, font_cache_location().as_deref())
+                }
+            },
         };
         self.fonts = FontSystem::new_with_locale_and_db(load.locale, load.db);
         self.installed = build_installed(&self.fonts);
