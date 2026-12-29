@@ -1978,6 +1978,121 @@ fn scene3d_set_texture_reaches_the_gpu_texture_store() {
     assert!(!r.engine.borrow().display_list().scenes.as_ref().unwrap().has_scene_texture(9));
 }
 
+#[test]
+fn scene3d_gpu_host_preserves_full_pbr_incremental_updates_and_raycasting() {
+    let mut r = rt("<canvas id=c data-3d width=400 height=300></canvas><canvas id=tex width=16 height=16></canvas>");
+    let canvas_id = r.engine.borrow().doc.get_element_by_id("c").unwrap() as u64;
+    run(
+        &mut r,
+        "const t = Rendrix3D.createProceduralTexture('tiles', { size: 32, cells: 2 });
+         RendrixScene.setTexture(10, t.albedo, t.width, t.height);
+         RendrixScene.setTexture(11, t.normal, t.width, t.height);
+         RendrixScene.setTextureFromCanvas(12, 'tex');
+         globalThis.sc = RendrixScene.createScene('c', {
+           camera: { fovY: 45, position: [0, 0, 6], lookAt: [0, 0, 0] },
+           environment: 'daylight',
+           shadows: { enabled: true, mapSize: 1024, radius: 2.0 },
+           fog: { mode: 'exp2', color: [0.7, 0.8, 0.9], density: 0.02 },
+           post: { toneMapping: 'aces', exposure: 1.1, bloom: { enabled: true, threshold: 1.0, intensity: 0.5 } },
+           meshes: [
+             { name: 'hero', geo: { kind: 'torus' }, material: { color: [1, 0.8, 0.4, 1], metal: 0.95, rough: 0.15, clearcoat: 0.8, normalMap: 11 }, transform: { pos: [0, 0, 0] } }
+           ],
+           lights: [
+             { kind: 'dir', dir: [0, -1, -1], intensity: 2.0 },
+             { kind: 'spot', pos: [0, 4, 2], dir: [0, -1, 0], intensity: 2.5, range: 12 }
+           ]
+         });
+         globalThis.hitBefore = sc.raycast([0, 0, 6], [0, 0, -1]);
+         sc.setMeshTransform(0, { pos: [0, 0, 2] });
+         globalThis.addedIdx = sc.addCapsule({ name: 'cap', pos: [0, 0, 0] });
+         sc.setCamera({ position: [0, 0, 7] });
+         globalThis.hitAfter = sc.raycastScreen(0.5, 0.5);
+         sc.setEnvironment('sunset');
+         sc.setPost({ toneMapping: 'agx', bloom: false });",
+    );
+    let e = r.engine.borrow();
+    let store = e.display_list().scenes.as_ref().unwrap();
+    let scene = store.get(canvas_id).expect("GPU scene stored");
+    assert!(scene.shadows.enabled, "shadows must survive JS -> GPU");
+    assert!(scene.environment.skybox, "environment preset must survive JS -> GPU");
+    assert_eq!(scene.meshes.len(), 2, "addCapsule appended cleanly");
+    assert!((scene.meshes[0].material.metallic - 0.95).abs() < 1e-5, "metal must survive");
+    assert!((scene.meshes[0].material.roughness - 0.15).abs() < 1e-5, "rough must survive");
+    assert!((scene.meshes[0].material.clearcoat - 0.8).abs() < 1e-5, "clearcoat must survive");
+    assert_eq!(scene.meshes[0].material.normal_texture_id, Some(11), "normalMap must survive");
+    assert!(store.has_scene_texture(12), "setTextureFromCanvas must stage texture");
+    assert_eq!(scene.camera.position.z, 7.0, "incremental setCamera must update GPU scene");
+    drop(e);
+    assert_eq!(s(&mut r, "addedIdx"), "1");
+    assert_eq!(s(&mut r, "hitAfter.length >= 2"), "true", "raycastScreen hits both front torus and rear capsule");
+    assert_eq!(s(&mut r, "hitAfter[0].name + ',' + hitAfter[1].name"), "hero,cap", "hits sorted front-to-back");
+}
+
+#[test]
+fn scene3d_hierarchy_animations_morphs_hdri_custom_shader_and_particles() {
+    let mut r = rt("<canvas id=c data-3d width=320 height=240></canvas>");
+    let canvas_id = r.engine.borrow().doc.get_element_by_id("c").unwrap() as u64;
+    run(
+        &mut r,
+        r##"
+        // Synthesize a tiny valid 4x2 Radiance RGBE .hdr buffer in JS.
+        const hdrHeader = "#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 2 +X 4\n";
+        const hdrBytes = new Uint8Array(hdrHeader.length + 4 * 2 * 4);
+        for (let i = 0; i < hdrHeader.length; i++) hdrBytes[i] = hdrHeader.charCodeAt(i);
+        for (let i = hdrHeader.length; i < hdrBytes.length; i += 4) {
+            hdrBytes[i] = 200; hdrBytes[i + 1] = 160; hdrBytes[i + 2] = 90; hdrBytes[i + 3] = 129;
+        }
+        RendrixScene.setHdri(3, hdrBytes);
+        RendrixScene.registerShader(7, "fn fs_custom(in: VSOut, front_facing: bool) -> vec4<f32> { return vec4<f32>(mesh.user_u[0].rgb, 1.0); }");
+
+        globalThis.sc = RendrixScene.createScene('c', {
+            camera: { fovY: 45, position: [0, 1, 6], lookAt: [0, 0, 0] },
+            environment: { hdriId: 3, intensity: 1.2, skybox: true, rotationDeg: 45 },
+            shadows: { enabled: true, cascades: 3, spot: true },
+            post: { toneMapping: 'aces', ssao: { enabled: true, radius: 0.5, intensity: 1.3 } },
+            meshes: [
+                { name: 'rig', geo: { kind: 'empty' }, transform: { pos: [0, 0, 0] } },
+                { name: 'glass', parent: 0, geo: { kind: 'sphere' },
+                  material: { color: [1, 1, 1, 1], transmission: 0.9, ior: 1.52, thickness: 0.8, attenuationColor: [0.8, 0.95, 1.0], shaderId: 7, shaderUniforms: [[0.2, 0.8, 1.0, 1.0]] },
+                  transform: { pos: [1, 0, 0] } }
+            ],
+            animations: [
+                { name: 'move_rig', channels: [{ targetMesh: 0, path: 'translation', times: [0, 1], values: [0, 0, 0, 2, 0, 0] }] }
+            ]
+        });
+        globalThis.groupIdx = sc.addGroup({ name: 'extra_group', pos: [0, 2, 0] });
+        sc.setMeshParent(1, 0);
+        sc.setTime(1.5);
+        globalThis.clips = sc.getAnimations();
+        sc.playAnimation('move_rig', { loop: true, speed: 1.0 });
+        globalThis.stepped = sc.stepAnimations(0.5);
+
+        globalThis.ps = Rendrix3D.createParticleSystem(sc, { origin: [0, 0, 0], rate: 50, maxCount: 40, prewarm: 0.5 });
+        ps.burst(5);
+        ps.update(0.05);
+        "##,
+    );
+    let e = r.engine.borrow();
+    let store = e.display_list().scenes.as_ref().unwrap();
+    assert!(store.has_hdri(3), "HDRI cubemap must be staged in SceneStore");
+    let scene = store.get(canvas_id).expect("GPU scene stored");
+    assert_eq!(scene.environment.hdri_id, Some(3));
+    assert_eq!(scene.shadows.cascades, 3);
+    assert!(scene.shadows.spot);
+    assert!(scene.post.ssao_enabled);
+    assert!((scene.time - 2.0).abs() < 1e-4, "setTime(1.5) + stepAnimations(0.5) should advance scene.time to 2.0, got {}", scene.time);
+    assert_eq!(scene.meshes[1].parent, Some(0));
+    assert!((scene.meshes[1].material.transmission - 0.9).abs() < 1e-4);
+    assert_eq!(scene.meshes[1].material.shader_id, Some(7));
+    // After stepping 0.5s of [0 -> 2], rig pos.x should be ~1.0!
+    assert!((scene.meshes[0].local_pos.x - 1.0).abs() < 1e-3, "animation should have moved rig to x=1.0, got {}", scene.meshes[0].local_pos.x);
+    drop(e);
+    assert_eq!(s(&mut r, "clips.length"), "1");
+    assert_eq!(s(&mut r, "clips[0].name"), "move_rig");
+    assert_eq!(s(&mut r, "stepped"), "true");
+    assert_eq!(s(&mut r, "ps.count > 0"), "true", "particle system should emit live particles");
+}
+
 // ----- notifications, global shortcuts, tray -----------------------------------------------------
 
 use crate::desktop::{DesktopEvent, NotificationEventKind};
@@ -2753,7 +2868,7 @@ fn workers_can_format_with_intl() {
 
 #[test]
 fn overlapping_document_ids_do_not_share_draws_or_scene_lifetimes() {
-    let html = "<canvas id=c width=8 height=8></canvas><rendrix-scene id=s></rendrix-scene>";
+    let html = "<canvas id=c width=8 height=8></canvas><rendrix-scene id=s></rendrix-scene><canvas id=s2 width=8 height=8></canvas>";
     let mut a = rt(html);
     let mut b = rt(html);
     for (r, color) in [(&mut a, "red"), (&mut b, "blue")] {
@@ -2769,21 +2884,28 @@ fn overlapping_document_ids_do_not_share_draws_or_scene_lifetimes() {
             const desc = Rendrix3D.createBoxScene({{}});
             desc.meshes[0].material.textureId = 7;
             globalThis.scene = RendrixScene.createScene('s', desc);
+            globalThis.cpuScene = RendrixScene.createScene('s2', Rendrix3D.createBoxScene({{}}));
             RendrixScene.setTexture(7,new Uint8Array([1,2,3,255]),1,1);
         "#
             ),
         );
         r.engine.borrow_mut().update(0.0);
     }
+    let c_id = |r: &JsRuntime| r.engine.borrow().doc.get_element_by_id("c").unwrap();
     let id = |r: &JsRuntime| r.engine.borrow().doc.get_element_by_id("s").unwrap() as u64;
+    let cpu_id = |r: &JsRuntime| r.engine.borrow().doc.get_element_by_id("s2").unwrap() as u32;
+    assert_eq!(c_id(&a), c_id(&b));
     assert_eq!(id(&a), id(&b));
+    assert_eq!(cpu_id(&a), cpu_id(&b));
     let left = crate::canvas_ops::take_canvas_uploads(&a.engine.borrow());
-    assert_eq!(&left[0].rgba[..4], &[255, 0, 0, 255]);
-    run(&mut a, "scene.remove(); RendrixScene.deleteTexture(7);");
+    let left_c = left.iter().find(|u| u.node == c_id(&a)).expect("canvas c upload");
+    assert_eq!(&left_c.rgba[..4], &[255, 0, 0, 255]);
+    run(&mut a, "scene.remove(); cpuScene.remove(); RendrixScene.deleteTexture(7);");
     drop(a);
     let right = crate::canvas_ops::take_canvas_uploads(&b.engine.borrow());
-    assert_eq!(left[0].node, right[0].node);
-    assert_eq!(&right[0].rgba[..4], &[0, 0, 255, 255]);
+    let right_c = right.iter().find(|u| u.node == c_id(&b)).expect("canvas c upload");
+    assert_eq!(left_c.node, right_c.node);
+    assert_eq!(&right_c.rgba[..4], &[0, 0, 255, 255]);
     let engine = b.engine.borrow();
     let store = engine.display_list().scenes.as_ref().unwrap();
     assert_eq!(
@@ -2791,7 +2913,8 @@ fn overlapping_document_ids_do_not_share_draws_or_scene_lifetimes() {
         Some(7)
     );
     assert!(store.has_scene_texture(7));
-    assert!(engine.canvas_scenes.contains_key(&(id(&b) as u32)));
+    assert!(!engine.canvas_scenes.contains_key(&(id(&b) as u32)), "<rendrix-scene> stays strictly on the GPU store");
+    assert!(engine.canvas_scenes.contains_key(&cpu_id(&b)), "plain <canvas> 3D scene keeps its CPU lifetime");
 }
 
 #[test]
