@@ -263,3 +263,31 @@ test('the process APIs are declared, so a typed program passes the type check', 
     await assert.rejects(buildEntry(path.join(s.dir, 'wrong.ts'), { typecheck: true }), /wrong\.ts/);
   } finally { s.remove(); }
 });
+
+test('scripts are compiled natively, with npm packages, node: modules and a Node-style process', { skip }, () => {
+  const s = sandbox({
+    'lib/shared.ts': 'export const shared: string = "outside"',
+    'app/node_modules/cj/package.json': '{"name":"cj","main":"index.js"}',
+    'app/node_modules/cj/index.js': 'exports.hi = () => "cjs";',
+    'app/main.ts': `
+      import { shared } from '../lib/shared';
+      import { hi } from 'cj';
+      import path from 'node:path';
+      import fs from 'node:fs';
+      enum E { A = 7 }
+      console.log(shared, hi(), path.basename('/a/b.txt'), E.A, typeof WebAssembly);
+      console.log((1234.5).toLocaleString('de-DE'), process.argv.slice(2).join());
+      try { fs.writeFileSync('../escaped', 'x'); console.log('wrote outside') } catch { console.log('outside denied') }
+      process.stdout.write('end');
+      process.exitCode = 6;
+    `,
+    'app/syntax.ts': '\nconst x: number = ;',
+  });
+  try {
+    const app = path.join(s.dir, 'app');
+    const r = spawnSync(process.execPath, [bin, 'run', 'main.ts', 'x', '-A', 'y'], { cwd: app, env: s.env, encoding: 'utf8' });
+    assert.equal(r.stdout, 'outside cjs b.txt 7 object\n1.234,5 x,y\noutside denied\nend', r.stderr);
+    assert.equal(r.status, 6);
+    assert.match(s.run(['app/syntax.ts']).stderr, /syntax\.ts:2:\d+:/);
+  } finally { s.remove(); }
+});

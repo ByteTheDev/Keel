@@ -1,6 +1,6 @@
-// `rendrix run <file>`: run one script or HTML file, no project needed. This module decides what
-// the program needs (streams only, or a window), builds it once and caches the result, so a
-// second launch never loads the compiler.
+// `rendrix run <file>`: run one script or HTML file, no project needed. A command-line script goes
+// straight to the runtime, which compiles it natively; TypeScript is not loaded. A program with a
+// user interface (or `--typecheck`) is bundled here once and cached.
 
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -11,10 +11,14 @@ import { cacheDir, writeAtomic } from '../cache.mjs';
 import { VERSION, execRuntime, hostRuntime } from '../runtime.mjs';
 import { currentTarget } from './target.mjs';
 
-export const SCRIPT_EXTENSIONS = ['.ts', '.tsx', '.mts', '.js', '.jsx', '.mjs'];
+export const SCRIPT_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'];
+/** What the runtime compiles and runs by itself. */
+const NATIVE_EXTENSIONS = ['.ts', '.mts', '.cts', '.js', '.mjs', '.cjs'];
+/** Nothing matching this can use the UI, so the slower, exact check is not needed. */
+const UI_HINT = /\b(document|window|customElements|requestAnimationFrame|getComputedStyle|matchMedia|HTMLElement|Image|alert)\b|['"]rendrix['"]/;
 const ENTRY_EXTENSIONS = [...SCRIPT_EXTENSIONS, '.html', '.htm', '.rdxapp'];
 
-const PERMISSION_FLAGS = ['--allow-read', '--allow-write', '--allow-net', '--allow-env', '--allow-run'];
+const PERMISSION_FLAGS = ['--allow-read', '--allow-write', '--allow-net', '--allow-server', '--allow-env', '--allow-run', '--allow-process', '--allow-db'];
 const SWITCHES = { '--headless': 'headless', '--window': 'window', '--typecheck': 'typecheck', '--no-cache': 'noCache', '--devtools': 'devtools', '--no-typecheck': null, '--check-js': 'checkJs', '--allow-all': 'allowAll', '-A': 'allowAll' };
 const VALUES = ['--screenshot', '--script', '--inspect', '--size', '--scale', '--devtools-port', '--runtime'];
 /** Flags that only the full headless renderer can serve. */
@@ -26,14 +30,21 @@ const RENDERED = ['--screenshot', '--script', '--inspect'];
  * to the program.
  */
 export function parseRun(argv) {
-  const out = { entry: null, scriptArgs: [], flags: {}, values: {}, permissions: {}, unknown: [] };
+  const out = { entry: null, scriptArgs: [], flags: {}, values: {}, permissions: {}, allow: [], unknown: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--') { out.scriptArgs.push(...argv.slice(i + 1)); break; }
     const eq = a.startsWith('--') ? a.indexOf('=') : -1;
     const name = eq > 0 ? a.slice(0, eq) : a;
-    if (PERMISSION_FLAGS.includes(name)) out.permissions[name.slice('--allow-'.length)] = eq > 0 ? a.slice(eq + 1).split(',').filter(Boolean) : true;
-    else if (Object.hasOwn(SWITCHES, a)) { if (SWITCHES[a]) out.flags[SWITCHES[a]] = true; }
+    if (PERMISSION_FLAGS.includes(name)) {
+      const kind = name === '--allow-process' ? 'run' : name.slice('--allow-'.length);
+      out.permissions[kind] = eq > 0 ? a.slice(eq + 1).split(',').filter(Boolean) : true;
+      out.allow.push(a);
+    }
+    else if (Object.hasOwn(SWITCHES, a)) {
+      if (SWITCHES[a]) out.flags[SWITCHES[a]] = true;
+      if (SWITCHES[a] === 'allowAll') out.allow.push('--allow-all');
+    }
     else if (VALUES.includes(name)) {
       const value = eq > 0 ? a.slice(eq + 1) : argv[++i];
       if (value === undefined) throw new BuildError(`${name} needs a value`);
@@ -75,10 +86,11 @@ function isProjectEntry(entry) {
 /** `--allow-*` flags as the bundle's permission block; nothing is granted without one. */
 export function permissionsFrom(granted, all = false, cwd = process.cwd()) {
   const root = path.parse(cwd).root;
-  const paths = v => (v === true ? [root] : v.map(p => path.resolve(cwd, p)));
+  const paths = v => (v === true ? [cwd] : v.map(p => path.resolve(cwd, p)));
   const names = v => (v === true ? ['*'] : v);
   const out = {};
-  const g = all ? { read: true, write: true, net: true, env: true, run: true } : granted;
+  // --allow-all reads everywhere but writes only within the working directory.
+  const g = all ? { read: [root], write: true, net: true, env: true, run: true, db: true } : granted;
   if (g.read) out.fs_read = paths(g.read);
   if (g.write) out.fs_write = paths(g.write);
   if (g.net) {
@@ -86,12 +98,14 @@ export function permissionsFrom(granted, all = false, cwd = process.cwd()) {
     if (g.net === true) out.network_server = true;
     else out.network_allowlist = g.net;
   }
+  if (g.server) out.network_server = true;
+  if (g.db) out.db = true;
   if (g.env) { out.env_read = names(g.env); out.env_write = names(g.env); }
   if (g.run) {
     out.process = true;
     if (g.run !== true) out.process_allowlist = g.run;
   }
-  if (all) { out.db = true; out.keychain = true; out.notifications = true; }
+  if (all) { out.keychain = true; out.notifications = true; }
   return out;
 }
 
@@ -144,6 +158,21 @@ export function runtimeArgs(bundle, { ui, html }, { flags, values, scriptArgs })
   return args;
 }
 
+/** Whether the runtime can compile and run `file` by itself: a script with no user interface. */
+export async function runsNatively(file, { flags, values }) {
+  if (!NATIVE_EXTENSIONS.includes(path.extname(file).toLowerCase())) return false;
+  if (flags.window || flags.devtools || flags.typecheck || flags.checkJs || values['--devtools-port'] !== undefined) return false;
+  if (RENDERED.some(f => values[f] !== undefined)) return false;
+  const source = readFileSync(file, 'utf8');
+  if (!UI_HINT.test(source)) return true;
+  const { usesUi } = await import('./build.mjs');
+  return !usesUi(source, file);
+}
+
+export function nativeArgs(file, { flags, allow, scriptArgs }) {
+  return ['script', file, ...allow, ...(flags.noCache ? ['--no-cache'] : []), ...(scriptArgs.length ? ['--', ...scriptArgs] : [])];
+}
+
 export async function runFile(request) {
   const file = path.resolve(request.entry);
   if (request.flags.headless && request.flags.window) throw new BuildError('--headless and --window contradict each other');
@@ -153,6 +182,7 @@ export async function runFile(request) {
     if (Object.keys(request.permissions).length || request.flags.allowAll) throw new BuildError('a built .rdxapp carries its own permissions; --allow-* does not apply');
     return execRuntime(runtime, runtimeArgs(file, { ui: true, html: false }, request));
   }
+  if (await runsNatively(file, request)) return execRuntime(runtime, nativeArgs(file, request));
   const permissions = permissionsFrom(request.permissions, request.flags.allowAll);
   const built = await prepare(file, { permissions, typecheck: request.flags.typecheck || request.flags.checkJs, cache: !request.flags.noCache });
   return execRuntime(runtime, runtimeArgs(built.bundle, { ui: built.ui, html: /\.html?$/i.test(file) }, request));

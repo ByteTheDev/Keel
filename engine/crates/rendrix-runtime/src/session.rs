@@ -267,7 +267,7 @@ impl Session {
     pub fn new_script(bundle: &AppBundle) -> Result<Session, String> {
         let doc = rendrix_dom::Document::parse(&bundle.html);
         let engine = Rc::new(RefCell::new(Engine::with_document_deferred_fonts(doc, bundle.asset_provider())));
-        let mut js = JsRuntime::new_with_engine_in_memory(engine.clone(), &bundle.name, bundle.permissions(), |host| app_engine(bundle, host)).map_err(|e| e.to_string())?;
+        let mut js = JsRuntime::new_with_profile(engine.clone(), &bundle.name, bundle.permissions(), false, rendrix_js::RuntimeProfile::Full, |host| app_engine(bundle, host)).map_err(|e| e.to_string())?;
         if bundle.permissions.max_execution_ms.is_none() {
             js.set_task_budget(std::time::Duration::from_secs(100 * 365 * 24 * 3600));
         }

@@ -17,7 +17,8 @@ const target = resolveTarget(process.argv[2] || fail('usage: build-mobile-runtim
 const underscored = target.triple.replaceAll('-', '_');
 const upper = underscored.toUpperCase();
 const env = { ...process.env };
-const manifest = ['--release', '-p', 'rendrix-runtime', '--target', target.triple, '--manifest-path', path.join(root, 'engine', 'Cargo.toml')];
+// Mobile applications ship built bundles, so the script compiler is left out.
+const manifest = ['--no-default-features', '--features', 'wasm', '--release', '-p', 'rendrix-runtime', '--target', target.triple, '--manifest-path', path.join(root, 'engine', 'Cargo.toml')];
 let args;
 
 function findNdk() {
