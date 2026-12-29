@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Bump whenever transpilation output semantics change so stale cache entries
 /// are automatically ignored without requiring manual cache clearing.
-pub const CACHE_SCHEMA_VERSION: &str = "rendrix-compile/v1.1-oxc-0.165";
+pub const CACHE_SCHEMA_VERSION: &str = "rendrix-compile/v1.2-oxc-0.165";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CachedTransform {
@@ -86,6 +86,7 @@ impl CompileCache {
         jsx_import_source: &str,
         rel_source_name: &str,
         treat_as_cjs_hint: bool,
+        emit_source_maps: bool,
         source: &str,
     ) -> String {
         let mut h = Sha256::new();
@@ -97,7 +98,7 @@ impl CompileCache {
         h.update(b"\0");
         h.update(rel_source_name.as_bytes());
         h.update(b"\0");
-        h.update([u8::from(treat_as_cjs_hint)]);
+        h.update([u8::from(treat_as_cjs_hint), u8::from(emit_source_maps)]);
         h.update(b"\0");
         h.update(source.as_bytes());
         let digest = h.finalize();

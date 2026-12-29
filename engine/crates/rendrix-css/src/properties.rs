@@ -61,6 +61,48 @@ pub fn is_font_size_property(name: &str) -> bool {
     matches!(name, "font-size" | "font")
 }
 
+/// Extract and apply only `font-size` from a `font` shorthand (used in cascade Pass 1 so `em`
+/// lengths see the right font size, while Pass 2 applies `font-style`, `font-weight`,
+/// `font-family`, and `line-height` in full cascade order alongside their longhands).
+pub fn apply_font_size_only(style: &mut ComputedStyle, parent: &ComputedStyle, value: &str, sc: &StyleContext) -> bool {
+    let v = value.trim();
+    match v.to_ascii_lowercase().as_str() {
+        "inherit" | "unset" => {
+            style.font_size = parent.font_size;
+            return true;
+        }
+        "initial" => {
+            style.font_size = 16.0;
+            return true;
+        }
+        _ => {}
+    }
+    let mut pcx = LengthContext::new(parent.font_size, sc.root_font_size, sc.viewport_w, sc.viewport_h);
+    pcx.container_w = sc.container_basis.0.unwrap_or(sc.viewport_w);
+    pcx.container_h = sc.container_basis.1.unwrap_or(sc.viewport_h);
+    pcx.vertical = style.writing_mode.is_vertical();
+    let toks = split_ws(v);
+    let mut i = 0;
+    while i < toks.len() {
+        let t = &toks[i];
+        if FontStyle::parse(t).is_some_and(|s| s != FontStyle::Normal) {
+        } else if parse_font_weight(t, parent.font_weight).is_some() && !t.eq_ignore_ascii_case("normal") {
+        } else if matches!(t.to_ascii_lowercase().as_str(), "normal" | "small-caps") {
+        } else {
+            break;
+        }
+        i += 1;
+    }
+    let Some(size_tok) = toks.get(i) else { return false };
+    if toks.get(i + 1).is_none() {
+        return false;
+    }
+    let size_s = size_tok.split_once('/').map_or(size_tok.as_str(), |(a, _)| a);
+    let Some(size) = parse_font_size(size_s, &pcx, parent.font_size) else { return false };
+    style.font_size = size;
+    true
+}
+
 /// Properties the cascade applies before all others: later values are computed against them.
 pub fn is_early_property(name: &str) -> bool {
     is_font_size_property(name) || matches!(name, "color" | "accent-color" | "writing-mode" | "direction")
@@ -94,6 +136,7 @@ pub fn is_inherited_property(name: &str) -> bool {
             | "direction"
             | "text-transform"
             | "white-space"
+            | "word-break"
             | "text-wrap"
             | "text-wrap-style"
             | "text-wrap-mode"
@@ -239,21 +282,40 @@ pub fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name
     }
     if let Some(sides) = logical_sides(name) {
         // `margin-inline: 8px 16px` → margin-left / margin-right, and so on. One value sets both
-        // sides; two set start then end. Parse every part first so a bad value changes nothing.
+        // sides; two set start then end. Parse every part first so a bad value changes nothing,
+        // without cloning the entire `ComputedStyle`.
         let parts = split_ws(value);
-        let vals: Vec<&str> = match (sides.len(), parts.len()) {
-            (1, 1) => vec![parts[0].as_str()],
-            (2, 1) => vec![parts[0].as_str(), parts[0].as_str()],
-            (2, 2) => vec![parts[0].as_str(), parts[1].as_str()],
+        let vals: [&str; 2] = match (sides.len(), parts.len()) {
+            (1, 1) => [parts[0].as_str(), ""],
+            (2, 1) => [parts[0].as_str(), parts[0].as_str()],
+            (2, 2) => [parts[0].as_str(), parts[1].as_str()],
             _ => return false,
         };
-        let mut trial = style.clone();
-        for (side, v) in sides.iter().zip(vals) {
-            if apply_inner(&mut trial, parent, side, v, &lcx_own, &lcx_parent).is_none() {
-                return false;
+        let mut parsed = [Dim::Auto; 2];
+        for (idx, (&side, &v)) in sides.iter().zip(vals.iter()).enumerate() {
+            let d = if side.starts_with("padding") {
+                match non_negative(match parse_length(v, &lcx_own) { Some(x) => x, None => return false }) {
+                    Some(x) if !matches!(x, Dim::Auto) => x,
+                    _ => return false,
+                }
+            } else {
+                match parse_length(v, &lcx_own) {
+                    Some(x) => x,
+                    None => return false,
+                }
+            };
+            parsed[idx] = d;
+        }
+        for (idx, &side) in sides.iter().enumerate() {
+            let i = ["top", "right", "bottom", "left"].iter().position(|n| side.ends_with(n)).unwrap_or(0);
+            if side.starts_with("margin") {
+                style.margin[i] = parsed[idx];
+            } else if side.starts_with("padding") {
+                style.padding[i] = parsed[idx];
+            } else {
+                style.inset[i] = parsed[idx];
             }
         }
-        *style = trial;
         return true;
     }
     apply_inner(style, parent, name, value, &lcx_own, &lcx_parent).is_some()
@@ -411,13 +473,47 @@ fn copy_property(dst: &mut ComputedStyle, src: &ComputedStyle, name: &str) -> bo
         "max-width" => cp!(max_width),
         "max-height" => cp!(max_height),
         "aspect-ratio" => cp!(aspect_ratio),
+        "inset" => cp!(inset),
         "margin" => cp!(margin),
+        "margin-top" => { dst.margin[0] = src.margin[0]; true }
+        "margin-right" => { dst.margin[1] = src.margin[1]; true }
+        "margin-bottom" => { dst.margin[2] = src.margin[2]; true }
+        "margin-left" => { dst.margin[3] = src.margin[3]; true }
         "padding" => cp!(padding),
+        "padding-top" => { dst.padding[0] = src.padding[0]; true }
+        "padding-right" => { dst.padding[1] = src.padding[1]; true }
+        "padding-bottom" => { dst.padding[2] = src.padding[2]; true }
+        "padding-left" => { dst.padding[3] = src.padding[3]; true }
         "border-width" => cp!(border_width),
+        "border-top-width" => { dst.border_width[0] = src.border_width[0]; true }
+        "border-right-width" => { dst.border_width[1] = src.border_width[1]; true }
+        "border-bottom-width" => { dst.border_width[2] = src.border_width[2]; true }
+        "border-left-width" => { dst.border_width[3] = src.border_width[3]; true }
         "border-style" => cp!(border_style),
+        "border-top-style" => { dst.border_style[0] = src.border_style[0]; true }
+        "border-right-style" => { dst.border_style[1] = src.border_style[1]; true }
+        "border-bottom-style" => { dst.border_style[2] = src.border_style[2]; true }
+        "border-left-style" => { dst.border_style[3] = src.border_style[3]; true }
         "border-color" => cp!(border_color),
+        "border-top-color" => { dst.border_color[0] = src.border_color[0]; true }
+        "border-right-color" => { dst.border_color[1] = src.border_color[1]; true }
+        "border-bottom-color" => { dst.border_color[2] = src.border_color[2]; true }
+        "border-left-color" => { dst.border_color[3] = src.border_color[3]; true }
         "border" => cp!(border_width, border_style, border_color),
+        "border-top" => { dst.border_width[0] = src.border_width[0]; dst.border_style[0] = src.border_style[0]; dst.border_color[0] = src.border_color[0]; true }
+        "border-right" => { dst.border_width[1] = src.border_width[1]; dst.border_style[1] = src.border_style[1]; dst.border_color[1] = src.border_color[1]; true }
+        "border-bottom" => { dst.border_width[2] = src.border_width[2]; dst.border_style[2] = src.border_style[2]; dst.border_color[2] = src.border_color[2]; true }
+        "border-left" => { dst.border_width[3] = src.border_width[3]; dst.border_style[3] = src.border_style[3]; dst.border_color[3] = src.border_color[3]; true }
         "border-radius" => cp!(border_radius),
+        "border-top-left-radius" => { dst.border_radius[0] = src.border_radius[0]; true }
+        "border-top-right-radius" => { dst.border_radius[1] = src.border_radius[1]; true }
+        "border-bottom-right-radius" => { dst.border_radius[2] = src.border_radius[2]; true }
+        "border-bottom-left-radius" => { dst.border_radius[3] = src.border_radius[3]; true }
+        "font" => cp!(font_style, font_weight, font_size, line_height, font_family),
+        "grid-column-start" => { dst.grid_column.0 = src.grid_column.0; true }
+        "grid-column-end" => { dst.grid_column.1 = src.grid_column.1; true }
+        "grid-row-start" => { dst.grid_row.0 = src.grid_row.0; true }
+        "grid-row-end" => { dst.grid_row.1 = src.grid_row.1; true }
         "flex-direction" => cp!(flex_direction),
         "flex-wrap" => cp!(flex_wrap),
         "flex-grow" => cp!(flex_grow),
@@ -854,12 +950,16 @@ fn apply_inner(
                 None
             } else if let Some((a, b)) = v.split_once('/') {
                 let (a, b) = (parse_number(a.trim())?, parse_number(b.trim())?);
-                if b == 0.0 {
+                if !(a > 0.0 && b > 0.0 && a.is_finite() && b.is_finite()) {
                     return None;
                 }
                 Some(a / b)
             } else {
-                Some(parse_number(v)?)
+                let r = parse_number(v)?;
+                if !(r > 0.0 && r.is_finite()) {
+                    return None;
+                }
+                Some(r)
             };
         }
         "margin" => st.margin = box4(&dims(v, cx, true, true)?)?,
@@ -1323,18 +1423,16 @@ fn apply_inner(
             };
         }
         "transform-origin" => {
-            let p = split_ws(v);
-            let axis = |t: &str, horizontal: bool| -> Option<Dim> {
-                Some(match t.to_ascii_lowercase().as_str() {
-                    "left" if horizontal => Dim::Percent(0.0),
-                    "right" if horizontal => Dim::Percent(100.0),
-                    "top" if !horizontal => Dim::Percent(0.0),
-                    "bottom" if !horizontal => Dim::Percent(100.0),
-                    "center" => Dim::Percent(50.0),
-                    _ => parse_length(t, cx)?,
-                })
-            };
-            st.transform_origin = (axis(p.first()?, true)?, axis(p.get(1).map(|s| s.as_str()).unwrap_or("center"), false)?);
+            let mut p = split_ws(v);
+            if p.is_empty() || p.len() > 3 {
+                return None;
+            }
+            // Optional 3rd Z-offset length is validated and ignored for 2D origin.
+            if p.len() == 3 {
+                let z = p.pop().unwrap();
+                parse_length(&z, cx).filter(|d| !matches!(d, Dim::Auto))?;
+            }
+            st.transform_origin = parse_bg_position(&p, cx)?;
         }
         "object-fit" => st.object_fit = ObjectFit::parse(v)?,
         "content" => st.content = parse_content(v)?,
@@ -1388,9 +1486,10 @@ fn apply_inner(
             st.font_style = style;
             st.font_weight = weight;
             st.font_size = size;
-            if let Some(lh) = lh {
-                st.line_height = parse_line_height(&lh, &LengthContext { font_size: size, ..*cx })?;
-            }
+            st.line_height = match lh {
+                Some(lh) => parse_line_height(&lh, &LengthContext { font_size: size, ..*cx })?,
+                None => LineHeight::Normal,
+            };
             let fams: Vec<String> = split_commas(&family_str).iter().map(|f| f.trim_matches(|c| c == '"' || c == '\'').to_string()).collect();
             st.font_family = fams.into();
         }
@@ -1611,20 +1710,33 @@ fn apply_inner(
             st.container_name = if n.eq_ignore_ascii_case("none") || n.is_empty() { None } else { Some(n.to_string()) };
         }
         "container" => {
-            // Split the shorthand on whitespace; first token may be the name, the rest the type.
-            let mut type_found = false;
-            for tok in v.split_whitespace() {
-                if let Some(t) = ContainerType::parse(tok) {
-                    st.container_type = t;
-                    type_found = true;
-                } else {
-                    let n = tok.trim_matches(|c| c == '"' || c == '\'');
-                    if !n.is_empty() && !n.eq_ignore_ascii_case("none") {
-                        st.container_name = Some(n.to_string());
+            // CSS Containment 3: `<container-name> [ / <container-type> ]?`
+            let (name_part, type_part) = match v.split_once('/') {
+                Some((n, t)) => (n.trim(), Some(t.trim())),
+                None => (v.trim(), None),
+            };
+            if let Some(tp) = type_part {
+                let ct = ContainerType::parse(tp)?;
+                let n = name_part.trim_matches(|c| c == '"' || c == '\'');
+                st.container_name = if n.is_empty() || n.eq_ignore_ascii_case("none") { None } else { Some(n.to_string()) };
+                st.container_type = ct;
+            } else {
+                // Single side without `/`: either `<container-type>` or `<container-name>`.
+                let mut name_out: Option<String> = None;
+                let mut type_out = ContainerType::Normal;
+                for tok in name_part.split_whitespace() {
+                    if let Some(t) = ContainerType::parse(tok) {
+                        type_out = t;
+                    } else {
+                        let n = tok.trim_matches(|c| c == '"' || c == '\'');
+                        if !n.is_empty() && !n.eq_ignore_ascii_case("none") {
+                            name_out = Some(n.to_string());
+                        }
                     }
                 }
+                st.container_name = name_out;
+                st.container_type = type_out;
             }
-            let _ = type_found;
         }
         "-webkit-line-clamp" | "line-clamp" => {
             st.line_clamp = if v.trim().eq_ignore_ascii_case("none") { None } else { v.trim().parse::<u32>().ok() };
@@ -2129,35 +2241,85 @@ fn apply_inner(
             if names.len() == 1 && names[0].eq_ignore_ascii_case("none") {
                 st.animations.clear();
             } else {
+                // Preserve any longhand values already declared before `animation-name`,
+                // cycling them across the list per CSS Animations §3.
+                let existing = std::mem::take(&mut st.animations);
                 for (i, n) in names.iter().enumerate() {
-                    if i >= st.animations.len() {
-                        st.animations.push(AnimationSpec {
-                            name: n.clone(),
+                    let mut spec = if !existing.is_empty() {
+                        existing[i % existing.len()].clone()
+                    } else {
+                        AnimationSpec {
+                            name: String::new(),
                             duration: 0.0,
                             delay: 0.0,
                             timing: TimingFunction::ease(),
                             iterations: 1.0,
                             direction: AnimationDirection::Normal,
                             fill: FillMode::None,
-                        });
-                    } else {
-                        st.animations[i].name = n.clone();
-                    }
+                        }
+                    };
+                    spec.name = n.clone();
+                    st.animations.push(spec);
                 }
             }
         }
         "animation-duration" | "animation-delay" | "animation-timing-function" | "animation-iteration-count" | "animation-direction" | "animation-fill-mode" => {
-            for (i, item) in split_commas(v).iter().enumerate() {
-                let a = st.animations.get_mut(i)?;
-                match name {
-                    "animation-duration" => a.duration = parse_time(item)?,
-                    "animation-delay" => a.delay = parse_time(item)?,
-                    "animation-timing-function" => a.timing = parse_timing(item)?,
-                    "animation-iteration-count" => {
-                        a.iterations = if item.eq_ignore_ascii_case("infinite") { f32::INFINITY } else { parse_number(item)? }
-                    }
-                    "animation-direction" => a.direction = parse_direction(item)?,
-                    _ => a.fill = parse_fill(item)?,
+            let items = split_commas(v);
+            if items.is_empty() {
+                return None;
+            }
+            // Validate all items first so invalid values reject the declaration cleanly.
+            enum AnimPropVal {
+                Dur(f32),
+                Delay(f32),
+                Timing(TimingFunction),
+                Iter(f32),
+                Dir(AnimationDirection),
+                Fill(FillMode),
+            }
+            let parsed: Vec<AnimPropVal> = items
+                .iter()
+                .map(|item| -> Option<AnimPropVal> {
+                    Some(match name {
+                        "animation-duration" => {
+                            let t = if item.eq_ignore_ascii_case("auto") { 0.0 } else { parse_time(item)? };
+                            if t < 0.0 { return None; }
+                            AnimPropVal::Dur(t)
+                        }
+                        "animation-delay" => AnimPropVal::Delay(parse_time(item)?),
+                        "animation-timing-function" => AnimPropVal::Timing(parse_timing(item)?),
+                        "animation-iteration-count" => {
+                            let n = if item.eq_ignore_ascii_case("infinite") { f32::INFINITY } else { parse_number(item)? };
+                            if n < 0.0 { return None; }
+                            AnimPropVal::Iter(n)
+                        }
+                        "animation-direction" => AnimPropVal::Dir(parse_direction(item)?),
+                        _ => AnimPropVal::Fill(parse_fill(item)?),
+                    })
+                })
+                .collect::<Option<_>>()?;
+            if st.animations.is_empty() {
+                // Allow longhands before `animation-name` (and `@supports (animation-duration: 1s)`).
+                for _ in 0..parsed.len() {
+                    st.animations.push(AnimationSpec {
+                        name: String::new(),
+                        duration: 0.0,
+                        delay: 0.0,
+                        timing: TimingFunction::ease(),
+                        iterations: 1.0,
+                        direction: AnimationDirection::Normal,
+                        fill: FillMode::None,
+                    });
+                }
+            }
+            for (i, a) in st.animations.iter_mut().enumerate() {
+                match &parsed[i % parsed.len()] {
+                    AnimPropVal::Dur(t) => a.duration = *t,
+                    AnimPropVal::Delay(t) => a.delay = *t,
+                    AnimPropVal::Timing(tf) => a.timing = tf.clone(),
+                    AnimPropVal::Iter(n) => a.iterations = *n,
+                    AnimPropVal::Dir(d) => a.direction = *d,
+                    AnimPropVal::Fill(f) => a.fill = *f,
                 }
             }
         }
@@ -2786,23 +2948,6 @@ fn parse_clip_center(pos: Option<&str>, cx: &LengthContext) -> Option<(Dim, Dim)
         return None;
     }
     Some((x, y))
-}
-
-/// Extract the `url(...)` target from `mask-image` / `mask` values.
-fn extract_mask_url(v: &str) -> Option<String> {
-    let lower = v.to_ascii_lowercase();
-    let mut i = 0;
-    while let Some(pos) = lower[i..].find("url(") {
-        let start = i + pos + 4;
-        let rest = &v[start..];
-        let Some(end) = rest.find(')') else { break };
-        let url = rest[..end].trim().trim_matches(|c| c == '"' || c == '\'').trim();
-        if !url.is_empty() {
-            return Some(url.to_string());
-        }
-        i = start + end + 1;
-    }
-    None
 }
 
 fn parse_bg_repeat(v: &str) -> Option<BackgroundRepeat> {

@@ -1688,10 +1688,13 @@ pub fn gpu_op(host: &DomHost, op: &str, args: &[Val]) -> Result<Val, String> {
         "gpu_mapped" => {
             let (from, size) = (h(2), h(3));
             let b = gpu.buffer(h(1), owner).map_err(|e| format!("OperationError: {e}"))?;
-            if size == 0 || from + size > b.size() {
+            let Some(end) = from.checked_add(size) else {
+                return Err("OperationError: the range is empty or outside the buffer".to_string());
+            };
+            if size == 0 || end > b.size() {
                 return Err("OperationError: the range is empty or outside the buffer".to_string());
             }
-            catch_unwind(AssertUnwindSafe(|| Val::Bytes(b.slice(from..from + size).get_mapped_range().to_vec()))).map_err(|_| "OperationError: the buffer is not mapped".to_string())
+            catch_unwind(AssertUnwindSafe(|| Val::Bytes(b.slice(from..end).get_mapped_range().to_vec()))).map_err(|_| "OperationError: the buffer is not mapped".to_string())
         }
         // device, buffer, [offset, bytes]…: write back what script wrote, then unmap.
         "gpu_unmap" => {
@@ -1701,8 +1704,10 @@ pub fn gpu_op(host: &DomHost, op: &str, args: &[Val]) -> Result<Val, String> {
                     scoped(&dev.ctx, || {
                         for r in ranges.chunks_exact(2) {
                             let (from, data) = (r[0].as_f64().unwrap_or(0.0) as u64, r[1].as_bytes().unwrap_or(&[]));
-                            if !data.is_empty() && from + data.len() as u64 <= b.size() {
-                                b.slice(from..from + data.len() as u64).get_mapped_range_mut().copy_from_slice(data);
+                            if let Some(end) = from.checked_add(data.len() as u64) {
+                                if !data.is_empty() && end <= b.size() {
+                                    b.slice(from..end).get_mapped_range_mut().copy_from_slice(data);
+                                }
                             }
                         }
                         b.unmap();

@@ -149,6 +149,8 @@ struct InputState {
     touch_mode: bool,
     /// Inertial scroll after a flick.
     fling: Option<Fling>,
+    /// Scroll moved content under the pointer; re-hit-test hover once `engine.update` rebuilds hit boxes.
+    hover_dirty: bool,
     /// Connected gamepads (index → state); see [`Session::set_gamepad`].
     gamepads: Vec<Option<GamepadState>>,
 }
@@ -769,12 +771,8 @@ impl Session {
         if allowed {
             let scrolled = self.engine.borrow_mut().scroll_by(x, y, dx, dy);
             if scrolled {
+                self.input.hover_dirty = true;
                 self.js.flush_scroll_events();
-                let t = self.engine.borrow().hit_test(x, y);
-                if let Some(t) = t {
-                    // Scroll changed what is under the pointer.
-                    self.set_hover(Some(t));
-                }
             }
         }
     }
@@ -1008,6 +1006,9 @@ impl Session {
         f.vel = (f.vel.0 * decay, f.vel.1 * decay);
         let (pos, slow) = (f.pos, (f.vel.0 * f.vel.0 + f.vel.1 * f.vel.1).sqrt() < 20.0);
         let moved = self.engine.borrow_mut().scroll_by(pos.0, pos.1, dx, dy);
+        if moved {
+            self.input.hover_dirty = true;
+        }
         if moved {
             self.js.flush_scroll_events();
         }
@@ -1395,6 +1396,7 @@ impl Session {
         };
         if let Some(dy) = step {
             if self.engine.borrow_mut().scroll_by(vw / 2.0, vh / 2.0, 0.0, dy) {
+                self.input.hover_dirty = true;
                 self.js.flush_scroll_events();
             }
         }
@@ -1402,8 +1404,10 @@ impl Session {
 
     fn text_key(&mut self, k: &KeyInput, id: NodeId, multiline: bool) {
         let m = k.mods;
-        let cmd = m.ctrl || m.meta;
-        let word = m.ctrl || m.alt;
+        // On Windows/Linux, AltGr arrives as Ctrl+Alt; do not treat it as a shortcut modifier.
+        let altgr = !MAC && m.ctrl && m.alt;
+        let cmd = (m.ctrl && !altgr) || m.meta;
+        let word = (m.ctrl || m.alt) && !altgr;
         let mut value_change: Option<(&str, Option<String>)> = None;
         // On a Mac, Command takes the arrows and Backspace to the end of the line or text.
         let far = MAC && m.meta;
@@ -1511,6 +1515,10 @@ impl Session {
         if !focused {
             self.input.buttons = 0;
             self.input.drag = None;
+            self.input.range_drag = None;
+            self.input.resize_drag = None;
+            self.input.pressed = None;
+            self.input.space_down_on = None;
             self.engine.borrow_mut().doc.set_active_chain(None);
         }
         self.engine.borrow_mut().reset_caret();
@@ -1546,6 +1554,18 @@ impl Session {
             info.animating |= second.animating;
             info.next_wake = second.next_wake.or(info.next_wake);
         }
+        if self.input.hover_dirty {
+            self.input.hover_dirty = false;
+            let t = self.engine.borrow().hit_test(self.input.pos.0, self.input.pos.1);
+            self.set_hover(t);
+            if self.engine.borrow().has_pending_changes() {
+                let mut e = self.engine.borrow_mut();
+                let third = e.update(now);
+                info.repainted |= third.repainted;
+                info.animating |= third.animating;
+                info.next_wake = third.next_wake.or(info.next_wake);
+            }
+        }
         self.sync_focus();
         let mut out = FrameInfo { repainted: info.repainted, ..Default::default() };
         let tick = self.js.tick_info();
@@ -1562,12 +1582,15 @@ impl Session {
         if tick.pending_io {
             out.next_wake_s = Some(out.next_wake_s.map_or(now + 0.016, |w| w.min(now + 0.016)));
         }
-        // A4 workers: pump threads (capped 16/frame into script), wake soon while spilled.
+        // A4 workers: pump threads (capped 16/frame into script), wake soon while spilled;
+        // back off to 100 ms when workers are idle so an idle worker does not spin the loop at 60 Hz.
         let worker_events = self.js.poll_workers();
         let workers_busy = !worker_events.is_empty() || self.js.worker_pending();
         drop(worker_events);
-        if workers_busy || self.js.worker_alive() {
+        if workers_busy {
             out.next_wake_s = Some(out.next_wake_s.map_or(now + 0.016, |w| w.min(now + 0.016)));
+        } else if self.js.worker_alive() {
+            out.next_wake_s = Some(out.next_wake_s.map_or(now + 0.1, |w| w.min(now + 0.1)));
         }
         // Cursor from the element under the pointer.
         let c = self.engine.borrow().cursor_at(self.input.pos.0, self.input.pos.1);

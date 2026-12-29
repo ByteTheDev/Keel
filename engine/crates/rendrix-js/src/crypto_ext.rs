@@ -597,6 +597,8 @@ fn export_key(store: &CryptoKeyStore, args: &[Val]) -> Result<Val, String> {
 }
 
 fn sign(store: &CryptoKeyStore, args: &[Val]) -> Result<Val, String> {
+    let alg = parse_json(args, 0)?;
+    let alg_n = alg_name(&alg);
     let key = store.get(num(args, 1) as u32)?;
     if !key.has_usage("sign") {
         return Err("InvalidAccessError: key does not support 'sign'".into());
@@ -604,14 +606,31 @@ fn sign(store: &CryptoKeyStore, args: &[Val]) -> Result<Val, String> {
     let data = parse_b64(args, 2)?;
     let sig = match &key.material {
         KeyMaterial::Hmac { hash, bytes } => {
+            if !alg_n.is_empty() && alg_n != "HMAC" {
+                return Err(format!("InvalidAccessError: algorithm '{alg_n}' does not match HMAC key"));
+            }
             let k = hmac::Key::new(hash.hmac_alg(), bytes);
             hmac::sign(&k, &data).as_ref().to_vec()
         }
         KeyMaterial::Ed25519Private(pkcs8) => {
+            if !alg_n.is_empty() && alg_n != "ED25519" {
+                return Err(format!("InvalidAccessError: algorithm '{alg_n}' does not match Ed25519 key"));
+            }
             let pair = signature::Ed25519KeyPair::from_pkcs8(pkcs8).map_err(|_| "OperationError: invalid Ed25519 key".to_string())?;
             pair.sign(&data).as_ref().to_vec()
         }
         KeyMaterial::EcdsaPrivate { curve, pkcs8 } => {
+            if !alg_n.is_empty() && alg_n != "ECDSA" {
+                return Err(format!("InvalidAccessError: algorithm '{alg_n}' does not match ECDSA key"));
+            }
+            let req_hash = hash_name_from_alg(&alg)?;
+            let expected = match curve {
+                EcCurve::P256 => HashAlg::Sha256,
+                EcCurve::P384 => HashAlg::Sha384,
+            };
+            if req_hash != expected {
+                return Err(format!("NotSupportedError: ECDSA {} requires {}", curve.name(), expected.name()));
+            }
             let pair = signature::EcdsaKeyPair::from_pkcs8(curve.signing_alg(), pkcs8, &store.rng)
                 .map_err(|_| "OperationError: invalid ECDSA key".to_string())?;
             pair.sign(&store.rng, &data).map_err(|_| "OperationError: ECDSA sign failed".to_string())?.as_ref().to_vec()
@@ -622,6 +641,8 @@ fn sign(store: &CryptoKeyStore, args: &[Val]) -> Result<Val, String> {
 }
 
 fn verify(store: &CryptoKeyStore, args: &[Val]) -> Result<Val, String> {
+    let alg = parse_json(args, 0)?;
+    let alg_n = alg_name(&alg);
     let key = store.get(num(args, 1) as u32)?;
     if !key.has_usage("verify") {
         return Err("InvalidAccessError: key does not support 'verify'".into());
@@ -630,11 +651,30 @@ fn verify(store: &CryptoKeyStore, args: &[Val]) -> Result<Val, String> {
     let data = parse_b64(args, 3)?;
     let ok = match &key.material {
         KeyMaterial::Hmac { hash, bytes } => {
+            if !alg_n.is_empty() && alg_n != "HMAC" {
+                return Err(format!("InvalidAccessError: algorithm '{alg_n}' does not match HMAC key"));
+            }
             let k = hmac::Key::new(hash.hmac_alg(), bytes);
             hmac::verify(&k, &data, &sig).is_ok()
         }
-        KeyMaterial::Ed25519Public(raw) => verify_ed25519(raw, &data, &sig),
+        KeyMaterial::Ed25519Public(raw) => {
+            if !alg_n.is_empty() && alg_n != "ED25519" {
+                return Err(format!("InvalidAccessError: algorithm '{alg_n}' does not match Ed25519 key"));
+            }
+            verify_ed25519(raw, &data, &sig)
+        }
         KeyMaterial::EcdsaPublic { curve, raw } => {
+            if !alg_n.is_empty() && alg_n != "ECDSA" {
+                return Err(format!("InvalidAccessError: algorithm '{alg_n}' does not match ECDSA key"));
+            }
+            let req_hash = hash_name_from_alg(&alg)?;
+            let expected = match curve {
+                EcCurve::P256 => HashAlg::Sha256,
+                EcCurve::P384 => HashAlg::Sha384,
+            };
+            if req_hash != expected {
+                return Err(format!("NotSupportedError: ECDSA {} requires {}", curve.name(), expected.name()));
+            }
             signature::UnparsedPublicKey::new(curve.verify_alg(), raw).verify(&data, &sig).is_ok()
         }
         _ => return Err("InvalidAccessError: key cannot be used for verification".into()),

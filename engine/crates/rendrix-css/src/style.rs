@@ -1323,6 +1323,16 @@ pub struct ComputedStyle {
     pub custom: Arc<BTreeMap<String, String>>,
 }
 
+fn default_font_family() -> Arc<[String]> {
+    static FONT: std::sync::OnceLock<Arc<[String]>> = std::sync::OnceLock::new();
+    FONT.get_or_init(|| Arc::from(vec!["sans-serif".to_string()])).clone()
+}
+
+fn default_custom_map() -> Arc<BTreeMap<String, String>> {
+    static MAP: std::sync::OnceLock<Arc<BTreeMap<String, String>>> = std::sync::OnceLock::new();
+    MAP.get_or_init(|| Arc::new(BTreeMap::new())).clone()
+}
+
 impl Default for ComputedStyle {
     fn default() -> Self {
         ComputedStyle {
@@ -1388,10 +1398,10 @@ impl Default for ComputedStyle {
             background_color: Color::TRANSPARENT,
             background_images: Vec::new(),
             background_layers: Vec::new(),
-            background_size: vec![BackgroundSize::Auto],
-            background_repeat: vec![BackgroundRepeat::Repeat],
+            background_size: Vec::new(),
+            background_repeat: Vec::new(),
             background_tiling: Vec::new(),
-            background_position: vec![(Dim::Percent(0.0), Dim::Percent(0.0))],
+            background_position: Vec::new(),
             box_shadow: Vec::new(),
             text_shadow: Vec::new(),
             filter: Vec::new(),
@@ -1405,7 +1415,7 @@ impl Default for ComputedStyle {
             transform_origin: (Dim::Percent(50.0), Dim::Percent(50.0)),
             object_fit: ObjectFit::Fill,
             content: None,
-            font_family: Arc::from(vec!["sans-serif".to_string()]),
+            font_family: default_font_family(),
             font_size: 16.0,
             font_weight: 400,
             font_style: FontStyle::Normal,
@@ -1495,7 +1505,7 @@ impl Default for ComputedStyle {
             list_style_none: false,
             transitions: Vec::new(),
             animations: Vec::new(),
-            custom: Arc::new(BTreeMap::new()),
+            custom: default_custom_map(),
         }
     }
 }
@@ -1576,7 +1586,6 @@ impl ComputedStyle {
             text_fill_color: parent.text_fill_color.clone(),
             accent_color: parent.accent_color.clone(),
             color_scheme: parent.color_scheme.clone(),
-            line_clamp: parent.line_clamp,
             visibility: parent.visibility,
             cursor: parent.cursor,
             caret_color: parent.caret_color,
@@ -1635,6 +1644,7 @@ impl ComputedStyle {
             && self.overflow_y == other.overflow_y
             && self.box_sizing == other.box_sizing
             && self.width == other.width
+            && self.fit_content_limit == other.fit_content_limit
             && self.height == other.height
             && self.min_width == other.min_width
             && self.min_height == other.min_height
@@ -1680,9 +1690,14 @@ impl ComputedStyle {
             && self.letter_spacing.to_bits() == other.letter_spacing.to_bits()
             && self.word_spacing.to_bits() == other.word_spacing.to_bits()
             && self.text_align == other.text_align
+            && self.writing_mode == other.writing_mode
+            && self.direction == other.direction
             && self.text_transform == other.text_transform
             && self.white_space == other.white_space
             && self.word_break == other.word_break
+            && self.overflow_wrap == other.overflow_wrap
+            && self.hyphens == other.hyphens
+            && self.vertical_align == other.vertical_align
             && self.text_wrap_style == other.text_wrap_style
             && self.border_collapse == other.border_collapse
             && self.border_spacing == other.border_spacing
@@ -1693,6 +1708,25 @@ impl ComputedStyle {
             && self.list_style_type == other.list_style_type
             && self.text_indent == other.text_indent
             && self.list_style_position == other.list_style_position
+            && self.counter_reset == other.counter_reset
+            && self.counter_increment == other.counter_increment
+            && self.counter_set == other.counter_set
+            // Toggling `transform: none` ↔ non-none changes whether a `position: static` element
+            // establishes a containing block for `position: absolute` descendants, while animating
+            // between two non-none transforms stays paint-only.
+            && self.has_transform() == other.has_transform()
+            // A `display: inline` element promotes from dissolved text runs into an atomic box
+            // whenever background/shadow/opacity/transform toggles between default and active.
+            && (self.display != Display::Inline || {
+                let box_like = |s: &Self| {
+                    !s.background_color.is_transparent()
+                        || !s.background_images.is_empty()
+                        || !s.box_shadow.is_empty()
+                        || s.has_transform()
+                        || s.opacity < 1.0
+                };
+                box_like(self) == box_like(other)
+            })
             // `visibility` preserves space, so it never affects layout.
             // Everything else (colours, backgrounds, shadows, transforms, opacity,
             // filters, clip-path, outlines, cursors, …) is paint-only.

@@ -388,6 +388,7 @@ struct DrawSlot {
     td_mesh_buf: wgpu::Buffer,
     td_joint_buf: wgpu::Buffer,
     td_post_buf: wgpu::Buffer,
+    td_inst_buf: wgpu::Buffer,
 }
 
 const MAX_POLY_POINTS: usize = 64;
@@ -2691,6 +2692,11 @@ impl Renderer {
     pub fn free_image(&mut self, id: ImageId) {
         self.images.remove(&id);
         self.image_atlas.slots.remove(&id);
+        if self.image_atlas.slots.is_empty() {
+            self.image_atlas.cursor_x = 0;
+            self.image_atlas.cursor_y = 0;
+            self.image_atlas.row_h = 0;
+        }
         self.image_revs.remove(&id);
     }
 
@@ -2815,11 +2821,19 @@ impl Renderer {
         let (x, y) = (self.atlas.cursor_x, self.atlas.cursor_y);
         self.atlas.cursor_x += w;
         self.atlas.row_h = self.atlas.row_h.max(h);
+        // Zero-pad the 1px right/bottom gutter so linear filtering never bleeds stale pixels
+        // left behind after a previous atlas overflow/eviction.
+        let mut padded = vec![0u8; (w * h * 4) as usize];
+        for row in 0..r.height as usize {
+            let src = row * r.width as usize * 4;
+            let dst = row * w as usize * 4;
+            padded[dst..dst + r.width as usize * 4].copy_from_slice(&r.rgba[src..src + r.width as usize * 4]);
+        }
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo { texture: &self.atlas.texture, mip_level: 0, origin: wgpu::Origin3d { x, y, z: 0 }, aspect: wgpu::TextureAspect::All },
-            &r.rgba,
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(r.width * 4), rows_per_image: Some(r.height) },
-            wgpu::Extent3d { width: r.width, height: r.height, depth_or_array_layers: 1 },
+            &padded,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
         let e = AtlasEntry { x, y, w: r.width, h: r.height, left: r.left, top: r.top, is_color: r.is_color };
         self.atlas.map.insert(key, Some(e));
@@ -2874,11 +2888,17 @@ impl Renderer {
             let (x, y) = (self.atlas.cursor_x, self.atlas.cursor_y);
             self.atlas.cursor_x += w;
             self.atlas.row_h = self.atlas.row_h.max(h);
+            let mut padded = vec![0u8; (w * h * 4) as usize];
+            for row in 0..r.height as usize {
+                let src = row * r.width as usize * 4;
+                let dst = row * w as usize * 4;
+                padded[dst..dst + r.width as usize * 4].copy_from_slice(&r.rgba[src..src + r.width as usize * 4]);
+            }
             self.queue.write_texture(
                 wgpu::TexelCopyTextureInfo { texture: &self.atlas.texture, mip_level: 0, origin: wgpu::Origin3d { x, y, z: 0 }, aspect: wgpu::TextureAspect::All },
-                &r.rgba,
-                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(r.width * 4), rows_per_image: Some(r.height) },
-                wgpu::Extent3d { width: r.width, height: r.height, depth_or_array_layers: 1 },
+                &padded,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
+                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
             );
             self.atlas.map.insert(key, Some(AtlasEntry { x, y, w: r.width, h: r.height, left: r.left, top: r.top, is_color: r.is_color }));
             self.atlas.recency.insert(key, used);
@@ -2889,6 +2909,9 @@ impl Renderer {
     /// Every GPU pass of the frame is recorded into one encoder and submitted exactly once,
     /// in display-list order. Nested layer renders share this encoder via [`Self::render_inner`].
     pub fn render(&mut self, list: &DisplayList, text: &mut TextSystem, target: &wgpu::TextureView, size_px: (u32, u32), scale: f32) {
+        if size_px.0 == 0 || size_px.1 == 0 {
+            return;
+        }
         self.sync_materials(list.scenes.as_deref());
         self.sync_hdris(list.scenes.as_deref());
         self.sync_custom_shaders(list.scenes.as_deref());
@@ -3353,6 +3376,24 @@ impl Renderer {
                 });
             }
 
+            // WebGL2 dynamic uniform offsets advance in multiples of `COMPAT_INST_CHUNK` (48)
+            // and always draw from instance 0 of the selected chunk. Align every batch to a
+            // chunk boundary so multi-batch frames never read earlier batches' instances.
+            if self.webgl2 && batches.len() > 1 {
+                let chunk = COMPAT_INST_CHUNK as usize;
+                let mut aligned: Vec<Inst> = Vec::with_capacity(insts.len() + batches.len() * chunk);
+                for b in &mut batches {
+                    let rem = aligned.len() % chunk;
+                    if rem != 0 {
+                        aligned.resize(aligned.len() + (chunk - rem), Inst::default());
+                    }
+                    let new_start = aligned.len() as u32;
+                    aligned.extend_from_slice(&insts[b.start as usize..b.end as usize]);
+                    b.start = new_start;
+                    b.end = aligned.len() as u32;
+                }
+                insts = aligned;
+            }
             if insts.len() > slot.inst_cap {
                 // Headroom growth: 25% + 256 instances of slack, rounded up, so a
                 // frame that jitters around a power of two does not reallocate
@@ -3457,6 +3498,7 @@ impl Renderer {
             std::mem::swap(&mut self.td_mesh_buf, &mut slot.td_mesh_buf);
             std::mem::swap(&mut self.td_joint_buf, &mut slot.td_joint_buf);
             std::mem::swap(&mut self.td_post_buf, &mut slot.td_post_buf);
+            std::mem::swap(&mut self.td_inst_buf, &mut slot.td_inst_buf);
             self.stats.passes += 1;
             self.flush_pass(enc);
             self.last_3d_meshes += self.composite_3d(enc, target, &dv, &scenes, size_px, list.scenes.as_deref());
@@ -3464,6 +3506,7 @@ impl Renderer {
             std::mem::swap(&mut self.td_mesh_buf, &mut slot.td_mesh_buf);
             std::mem::swap(&mut self.td_joint_buf, &mut slot.td_joint_buf);
             std::mem::swap(&mut self.td_post_buf, &mut slot.td_post_buf);
+            std::mem::swap(&mut self.td_inst_buf, &mut slot.td_inst_buf);
         } else {
             if !list.has_3d && !self.td_tris.is_empty() {
                 self.td_tris.clear();
@@ -3630,7 +3673,13 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        DrawSlot { inst_buf, inst_cap: self.inst_cap, globals_buf, globals_bind, globals_size: None, td_frame_buf, td_mesh_buf, td_joint_buf, td_post_buf }
+        let td_inst_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("rendrix draw slot 3d inst"),
+            size: (INST3_BYTES * 64) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        DrawSlot { inst_buf, inst_cap: self.inst_cap, globals_buf, globals_bind, globals_size: None, td_frame_buf, td_mesh_buf, td_joint_buf, td_post_buf, td_inst_buf }
     }
 
     /// Copy the finished offscreen frame into the sampleable backdrop accumulator.
@@ -4099,7 +4148,9 @@ impl Renderer {
                 return [0.0; 4];
             }
             let (mx, my) = mat_apply(xf, r[0] + mr[0], r[1] + mr[1]);
-            [mx - x0, my - y0, mr[2] * scale, mr[3] * scale]
+            let sx = xf[0].hypot(xf[1]);
+            let sy = xf[2].hypot(xf[3]);
+            [mx - x0, my - y0, mr[2] * sx, mr[3] * sy]
         };
         let mask_flags = info.mask.as_ref().map_or(0.0, |m| {
             let bits = (m.repeat_x as u32) | ((m.repeat_y as u32) << 1) | ((m.luminance as u32) << 2);
@@ -4390,10 +4441,14 @@ impl Renderer {
                         Fill::Gradient(_) => {}
                     }
                     if let Fill::Gradient(g) = &r.fill {
-                        // A border on a gradient box draws once, underneath, from its own
-                        // instance: chunk instances reuse the border fields for geometry.
+                        // Draw gradient fill first, then border on top so borders are never
+                        // painted over by full-box multi-stop/radial/conic gradients.
+                        for gi in gradient_insts(&i, &r.rect, g, op) {
+                            push_inst(insts, batches, Tex::Atlas, gi, blur_local);
+                        }
                         if let Some(b) = &r.border {
                             let mut bi = i;
+                            bi.c[0] = [0.0; 4];
                             bi.border = b.widths;
                             bi.bcolor = premul_alpha(b.colors[0], op);
                             for k in 0..4 {
@@ -4401,9 +4456,6 @@ impl Renderer {
                                 bi.bstyle[k] = b.styles[k] as f32;
                             }
                             push_inst(insts, batches, Tex::Atlas, bi, blur_local);
-                        }
-                        for gi in gradient_insts(&i, &r.rect, g, op) {
-                            push_inst(insts, batches, Tex::Atlas, gi, blur_local);
                         }
                         continue;
                     }
@@ -4461,7 +4513,13 @@ impl Renderer {
                 Item::Text(t) => {
                     let wm = t.content.container.writing_mode;
                     let vertical = wm.is_vertical();
-                    let simple = xf[1].abs() < 1e-6 && xf[2].abs() < 1e-6;
+                    // Pixel-snap fast path only applies to positive uniform scale (no reflection,
+                    // no non-uniform stretch, no rotation/skew).
+                    let simple = xf[1].abs() < 1e-6
+                        && xf[2].abs() < 1e-6
+                        && xf[0] > 0.0
+                        && xf[3] > 0.0
+                        && (xf[0] - xf[3]).abs() < 1e-4;
                     if simple && !vertical {
                         // Lazy-shape offscreen paragraphs: skip shaping, atlas
                         // uploads and instances for text fully outside the clip.

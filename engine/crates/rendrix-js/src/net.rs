@@ -18,7 +18,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -160,6 +160,8 @@ pub struct NetState {
     udp_sockets: HashMap<u32, UdpHandle>,
     http_replies: HashMap<u32, Sender<(u16, String, Vec<(String, String)>, Vec<u8>)>>,
     http_replies_shared: Arc<Mutex<HashMap<u32, Sender<(u16, String, Vec<(String, String)>, Vec<u8>)>>>>,
+    next_http_req_id: Arc<AtomicU32>,
+    next_conn_id: Arc<AtomicU32>,
     download_cancels: HashMap<u32, Arc<AtomicBool>>,
     event_tx: Sender<Value>,
     event_rx: Receiver<Value>,
@@ -186,6 +188,8 @@ impl NetState {
             udp_sockets: HashMap::new(),
             http_replies: HashMap::new(),
             http_replies_shared: Arc::new(Mutex::new(HashMap::new())),
+            next_http_req_id: Arc::new(AtomicU32::new(1)),
+            next_conn_id: Arc::new(AtomicU32::new(100_000)),
             download_cancels: HashMap::new(),
             event_tx,
             event_rx,
@@ -535,13 +539,12 @@ pub(crate) fn net_op(
             let tx = state.event_tx.clone();
             let metrics = state.metrics.clone();
             let accepted = state.tcp_accepted.clone();
+            let conn_seq = state.next_conn_id.clone();
             thread::spawn(move || {
-                let mut conn_seq = server_id.saturating_mul(1000) + 1;
                 while !stop_bg.load(Ordering::Relaxed) && !tok.cancelled() {
                     match listener.accept() {
                         Ok((stream, peer)) => {
-                            let cid = conn_seq;
-                            conn_seq = conn_seq.wrapping_add(1);
+                            let cid = conn_seq.fetch_add(1, Ordering::Relaxed);
                             if let Ok(conn) = spawn_tcp_rw(cid, stream, tx.clone(), tok.clone(), metrics.clone()) {
                                 if let Ok(mut m) = accepted.lock() {
                                     m.insert(cid, conn);
@@ -573,13 +576,12 @@ pub(crate) fn net_op(
             let tok = lifetime.token();
             let tx = state.event_tx.clone();
             let replies = state.http_replies_shared.clone();
+            let req_seq = state.next_http_req_id.clone();
             thread::spawn(move || {
-                let mut req_seq = 1u32;
                 while !stop_bg.load(Ordering::Relaxed) && !tok.cancelled() {
                     match listener.accept() {
                         Ok((mut stream, peer)) => {
-                            let rid = req_seq;
-                            req_seq = req_seq.wrapping_add(1).max(1);
+                            let rid = req_seq.fetch_add(1, Ordering::Relaxed);
                             let tx_c = tx.clone();
                             let rep_map = replies.clone();
                             thread::spawn(move || {
@@ -609,8 +611,13 @@ pub(crate) fn net_op(
                                 let (status, status_text, hdrs, rbody) = resp.unwrap_or_else(|_| {
                                     (504, "Gateway Timeout".into(), vec![("content-type".into(), "text/plain".into())], b"handler timed out".to_vec())
                                 });
-                                let mut out = format!("HTTP/1.1 {status} {status_text}\r\nContent-Length: {}\r\nConnection: close\r\n", rbody.len());
+                                // Strip CR/LF to prevent HTTP response splitting / header injection.
+                                let clean_status: String = status_text.chars().filter(|&c| c != '\r' && c != '\n').collect();
+                                let mut out = format!("HTTP/1.1 {status} {clean_status}\r\nContent-Length: {}\r\nConnection: close\r\n", rbody.len());
                                 for (k, v) in hdrs {
+                                    if k.contains('\r') || k.contains('\n') || k.contains(':') || v.contains('\r') || v.contains('\n') {
+                                        continue;
+                                    }
                                     if !k.eq_ignore_ascii_case("content-length") && !k.eq_ignore_ascii_case("connection") {
                                         out.push_str(&format!("{k}: {v}\r\n"));
                                     }
