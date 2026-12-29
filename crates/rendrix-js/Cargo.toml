@@ -8,6 +8,8 @@ license.workspace = true
 doctest = false
 
 [features]
+default = ["wasm"]
+wasm = ["dep:wasmi"]
 native-modules = ["dep:rendrix-native-host"]
 
 [dependencies]
@@ -46,6 +48,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "tls1
 # Already compiled for rustls / wgpu: reused for full SubtleCrypto, Ed25519 verification, and mmap.
 ring = "0.17"
 memmap2 = "0.9"
+wasmi = { version = "2.0.6", default-features = false, features = ["std", "validate", "auto-dispatch"], optional = true }
 
 # Audio output: cpal covers Windows (WASAPI), macOS (CoreAudio) and Linux (ALSA). Video decoding
 # (OpenH264, built from its C source) rides the same three targets: the C toolchain is proven there,
