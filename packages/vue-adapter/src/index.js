@@ -24,34 +24,53 @@ const UNITLESS = new Set([
   'zoom', 'tabSize', 'gridRow', 'gridColumn', 'columnCount', 'strokeWidth',
 ]);
 
+function formatStyleValue(key, value) {
+  if (key.startsWith('--')) return String(value);
+  return typeof value === 'number' && value !== 0 && !UNITLESS.has(camel(key)) ? `${value}px` : String(value);
+}
+
 function cssText(style) {
   if (style == null) return '';
   if (typeof style === 'string') return style;
   if (Array.isArray(style)) return style.map(cssText).filter(Boolean).join('; ');
   return Object.keys(style)
     .filter((key) => style[key] != null && style[key] !== '')
-    .map((key) => `${key.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase())}: ${style[key]}`)
+    .map((key) => {
+      const prop = key.startsWith('--') ? key : key.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase());
+      return `${prop}: ${formatStyleValue(key, style[key])}`;
+    })
     .join('; ');
 }
 
 function patchStyle(el, prev, next) {
   if (next == null || next === '') {
-    el.setAttribute('style', '');
+    el.removeAttribute('style');
     return;
   }
   if (typeof next === 'string' || Array.isArray(next)) {
     el.setAttribute('style', cssText(next));
     return;
   }
+  if (typeof prev === 'string' || Array.isArray(prev)) {
+    el.removeAttribute('style');
+  }
   const old = prev && typeof prev === 'object' && !Array.isArray(prev) ? prev : {};
   const cur = next;
   for (const key of Object.keys(old)) {
-    if (!(key in cur)) el.style[camel(key)] = '';
+    if (!(key in cur)) {
+      if (key.startsWith('--')) el.style.removeProperty(key);
+      else el.style[camel(key)] = '';
+    }
   }
   for (const key of Object.keys(cur)) {
     const value = cur[key];
-    if (value == null || value === '') { el.style[camel(key)] = ''; continue; }
-    el.style[camel(key)] = typeof value === 'number' && !UNITLESS.has(key) ? `${value}px` : String(value);
+    if (value == null || value === '') {
+      if (key.startsWith('--')) el.style.removeProperty(key);
+      else el.style[camel(key)] = '';
+      continue;
+    }
+    if (key.startsWith('--')) el.style.setProperty(key, String(value));
+    else el.style[camel(key)] = formatStyleValue(key, value);
   }
 }
 
@@ -85,7 +104,8 @@ function eventMap(el) {
 function patchEvent(el, key, next) {
   const map = eventMap(el);
   const existing = map.get(key);
-  if (typeof next !== 'function') {
+  const isHandler = typeof next === 'function' || (Array.isArray(next) && next.length > 0);
+  if (!isHandler) {
     if (existing) {
       for (const [type, fn] of existing.listeners) el.removeEventListener(type, fn, existing.options);
       map.delete(key);
@@ -99,7 +119,14 @@ function patchEvent(el, key, next) {
   const { event, options } = parseEventKey(key);
   const slot = { call: next, options, listeners: [] };
   const wrapper = function (hostEvent) {
-    return slot.call.call(this, hostEvent);
+    const fn = slot.call;
+    if (Array.isArray(fn)) {
+      for (let i = 0; i < fn.length; i++) {
+        if (typeof fn[i] === 'function') fn[i].call(this, hostEvent);
+      }
+      return;
+    }
+    return fn.call(this, hostEvent);
   };
   slot.listeners.push([event, wrapper]);
   map.set(key, slot);

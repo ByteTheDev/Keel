@@ -205,31 +205,49 @@ impl Region {
                 let (mut a, mut b) = (pts[i % n], pts[(i + 1) % n]);
                 let len = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt().max(1e-9);
                 let d = [(b[0] - a[0]) / len * half, (b[1] - a[1]) / len * half];
-                if !closed && cap == LineCap::Square {
-                    if i == 0 {
+                let is_open_start = !closed && i == 0;
+                let is_open_end = !closed && i == segs - 1;
+                if cap == LineCap::Square {
+                    if is_open_start {
                         a = [a[0] - d[0], a[1] - d[1]];
                     }
-                    if i == segs - 1 {
+                    if is_open_end {
                         b = [b[0] + d[0], b[1] + d[1]];
                     }
                 }
+                let round_a = if is_open_start { cap == LineCap::Round } else { join == LineJoin::Round };
+                let round_b = if is_open_end { cap == LineCap::Round } else { join == LineJoin::Round };
                 let quad = [[a[0] - d[1], a[1] + d[0]], [b[0] - d[1], b[1] + d[0]], [b[0] + d[1], b[1] - d[0]], [a[0] + d[1], a[1] - d[0]]];
-                for y in rows(a[1].min(b[1]) - half, a[1].max(b[1]) + half) {
+                let mut y_lo = quad[0][1].min(quad[1][1]).min(quad[2][1]).min(quad[3][1]);
+                let mut y_hi = quad[0][1].max(quad[1][1]).max(quad[2][1]).max(quad[3][1]);
+                if round_a {
+                    y_lo = y_lo.min(a[1] - half);
+                    y_hi = y_hi.max(a[1] + half);
+                }
+                if round_b {
+                    y_lo = y_lo.min(b[1] - half);
+                    y_hi = y_hi.max(b[1] + half);
+                }
+                for y in rows(y_lo, y_hi) {
                     let py = y as f32 + 0.5;
-                    // The three parts form one convex shape, so their hull on a row is its span.
-                    let parts = [disc_row(a, half, py), disc_row(b, half, py), convex_row(&quad, py)];
+                    let parts = [
+                        if round_a { disc_row(a, half, py) } else { None },
+                        if round_b { disc_row(b, half, py) } else { None },
+                        convex_row(&quad, py),
+                    ];
                     let hull = parts.into_iter().flatten().reduce(|p, q| (p.0.min(q.0), p.1.max(q.1)));
                     if let Some((lo, hi)) = hull {
                         put(y, lo, hi);
                     }
                 }
             }
-            if join != LineJoin::Miter {
-                continue; // round joins and bevels lie inside the segments' own reach
+            if join == LineJoin::Round {
+                continue; // round joins were already covered by interior vertex discs
             }
             let verts = if *closed { 0..n } else { 1..n - 1 };
             for i in verts {
-                for t in miter(pts[(i + n - 1) % n], pts[i], pts[(i + 1) % n], half).into_iter().flatten() {
+                let tris = join_triangles(pts[(i + n - 1) % n], pts[i], pts[(i + 1) % n], half, join);
+                for t in tris.into_iter().flatten() {
                     let (lo, hi) = (t[0][1].min(t[1][1]).min(t[2][1]), t[0][1].max(t[1][1]).max(t[2][1]));
                     for y in rows(lo, hi) {
                         if let Some((lo, hi)) = convex_row(&t, y as f32 + 0.5) {
@@ -276,14 +294,14 @@ fn convex_row(p: &[[f32; 2]], y: f32) -> Option<(f32, f32)> {
     (lo <= hi).then_some((lo, hi))
 }
 
-/// The two triangles that extend a corner to its miter tip, unless the limit rejects it.
-fn miter(prev: [f32; 2], v: [f32; 2], next: [f32; 2], half: f32) -> [Option<[[f32; 2]; 3]>; 2] {
+/// Corner join triangles for `LineJoin::Bevel` and `LineJoin::Miter` (falling back to bevel
+/// when the miter length exceeds `MITER_LIMIT`).
+fn join_triangles(prev: [f32; 2], v: [f32; 2], next: [f32; 2], half: f32, join: LineJoin) -> [Option<[[f32; 2]; 3]>; 2] {
     let off = |a: [f32; 2], b: [f32; 2]| {
         let len = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt().max(1e-9);
         [-(b[1] - a[1]) / len * half, (b[0] - a[0]) / len * half]
     };
     let (o1, o2) = (off(prev, v), off(v, next));
-    // The outside of the bend is where the two offset points sit further apart.
     let apart = |s: f32| ((v[0] + s * o1[0]) - (v[0] + s * o2[0])).powi(2) + ((v[1] + s * o1[1]) - (v[1] + s * o2[1])).powi(2);
     let e1 = [v[0] - prev[0], v[1] - prev[1]];
     let e2 = [next[0] - v[0], next[1] - v[1]];
@@ -291,15 +309,17 @@ fn miter(prev: [f32; 2], v: [f32; 2], next: [f32; 2], half: f32) -> [Option<[[f3
     if denom.abs() <= 1e-9 || apart(1.0) <= 1e-9 {
         return [None, None];
     }
-    // The outer side is opposite the turn.
     let s = if denom > 0.0 { -1.0 } else { 1.0 };
     let (q1, q2) = ([v[0] + s * o1[0], v[1] + s * o1[1]], [v[0] + s * o2[0], v[1] + s * o2[1]]);
+    if join == LineJoin::Bevel {
+        return [Some([v, q1, q2]), None];
+    }
     // Offset line 1 is q1 + t*e1, offset line 2 is q2 + u*e2.
     let t = ((q2[0] - q1[0]) * e2[1] - (q2[1] - q1[1]) * e2[0]) / denom;
     let m = [q1[0] + e1[0] * t, q1[1] + e1[1] * t];
     let reach = ((m[0] - v[0]).powi(2) + (m[1] - v[1]).powi(2)).sqrt() / half.max(1e-9);
     if !(reach <= MITER_LIMIT) {
-        return [None, None];
+        return [Some([v, q1, q2]), None];
     }
     [Some([v, q1, m]), Some([v, m, q2])]
 }

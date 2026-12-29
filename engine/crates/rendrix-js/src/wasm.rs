@@ -99,6 +99,7 @@ struct PendingResumable {
     inst_id: u32,
     trap: ResumableCallHostTrap,
     result_types: Vec<ValType>,
+    top_result_count: usize,
 }
 
 /// Session-owned WebAssembly runtime state (lazily created on first `WebAssembly` use).
@@ -455,7 +456,7 @@ pub(crate) fn wasm_op(
             let hash: [u8; 32] = Sha256::digest(&bytes).into();
             let cache = shared_cache();
             let module = {
-                let mut guard = cache.modules.lock().unwrap();
+                let guard = cache.modules.lock().unwrap();
                 if let Some(hit) = guard.get(&hash) {
                     state.cache_hits += 1;
                     hit.clone()
@@ -741,7 +742,8 @@ pub(crate) fn wasm_op(
                 let raw = encoded_args.get(idx).cloned().unwrap_or(Value::Null);
                 params.push(decode_wasm_val(&raw, *pty)?);
             }
-            let mut results = vec![WasmVal::I32(0); ty.results().len()];
+            let top_result_count = ty.results().len();
+            let mut results = vec![WasmVal::I32(0); top_result_count];
             let _ = inst.store.set_fuel(fuel);
 
             match func.call_resumable(&mut inst.store, &params, &mut results) {
@@ -764,6 +766,7 @@ pub(crate) fn wasm_op(
                                 inst_id,
                                 trap,
                                 result_types: res_types,
+                                top_result_count,
                             },
                         );
                         Ok(Val::Str(
@@ -799,26 +802,70 @@ pub(crate) fn wasm_op(
                 .pending_calls
                 .remove(&call_id)
                 .ok_or_else(|| "RuntimeError: unknown resumable wasm call".to_string())?;
+            let inst_id = pending.inst_id;
+            let top_result_count = pending.top_result_count;
             let inst = state
                 .instances
-                .get_mut(&pending.inst_id)
+                .get_mut(&inst_id)
                 .ok_or_else(|| "RuntimeError: WebAssembly.Instance was dropped".to_string())?;
             let mut host_inputs = Vec::with_capacity(pending.result_types.len());
             for (idx, ty) in pending.result_types.iter().enumerate() {
                 let raw = ret_encoded.get(idx).cloned().unwrap_or(Value::Null);
                 host_inputs.push(decode_wasm_val(&raw, *ty)?);
             }
-            let out_len = pending.trap.host_func().ty(&inst.store).results().len();
-            // Result buffer for the original top-level call: query trap's callee results via resume.
-            // Note: `ResumableCallHostTrap::resume` writes the outer call's final outputs, so allocate
-            // generously enough to match any standard Wasm return arity (up to 16 values).
-            let _ = out_len;
-            let mut final_results = vec![WasmVal::I32(0); 16];
-            // Wait: wasmi requires `outputs.len()` to match the top-level func's exact result count.
-            // Let's pass exact length by storing top_result_count on PendingResumable!
-            let _ = &mut final_results;
-            Err("RuntimeError: internal resume arity placeholder".to_string())
+            let mut final_results = vec![WasmVal::I32(0); top_result_count];
+            match pending.trap.resume(&mut inst.store, &host_inputs, &mut final_results) {
+                Ok(ResumableCall::Finished) => {
+                    let out: Vec<Value> = final_results.iter().map(encode_wasm_val).collect();
+                    Ok(Val::Str(json!({ "state": "done", "results": out }).to_string()))
+                }
+                Ok(ResumableCall::HostTrap(trap)) => {
+                    if let Some(pause) = trap.host_error().downcast_ref::<JsHostCallPause>() {
+                        let fn_id = pause.fn_id;
+                        let js_args = pause.args.clone();
+                        let res_types = pause.result_types.clone();
+                        let res_count = res_types.len();
+                        let next_call_id = state.alloc_id();
+                        state.pending_calls.insert(
+                            next_call_id,
+                            PendingResumable {
+                                inst_id,
+                                trap,
+                                result_types: res_types,
+                                top_result_count,
+                            },
+                        );
+                        Ok(Val::Str(
+                            json!({
+                                "state": "host_call",
+                                "callId": next_call_id,
+                                "fnId": fn_id,
+                                "args": js_args,
+                                "resultCount": res_count,
+                            })
+                            .to_string(),
+                        ))
+                    } else if let Some(exit) = trap.host_error().downcast_ref::<WasiExitTrap>() {
+                        if exit.0 == 0 {
+                            Ok(Val::Str(json!({ "state": "done", "results": [] }).to_string()))
+                        } else {
+                            Err(format!("RuntimeError: WASI exited with code {}", exit.0))
+                        }
+                    } else {
+                        Err(format!("RuntimeError: {}", trap.host_error()))
+                    }
+                }
+                Ok(ResumableCall::OutOfFuel(_)) => {
+                    Err("RuntimeError: WebAssembly execution budget (fuel) exceeded".to_string())
+                }
+                Err(e) => Err(format!("RuntimeError: {e}")),
+            }
         })(),
+        "wasm_cancel_call" => {
+            let call_id = num(args, 0) as u32;
+            state.pending_calls.remove(&call_id);
+            Ok(Val::Undefined)
+        }
         "wasm_memory_read" => (|| {
             let inst_id = num(args, 0) as u32;
             let export_name = s(args, 1);

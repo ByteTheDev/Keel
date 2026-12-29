@@ -244,10 +244,15 @@ mod device {
         counters: QueueCounters,
         gain: AtomicU32,
         error: Mutex<Option<String>>,
+        /// Bumped on every `flush()` so the audio callback discards buffered resampler state.
+        flush_gen: AtomicU64,
+        /// Input frames currently held inside the callback's private `Resampler::buf`.
+        resampler_in_frames: AtomicU64,
     }
 
     pub struct DeviceSink {
         rate: u32,
+        input_rate: u32,
         input_channels: usize,
         /// Dropping the sink drops the stream, which stops the device callback.
         #[allow(dead_code)] // dropping the sink drops the stream and stops the device
@@ -270,6 +275,8 @@ mod device {
             counters: QueueCounters::default(),
             gain: AtomicU32::new(gain_bits(1.0)),
             error: Mutex::new(None),
+            flush_gen: AtomicU64::new(0),
+            resampler_in_frames: AtomicU64::new(0),
         });
         let in_channels = input_channels.max(1) as usize;
         let build = |resampler: Resampler| {
@@ -284,7 +291,7 @@ mod device {
         };
         let stream = build(Resampler::new(input_rate.max(1) as f64, out_rate as f64, in_channels, out_channels))?;
         stream.play().map_err(|e| SinkError(format!("audio output device did not start: {e}")))?;
-        Ok(DeviceSink { rate: out_rate, input_channels: in_channels, stream, shared })
+        Ok(DeviceSink { rate: out_rate, input_rate: input_rate.max(1), input_channels: in_channels, stream, shared })
     }
 
     fn build_stream<T>(device: &cpal::Device, config: &cpal::StreamConfig, shared: Arc<Shared>, mut resampler: Resampler) -> Result<cpal::Stream, SinkError>
@@ -338,13 +345,24 @@ mod device {
         }
 
         fn frames_queued(&self) -> u64 {
-            self.shared.counters.queued()
+            let channels = self.input_channels.max(1);
+            let q_in = self.shared.queue.lock().map(|q| (q.len() / channels) as u64).unwrap_or(0);
+            let r_in = self.shared.resampler_in_frames.load(Ordering::Acquire);
+            let total_in = q_in.saturating_add(r_in);
+            if total_in == 0 {
+                return 0;
+            }
+            // Convert queued input frames to output-rate frames so Player's buffer target and
+            // EOF drain checks match `self.rate()` regardless of sample-rate conversion.
+            ((total_in as f64 * self.rate as f64) / self.input_rate.max(1) as f64).ceil() as u64
         }
 
         fn flush(&self) {
             if let Ok(mut q) = self.shared.queue.lock() {
                 q.clear();
             }
+            self.shared.flush_gen.fetch_add(1, Ordering::Release);
+            self.shared.resampler_in_frames.store(0, Ordering::Release);
             self.shared.counters.reset_baseline();
         }
 
@@ -368,11 +386,12 @@ mod device {
         out_channels: usize,
         buf: VecDeque<f32>,
         pos: f64,
+        flush_gen: u64,
     }
 
     impl Resampler {
         fn new(in_rate: f64, out_rate: f64, in_channels: usize, out_channels: usize) -> Resampler {
-            Resampler { step: in_rate / out_rate.max(1.0), in_channels: in_channels.max(1), out_channels: out_channels.max(1), buf: VecDeque::new(), pos: 0.0 }
+            Resampler { step: in_rate / out_rate.max(1.0), in_channels: in_channels.max(1), out_channels: out_channels.max(1), buf: VecDeque::new(), pos: 0.0, flush_gen: 0 }
         }
 
         fn buf_frames(&self) -> usize {
@@ -380,6 +399,12 @@ mod device {
         }
 
         fn fill<T: SizedSample + FromSample<f32>>(&mut self, out: &mut [T], shared: &Shared, scratch: &mut Vec<f32>) {
+            let gen = shared.flush_gen.load(Ordering::Acquire);
+            if gen != self.flush_gen {
+                self.flush_gen = gen;
+                self.buf.clear();
+                self.pos = 0.0;
+            }
             let out_frames = out.len() / self.out_channels;
             let need = ((self.pos + out_frames as f64 * self.step) as usize) + 2;
             // Pull what the callback needs; an underrun just yields silence.
@@ -407,11 +432,10 @@ mod device {
             let drop = self.pos.floor();
             if drop > 0.0 {
                 self.pos -= drop;
-                let excess = self.buf.len().saturating_sub(drop as usize * self.in_channels);
-                let keep = self.buf.len() - excess;
-                let excess = self.buf.len() - keep;
-                self.buf.drain(..excess);
+                let to_drain = (drop as usize).saturating_mul(self.in_channels).min(self.buf.len());
+                self.buf.drain(..to_drain);
             }
+            shared.resampler_in_frames.store(self.buf_frames() as u64, Ordering::Release);
         }
     }
 }

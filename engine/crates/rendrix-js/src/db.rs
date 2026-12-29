@@ -386,16 +386,19 @@ pub(crate) fn db_op(
             }
             let raw_path = s(args, 0);
             let is_mem = raw_path == ":memory:" || raw_path.is_empty();
-            let resolved = if is_mem {
-                None
+            let (resolved, read_only) = if is_mem {
+                (None, false)
             } else {
                 if !perms.db {
                     return Err("permission denied: opening filesystem SQLite databases requires permissions.db".into());
                 }
-                let p = crate::fs_ext::validate_path(&perms.fs_write, raw_path)
-                    .or_else(|| crate::fs_ext::validate_path(&perms.fs_read, raw_path))
-                    .ok_or("permission denied: SQLite database path is outside allowed fs directories")?;
-                Some(p)
+                if let Some(p) = crate::fs_ext::validate_path(&perms.fs_write, raw_path) {
+                    (Some(p), false)
+                } else if let Some(p) = crate::fs_ext::validate_path(&perms.fs_read, raw_path) {
+                    (Some(p), true)
+                } else {
+                    return Err("permission denied: SQLite database path is outside allowed fs directories".into());
+                }
             };
             let (cmd_tx, cmd_rx) = channel::<DbCmd>();
             let (init_tx, init_rx) = channel::<Result<InterruptHandle, String>>();
@@ -405,9 +408,13 @@ pub(crate) fn db_op(
             let display_path = resolved.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| ":memory:".into());
 
             thread::spawn(move || {
-                let conn = match &resolved {
-                    None => Connection::open_in_memory(),
-                    Some(p) => {
+                let conn = match (&resolved, read_only) {
+                    (None, _) => Connection::open_in_memory(),
+                    (Some(p), true) => Connection::open_with_flags(
+                        p,
+                        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+                    ),
+                    (Some(p), false) => {
                         if let Some(parent) = p.parent() {
                             let _ = std::fs::create_dir_all(parent);
                         }
@@ -417,7 +424,7 @@ pub(crate) fn db_op(
                 let conn = match conn {
                     Ok(c) => {
                         let _ = c.busy_timeout(Duration::from_secs(5));
-                        if resolved.is_some() {
+                        if resolved.is_some() && !read_only {
                             let _ = c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;");
                         } else {
                             let _ = c.execute_batch("PRAGMA foreign_keys=ON;");
@@ -661,9 +668,9 @@ pub(crate) fn db_op(
         "kv_keys" => (|| {
             let prefix = s(args, 0);
             if let Some(c) = &state.kv_conn {
-                let pattern = format!("{prefix}%");
-                let mut stmt = c.prepare("SELECT key FROM kv WHERE key LIKE ?1 ORDER BY key").map_err(|e| e.to_string())?;
-                let keys: Vec<Val> = stmt.query_map([pattern], |r| r.get::<_, String>(0))
+                // Exact case-sensitive prefix match (avoids SQLite LIKE case-folding & %/_ wildcards).
+                let mut stmt = c.prepare("SELECT key FROM kv WHERE substr(key, 1, length(?1)) = ?1 ORDER BY key").map_err(|e| e.to_string())?;
+                let keys: Vec<Val> = stmt.query_map([prefix], |r| r.get::<_, String>(0))
                     .map_err(|e| e.to_string())?
                     .filter_map(|r| r.ok().map(Val::Str))
                     .collect();

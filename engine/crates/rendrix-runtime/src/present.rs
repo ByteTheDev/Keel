@@ -45,20 +45,23 @@ pub trait Screen: Send {
     fn surface(&self) -> Option<&wgpu::Surface<'static>> {
         None
     }
+    /// Switch the swapchain's composite alpha mode for transparent / opaque windows.
+    fn set_transparent(&mut self, _device: &wgpu::Device, _transparent: bool) {}
 }
 
 /// A window's swapchain.
 pub struct WindowScreen {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
+    alpha_modes: Vec<wgpu::CompositeAlphaMode>,
     frame: Option<wgpu::SurfaceTexture>,
     /// Told right before each presentation; Wayland paces redraws by it.
     notify: Box<dyn Fn() + Send>,
 }
 
 impl WindowScreen {
-    pub fn new(surface: wgpu::Surface<'static>, config: wgpu::SurfaceConfiguration, notify: Box<dyn Fn() + Send>) -> WindowScreen {
-        WindowScreen { surface, config, frame: None, notify }
+    pub fn new(surface: wgpu::Surface<'static>, config: wgpu::SurfaceConfiguration, alpha_modes: Vec<wgpu::CompositeAlphaMode>, notify: Box<dyn Fn() + Send>) -> WindowScreen {
+        WindowScreen { surface, config, alpha_modes, frame: None, notify }
     }
 }
 
@@ -67,6 +70,30 @@ impl Screen for WindowScreen {
         self.frame = None;
         (self.config.width, self.config.height) = (width, height);
         self.surface.configure(device, &self.config);
+    }
+
+    fn set_transparent(&mut self, device: &wgpu::Device, transparent: bool) {
+        let mode = if transparent {
+            [
+                wgpu::CompositeAlphaMode::PreMultiplied,
+                wgpu::CompositeAlphaMode::PostMultiplied,
+                wgpu::CompositeAlphaMode::Inherit,
+                wgpu::CompositeAlphaMode::Auto,
+            ]
+            .into_iter()
+            .find(|m| self.alpha_modes.contains(m))
+        } else {
+            self.alpha_modes.iter().copied().find(|m| *m == wgpu::CompositeAlphaMode::Opaque)
+        };
+        if let Some(mode) = mode {
+            if self.config.alpha_mode != mode {
+                self.frame = None;
+                self.config.alpha_mode = mode;
+                if self.config.width > 0 && self.config.height > 0 {
+                    self.surface.configure(device, &self.config);
+                }
+            }
+        }
     }
 
     fn acquire(&mut self) -> Result<wgpu::TextureView, Miss> {
@@ -352,6 +379,16 @@ impl Presenter {
             s.configure(renderer.device(), size);
         }
         Ok(t)
+    }
+
+    /// Update the swapchain's composite alpha mode for transparent / opaque windows.
+    pub fn set_transparent(&mut self, transparent: bool) {
+        self.wait();
+        let mut out = lock(&self.shared.output);
+        let Output { renderer, screen, .. } = &mut *out;
+        if let Some(s) = screen {
+            s.set_transparent(renderer.device(), transparent);
+        }
     }
 
     /// Replace the screen, or take it away while the platform has no window for it.

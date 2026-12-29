@@ -38,8 +38,17 @@ export function jsx(type, props, key) {
   if (typeof type === 'function') return type(props);
   if (type === Fragment) { const f = document.createDocumentFragment(); appendChild(f, props.children); return f; }
   const el = document.createElement(type);
-  for (const k of Object.keys(props)) setProp(el, k, props[k]);
+  let refVal = undefined;
+  let hasRef = false;
+  for (const k of Object.keys(props)) {
+    if (k === 'ref') { hasRef = true; refVal = props[k]; }
+    else setProp(el, k, props[k]);
+  }
   appendChild(el, props.children);
+  if ((type === 'select' || type === 'textarea') && props.value !== undefined && props.value !== null && props.value !== false) {
+    el.value = String(props.value);
+  }
+  if (hasRef) setProp(el, 'ref', refVal);
   return el;
 }
 export const jsxs = jsx;

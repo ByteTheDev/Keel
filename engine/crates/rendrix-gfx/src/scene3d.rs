@@ -47,9 +47,11 @@ impl Camera {
     /// Camera view matrix (world -> RH view space, looking along -Z).
     pub fn view(&self) -> Mat4 {
         let up = if self.up.length_squared() > 1e-9 { self.up.normalize() } else { Vec3::Y };
-        let fwd = (self.target - self.position).normalize_or_zero();
+        let delta = self.target - self.position;
+        let target = if delta.length_squared() > 1e-12 { self.target } else { self.position + Vec3::NEG_Z };
+        let fwd = (target - self.position).normalize_or_zero();
         let safe_up = if fwd.dot(up).abs() > 0.999 { Vec3::Z } else { up };
-        glam::camera::rh::view::look_at_mat4(self.position, self.target, safe_up)
+        glam::camera::rh::view::look_at_mat4(self.position, target, safe_up)
     }
 
     /// Camera perspective projection matrix (wgpu NDC Z in [0, 1], Y-up).
@@ -1440,7 +1442,10 @@ pub fn spot_shadow_vp(pos: Vec3, dir: Vec3, outer_cone_deg: f32, range: f32) -> 
 pub fn point_shadow_vps(pos: Vec3, range: f32) -> [Mat4; 6] {
     let far = range.max(1.0);
     let near = (far * 0.01).max(0.01);
-    let proj = glam::camera::rh::proj::directx::perspective(90f32.to_radians(), 1.0, near, far);
+    let mut proj = glam::camera::rh::proj::directx::perspective(90f32.to_radians(), 1.0, near, far);
+    // WebGPU cubemap sampling maps +Y to v=0 on side faces, while look_at with `NEG_Y` up
+    // places -Y at NDC +1 (v=0). Flip projection Y so every shadow face matches cubemap UV orientation.
+    proj.y_axis.y = -proj.y_axis.y;
     let faces: [(Vec3, Vec3); 6] = [
         (Vec3::X, Vec3::NEG_Y),
         (Vec3::NEG_X, Vec3::NEG_Y),

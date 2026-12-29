@@ -188,6 +188,10 @@ impl MediaRegistry {
         MediaRegistry { entries: HashMap::new(), events: VecDeque::new(), tx, rx, output: MediaOutput::Silent, clock: MediaClock::RealTime, next_token: 0 }
     }
 
+    pub fn output(&self) -> MediaOutput {
+        self.output
+    }
+
     pub fn set_output(&mut self, output: MediaOutput) {
         self.output = output;
     }

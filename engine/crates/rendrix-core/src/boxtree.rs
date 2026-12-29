@@ -7,14 +7,21 @@
 
 use crate::table::{self, TableSlots};
 use crate::Engine;
-use rendrix_css::{Align, BorderCollapse, Direction, ListStylePosition, Position, ComputedStyle, Dim, Display, GridLine, RepeatCount, TableLayout, TextAlign, TrackItem, TrackSize, WhiteSpace};
+use rendrix_css::{Align, BorderCollapse, Direction, ListStylePosition, Position, ComputedStyle, Dim, Display, GridLine, RepeatCount, TextAlign, TrackItem, TrackSize, WhiteSpace};
 use rendrix_dom::{NodeId, NodeKind};
 use rendrix_layout::{InlineContent, InlineRun, LayoutKind, LayoutNode};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
-pub const ANON: u64 = 1 << 40;
+pub const ANON: u64 = 1 << 63;
+const ANON_SUB: u64 = 1 << 62;
+const ANON_SLOT_BITS: u32 = 20;
+const ANON_SLOT_MASK: u64 = (1 << ANON_SLOT_BITS) - 1;
+const ANON_BEFORE_SLOT: u64 = 1;
+const ANON_AFTER_SLOT: u64 = 2;
+const ANON_MARKER_SLOT: u64 = 3;
+const ANON_DYNAMIC_START: u64 = 4;
 
 /// `text-indent`: a zero-width, non-breaking spacer run whose letter-spacing is the indent,
 /// placed before the block's first text, so the first line shifts and wraps around it.
@@ -55,7 +62,33 @@ fn indent_first_line(style: &ComputedStyle, items: &mut Vec<Item>) {
 }
 
 pub(crate) fn anon_id(parent: u64, idx: u64) -> u64 {
-    ANON | (parent << 8) | (idx & 0xff)
+    if parent & ANON == 0 {
+        ANON | ((parent & 0xffff_ffff) << ANON_SLOT_BITS) | (idx & ANON_SLOT_MASK)
+    } else {
+        // Nested anonymous leaf under an anonymous row box: preserve the real DOM parent in
+        // bits 20..52 and tag with `ANON_SUB` so it never collides with direct anonymous boxes.
+        let dom_parent = (parent >> ANON_SLOT_BITS) & 0xffff_ffff;
+        let row_slot = parent & ANON_SLOT_MASK;
+        let combined = ((row_slot & 0xfff) << 8) | (idx & 0xff);
+        ANON | ANON_SUB | (dom_parent << ANON_SLOT_BITS) | combined
+    }
+}
+
+/// Originating DOM node and pseudo-element order rank (0 = ::before, 1 = normal, 2 = ::after)
+/// for any box id (real or anonymous).
+pub(crate) fn anon_origin(box_id: u64) -> (NodeId, u8) {
+    if box_id & ANON == 0 {
+        (box_id as NodeId, 1)
+    } else {
+        let parent = ((box_id >> ANON_SLOT_BITS) & 0xffff_ffff) as NodeId;
+        let rank = if box_id & ANON_SUB == 0 {
+            let slot = box_id & ANON_SLOT_MASK;
+            if slot == ANON_BEFORE_SLOT { 0 } else if slot == ANON_AFTER_SLOT { 2 } else { 1 }
+        } else {
+            1
+        };
+        (parent, rank)
+    }
 }
 
 enum Item {
@@ -298,24 +331,10 @@ impl<'a> Builder<'a> {
     }
 
     /// P1: true when this node or anything in its DOM subtree must be rebuilt.
+    /// `self.dirty` is pre-expanded with all ancestors of dirty nodes in `patch_tree_with_units`,
+    /// making this a single O(1) hash lookup.
     fn dirty_at_or_inside(&self, id: NodeId) -> bool {
-        if self.dirty.is_empty() {
-            return false;
-        }
-        if self.dirty.contains(&id) {
-            return true;
-        }
-        let doc = &self.engine.doc;
-        for d in &self.dirty {
-            let mut cur = doc.parent(*d);
-            while let Some(p) = cur {
-                if p == id {
-                    return true;
-                }
-                cur = doc.parent(p);
-            }
-        }
-        false
+        self.dirty.contains(&id)
     }
 
     /// Build the box for element `id`, or `None` if it generates none (`display: none`).
@@ -543,7 +562,7 @@ impl<'a> Builder<'a> {
             items.push(Item::Run(run));
         } else {
             let content = Arc::new(InlineContent::new(vec![run], ps.clone()));
-            let id = anon_id(parent as u64, if before { 250 } else { 251 });
+            let id = anon_id(parent as u64, if before { ANON_BEFORE_SLOT } else { ANON_AFTER_SLOT });
             items.push(Item::Block(LayoutNode { id, style: ps, kind: LayoutKind::Text(content), children: vec![] }));
         }
     }
@@ -644,7 +663,7 @@ impl<'a> Builder<'a> {
                         let ms = Arc::new(ms);
                         let run = InlineRun { text: m, style: ms.clone(), node: parent as u64, is_break: false };
                         let content = Arc::new(InlineContent::new(vec![run], ms.clone()));
-                        items.push(Item::Block(LayoutNode { id: anon_id(parent as u64, 252), style: ms, kind: LayoutKind::Text(content), children: vec![] }));
+                        items.push(Item::Block(LayoutNode { id: anon_id(parent as u64, ANON_MARKER_SLOT), style: ms, kind: LayoutKind::Text(content), children: vec![] }));
                     }
                 }
             }
@@ -732,7 +751,7 @@ impl<'a> Builder<'a> {
     fn arrange(&mut self, id: NodeId, style: &Arc<ComputedStyle>, flex: bool, items: Vec<Item>) -> (LayoutKind, Vec<LayoutNode>) {
         let lid = id as u64;
         let mut children: Vec<LayoutNode> = Vec::new();
-        let mut anon_idx = 1u64;
+        let mut anon_idx = ANON_DYNAMIC_START;
 
         if flex {
             let mut buf: Vec<InlineRun> = Vec::new();
@@ -1193,7 +1212,17 @@ pub(crate) fn patch_tree_with_units(engine: &Engine, old_root: &mut LayoutNode, 
     if units.is_empty() {
         return (true, Vec::new());
     }
-    let dirty: HashSet<NodeId> = dirty_ids.iter().copied().collect();
+    // Pre-expand `dirty` with all ancestors of `dirty_ids` so `Builder::dirty_at_or_inside` is O(1).
+    let mut dirty: HashSet<NodeId> = HashSet::with_capacity(dirty_ids.len() * 4);
+    for &id in dirty_ids {
+        let mut cur = Some(id);
+        while let Some(n) = cur {
+            if !dirty.insert(n) {
+                break;
+            }
+            cur = engine.doc.parent(n);
+        }
+    }
     let mut pool: HashMap<u64, LayoutNode> = HashMap::new();
     let mut rebuilt_units = Vec::with_capacity(units.len());
     for u in &units {

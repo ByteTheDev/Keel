@@ -167,6 +167,7 @@ fn parse_paint(s: &str) -> Option<Color> {
 }
 
 /// Fold `style="fill:...;stroke:...;..."` presentation declarations into the attribute list.
+/// Inline `style="..."` overrides SVG presentation attributes per SVG 2 / CSS Cascade.
 fn expand_style(attrs: &mut Attrs) {
     let Some(pos) = attrs.iter().position(|(k, _)| k == "style") else { return };
     let style = attrs.remove(pos).1;
@@ -174,10 +175,12 @@ fn expand_style(attrs: &mut Attrs) {
         let Some((k, v)) = decl.split_once(':') else { continue };
         let k = k.trim().to_ascii_lowercase();
         let v = v.trim().to_string();
-        if matches!(k.as_str(), "fill" | "stroke" | "stroke-width" | "opacity" | "fill-opacity" | "stroke-opacity" | "fill-rule")
-            && !attrs.iter().any(|(ek, _)| *ek == k)
-        {
-            attrs.push((k, v));
+        if matches!(k.as_str(), "fill" | "stroke" | "stroke-width" | "opacity" | "fill-opacity" | "stroke-opacity" | "fill-rule") {
+            if let Some(existing) = attrs.iter_mut().find(|(ek, _)| *ek == k) {
+                existing.1 = v;
+            } else {
+                attrs.push((k, v));
+            }
         }
     }
 }
@@ -389,6 +392,8 @@ fn flatten_path(d: &str) -> Vec<(Vec<[f32; 2]>, bool)> {
     let mut closed = false;
     let mut pos = [0.0f32, 0.0];
     let mut start = [0.0f32, 0.0];
+    let mut last_cubic_ctrl: Option<[f32; 2]> = None;
+    let mut last_quad_ctrl: Option<[f32; 2]> = None;
     let mut cmd = 'M';
     let mut i = 0;
     let flush = |cur: &mut Vec<[f32; 2]>, closed: &mut bool, out: &mut Vec<(Vec<[f32; 2]>, bool)>| {
@@ -407,12 +412,20 @@ fn flatten_path(d: &str) -> Vec<(Vec<[f32; 2]>, bool)> {
                     pos = start;
                     flush(&mut cur, &mut closed, &mut out);
                 }
+                last_cubic_ctrl = None;
+                last_quad_ctrl = None;
                 continue;
             }
             continue;
         }
         let rel = cmd.is_ascii_lowercase();
         let up = cmd.to_ascii_uppercase();
+        if !matches!(up, 'C' | 'S') {
+            last_cubic_ctrl = None;
+        }
+        if !matches!(up, 'Q' | 'T') {
+            last_quad_ctrl = None;
+        }
         let pt = |x: f32, y: f32| if rel { [pos[0] + x, pos[1] + y] } else { [x, y] };
         match up {
             'M' => {
@@ -462,18 +475,16 @@ fn flatten_path(d: &str) -> Vec<(Vec<[f32; 2]>, bool)> {
                 for k in 1..=12 {
                     cur.push(cubic_at(p0, p1, p2, p3, k as f32 / 12.0));
                 }
+                last_cubic_ctrl = Some(p2);
                 pos = p3;
             }
             'S' => {
                 // Smooth cubic: first control mirrors the previous C/S second control.
                 let (Some(x2), Some(y2), Some(x), Some(y)) = (next_num(&toks, &mut i), next_num(&toks, &mut i), next_num(&toks, &mut i), next_num(&toks, &mut i)) else { break };
                 let p0 = pos;
-                // Recover previous second control from the flattened tail (last two points).
-                let p1 = if cur.len() >= 2 {
-                    let (a, b) = (cur[cur.len() - 2], cur[cur.len() - 1]);
-                    [2.0 * b[0] - a[0], 2.0 * b[1] - a[1]]
-                } else {
-                    p0
+                let p1 = match last_cubic_ctrl {
+                    Some(c) => [2.0 * p0[0] - c[0], 2.0 * p0[1] - c[1]],
+                    None => p0,
                 };
                 let (p2, p3) = (pt(x2, y2), pt(x, y));
                 if cur.is_empty() {
@@ -482,6 +493,7 @@ fn flatten_path(d: &str) -> Vec<(Vec<[f32; 2]>, bool)> {
                 for k in 1..=12 {
                     cur.push(cubic_at(p0, p1, p2, p3, k as f32 / 12.0));
                 }
+                last_cubic_ctrl = Some(p2);
                 pos = p3;
             }
             'Q' => {
@@ -494,17 +506,16 @@ fn flatten_path(d: &str) -> Vec<(Vec<[f32; 2]>, bool)> {
                 for k in 1..=8 {
                     cur.push(quad_at(p0, p1, p2, k as f32 / 8.0));
                 }
+                last_quad_ctrl = Some(p1);
                 pos = p2;
             }
             'T' => {
                 let (Some(x), Some(y)) = (next_num(&toks, &mut i), next_num(&toks, &mut i)) else { break };
                 let p2 = pt(x, y);
                 let p0 = pos;
-                let p1 = if cur.len() >= 2 {
-                    let (a, b) = (cur[cur.len() - 2], cur[cur.len() - 1]);
-                    [2.0 * b[0] - a[0], 2.0 * b[1] - a[1]]
-                } else {
-                    p0
+                let p1 = match last_quad_ctrl {
+                    Some(c) => [2.0 * p0[0] - c[0], 2.0 * p0[1] - c[1]],
+                    None => p0,
                 };
                 if cur.is_empty() {
                     cur.push(p0);
@@ -512,6 +523,7 @@ fn flatten_path(d: &str) -> Vec<(Vec<[f32; 2]>, bool)> {
                 for k in 1..=8 {
                     cur.push(quad_at(p0, p1, p2, k as f32 / 8.0));
                 }
+                last_quad_ctrl = Some(p1);
                 pos = p2;
             }
             'A' => {
@@ -760,8 +772,9 @@ fn build_shape(name: &str, attrs: &Attrs, h: &Inherited, vb_xf: [f32; 6]) -> Opt
                 // Lines have no area: only strokes paint.
             }
             let p = xf_poly(&[[x1, y1], [x2, y2]], xf);
+            let sw_scale = (xf[0] * xf[3] - xf[1] * xf[2]).abs().sqrt();
             // A line is stroke-only.
-            return Some(Shape { polys: vec![p], closed_flags: vec![false], fill: None, stroke, stroke_width: h.stroke_width, evenodd: h.evenodd });
+            return Some(Shape { polys: vec![p], closed_flags: vec![false], fill: None, stroke, stroke_width: h.stroke_width * sw_scale, evenodd: h.evenodd });
         }
         "polyline" | "polygon" => {
             let Some(pstr) = attr(attrs, "points") else { return None };
@@ -782,7 +795,17 @@ fn build_shape(name: &str, attrs: &Attrs, h: &Inherited, vb_xf: [f32; 6]) -> Opt
             if subs.is_empty() {
                 return None;
             }
-            subs.into_iter().map(|(p, _)| xf_poly(&p, xf)).collect()
+            let sw_scale = (xf[0] * xf[3] - xf[1] * xf[2]).abs().sqrt();
+            let mut polys = Vec::with_capacity(subs.len());
+            let mut closed_flags = Vec::with_capacity(subs.len());
+            for (p, closed) in subs {
+                polys.push(xf_poly(&p, xf));
+                closed_flags.push(closed);
+            }
+            if polys.iter().all(|p| p.len() < 2) {
+                return None;
+            }
+            return Some(Shape { polys, closed_flags, fill, stroke, stroke_width: h.stroke_width * sw_scale, evenodd: h.evenodd });
         }
         _ => return None,
     };
@@ -793,8 +816,9 @@ fn build_shape(name: &str, attrs: &Attrs, h: &Inherited, vb_xf: [f32; 6]) -> Opt
         .iter()
         .map(|_| matches!(name, "rect" | "circle" | "ellipse" | "polygon"))
         .collect();
+    let sw_scale = (xf[0] * xf[3] - xf[1] * xf[2]).abs().sqrt();
     // Open polylines/paths fill implicitly closed (matches canvas fill semantics).
-    Some(Shape { polys, closed_flags, fill, stroke, stroke_width: h.stroke_width, evenodd: h.evenodd })
+    Some(Shape { polys, closed_flags, fill, stroke, stroke_width: h.stroke_width * sw_scale, evenodd: h.evenodd })
 }
 
 // ---- raster ---------------------------------------------------------------------------------

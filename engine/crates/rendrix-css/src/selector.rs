@@ -128,6 +128,7 @@ pub enum PseudoElement {
 pub struct Compound {
     pub tag: Option<String>,
     pub id: Option<String>,
+    pub extra_ids: Vec<String>,
     pub classes: Vec<String>,
     pub attrs: Vec<AttrSelector>,
     pub pseudos: Vec<PseudoClass>,
@@ -251,6 +252,106 @@ impl Selector {
             }
         }
     }
+    fn match_from_scoped<E: SelectorElement>(&self, idx: usize, el: &E, scope_id: u64, leading: Option<Combinator>) -> bool {
+        if !compound_matches(&self.compounds[idx], el) {
+            return false;
+        }
+        if idx == 0 {
+            return match leading {
+                None | Some(Combinator::Descendant) => is_strict_descendant_of(el, scope_id),
+                Some(Combinator::Child) => el.parent_element().is_some_and(|p| p.node_id() == scope_id),
+                Some(Combinator::NextSibling) => el.prev_sibling_element().is_some_and(|p| p.node_id() == scope_id),
+                Some(Combinator::SubsequentSibling) => is_following_sibling_of(el, scope_id),
+            };
+        }
+        match self.combinators[idx - 1] {
+            Combinator::Child => el.parent_element().is_some_and(|p| self.match_from_scoped(idx - 1, &p, scope_id, leading)),
+            Combinator::Descendant => {
+                let mut cur = el.parent_element();
+                while let Some(p) = cur {
+                    if p.node_id() == scope_id && matches!(leading, None | Some(Combinator::Descendant | Combinator::Child)) {
+                        break;
+                    }
+                    if self.match_from_scoped(idx - 1, &p, scope_id, leading) {
+                        return true;
+                    }
+                    cur = p.parent_element();
+                }
+                false
+            }
+            Combinator::NextSibling => el.prev_sibling_element().is_some_and(|p| self.match_from_scoped(idx - 1, &p, scope_id, leading)),
+            Combinator::SubsequentSibling => {
+                let mut cur = el.prev_sibling_element();
+                while let Some(p) = cur {
+                    if p.node_id() == scope_id && matches!(leading, Some(Combinator::NextSibling | Combinator::SubsequentSibling)) {
+                        break;
+                    }
+                    if self.match_from_scoped(idx - 1, &p, scope_id, leading) {
+                        return true;
+                    }
+                    cur = p.prev_sibling_element();
+                }
+                false
+            }
+        }
+    }
+}
+
+fn is_strict_descendant_of<E: SelectorElement>(el: &E, ancestor_id: u64) -> bool {
+    if ancestor_id == 0 {
+        return true;
+    }
+    let mut cur = el.parent_element();
+    while let Some(p) = cur {
+        if p.node_id() == ancestor_id {
+            return true;
+        }
+        cur = p.parent_element();
+    }
+    false
+}
+
+fn is_following_sibling_of<E: SelectorElement>(el: &E, prev_id: u64) -> bool {
+    if prev_id == 0 {
+        return true;
+    }
+    let mut cur = el.prev_sibling_element();
+    while let Some(p) = cur {
+        if p.node_id() == prev_id {
+            return true;
+        }
+        cur = p.prev_sibling_element();
+    }
+    false
+}
+
+fn eq_str(a: &str, b: &str, ci: bool) -> bool {
+    if ci { a.eq_ignore_ascii_case(b) } else { a == b }
+}
+
+fn starts_with_str(hay: &str, needle: &str, ci: bool) -> bool {
+    if !ci {
+        return hay.starts_with(needle);
+    }
+    hay.len() >= needle.len() && hay.as_bytes()[..needle.len()].eq_ignore_ascii_case(needle.as_bytes())
+}
+
+fn ends_with_str(hay: &str, needle: &str, ci: bool) -> bool {
+    if !ci {
+        return hay.ends_with(needle);
+    }
+    hay.len() >= needle.len() && hay.as_bytes()[hay.len() - needle.len()..].eq_ignore_ascii_case(needle.as_bytes())
+}
+
+fn contains_str(hay: &str, needle: &str, ci: bool) -> bool {
+    if !ci {
+        return hay.contains(needle);
+    }
+    if needle.is_empty() {
+        return true;
+    }
+    let nb = needle.as_bytes();
+    hay.as_bytes().windows(nb.len()).any(|w| w.eq_ignore_ascii_case(nb))
 }
 
 fn compound_matches<E: SelectorElement>(c: &Compound, el: &E) -> bool {
@@ -264,24 +365,34 @@ fn compound_matches<E: SelectorElement>(c: &Compound, el: &E) -> bool {
             return false;
         }
     }
+    for id in &c.extra_ids {
+        if el.id() != Some(id.as_str()) {
+            return false;
+        }
+    }
     if !c.classes.iter().all(|cl| el.has_class(cl)) {
         return false;
     }
     for a in &c.attrs {
         let Some(v) = el.attr(&a.name) else { return false };
-        let (v, want) = if a.case_insensitive {
-            (v.to_ascii_lowercase(), a.value.to_ascii_lowercase())
-        } else {
-            (v.to_string(), a.value.clone())
-        };
+        if a.op == AttrOp::Exists {
+            continue;
+        }
+        let want = a.value.as_str();
+        let ci = a.case_insensitive;
         let ok = match a.op {
             AttrOp::Exists => true,
-            AttrOp::Equals => v == want,
-            AttrOp::Includes => v.split_whitespace().any(|w| w == want),
-            AttrOp::DashMatch => v == want || v.starts_with(&format!("{want}-")),
-            AttrOp::Prefix => !want.is_empty() && v.starts_with(&want),
-            AttrOp::Suffix => !want.is_empty() && v.ends_with(&want),
-            AttrOp::Substring => !want.is_empty() && v.contains(&want),
+            AttrOp::Equals => eq_str(v, want, ci),
+            AttrOp::Includes => v.split_whitespace().any(|w| eq_str(w, want, ci)),
+            AttrOp::DashMatch => {
+                eq_str(v, want, ci)
+                    || (v.len() > want.len()
+                        && v.as_bytes()[want.len()] == b'-'
+                        && starts_with_str(v, want, ci))
+            }
+            AttrOp::Prefix => !want.is_empty() && starts_with_str(v, want, ci),
+            AttrOp::Suffix => !want.is_empty() && ends_with_str(v, want, ci),
+            AttrOp::Substring => !want.is_empty() && contains_str(v, want, ci),
         };
         if !ok {
             return false;
@@ -340,14 +451,54 @@ fn pseudo_matches<E: SelectorElement>(p: &PseudoClass, el: &E) -> bool {
 }
 
 fn has_matches<E: SelectorElement>(h: &HasSelector, el: &E) -> bool {
+    if h.selector.pseudo_element.is_some() {
+        return false;
+    }
+    let scope_id = el.node_id();
+    let multi = h.selector.compounds.len() > 1;
+    let subject_idx = h.selector.compounds.len() - 1;
+    let test = |cand: &E| -> bool {
+        if scope_id != 0 {
+            h.selector.match_from_scoped(subject_idx, cand, scope_id, h.combinator)
+        } else {
+            h.selector.matches(cand)
+        }
+    };
+    let dfs_any = |roots: Vec<E>| -> bool {
+        let mut stack = roots;
+        while let Some(n) = stack.pop() {
+            if test(&n) {
+                return true;
+            }
+            stack.extend(n.child_elements());
+        }
+        false
+    };
     match h.combinator {
-        None | Some(Combinator::Descendant) => el.descendant_elements().iter().any(|d| h.selector.matches(d)),
-        Some(Combinator::Child) => el.child_elements().iter().any(|c| h.selector.matches(c)),
-        Some(Combinator::NextSibling) => el.next_sibling_element().is_some_and(|s| h.selector.matches(&s)),
+        None | Some(Combinator::Descendant) => dfs_any(el.child_elements()),
+        Some(Combinator::Child) => {
+            if multi {
+                dfs_any(el.child_elements())
+            } else {
+                el.child_elements().iter().any(|c| compound_matches(&h.selector.compounds[0], c))
+            }
+        }
+        Some(Combinator::NextSibling) => {
+            let Some(s) = el.next_sibling_element() else { return false };
+            if multi {
+                dfs_any(vec![s])
+            } else {
+                compound_matches(&h.selector.compounds[0], &s)
+            }
+        }
         Some(Combinator::SubsequentSibling) => {
             let mut cur = el.next_sibling_element();
             while let Some(s) = cur {
-                if h.selector.matches(&s) {
+                if multi {
+                    if dfs_any(vec![s.clone()]) {
+                        return true;
+                    }
+                } else if compound_matches(&h.selector.compounds[0], &s) {
                     return true;
                 }
                 cur = s.next_sibling_element();
@@ -393,7 +544,11 @@ fn parse_compound(chars: &[char], mut i: usize) -> Option<CompoundParse> {
                 if name.is_empty() {
                     return None;
                 }
-                c.id = Some(name);
+                if c.id.is_none() {
+                    c.id = Some(name);
+                } else {
+                    c.extra_ids.push(name);
+                }
                 spec.0 += 1;
                 i = n;
             }
@@ -407,7 +562,29 @@ fn parse_compound(chars: &[char], mut i: usize) -> Option<CompoundParse> {
                 i = n;
             }
             '[' => {
-                let close = chars[i..].iter().position(|&ch| ch == ']')? + i;
+                let mut quote: Option<char> = None;
+                let mut escaped = false;
+                let mut close = None;
+                let mut j = i + 1;
+                while j < chars.len() {
+                    let ch = chars[j];
+                    if let Some(q) = quote {
+                        if escaped {
+                            escaped = false;
+                        } else if ch == '\\' {
+                            escaped = true;
+                        } else if ch == q {
+                            quote = None;
+                        }
+                    } else if ch == '"' || ch == '\'' {
+                        quote = Some(ch);
+                    } else if ch == ']' {
+                        close = Some(j);
+                        break;
+                    }
+                    j += 1;
+                }
+                let close = close?;
                 let body: String = chars[i + 1..close].iter().collect();
                 c.attrs.push(parse_attr(&body)?);
                 spec.1 += 1;
@@ -479,7 +656,14 @@ fn parse_compound(chars: &[char], mut i: usize) -> Option<CompoundParse> {
                         PseudoClass::NthOfType(x, y)
                     }
                     ("not", Some(a)) => {
-                        let list = Selector::parse_list(&a);
+                        let parts = split_top_level(&a, ',');
+                        if parts.is_empty() {
+                            return None;
+                        }
+                        let mut list = Vec::with_capacity(parts.len());
+                        for p in &parts {
+                            list.push(Selector::parse(p.trim())?);
+                        }
                         let m = list.iter().map(|s| s.specificity).max().unwrap_or_default();
                         spec = (spec.0 + m.0, spec.1 + m.1, spec.2 + m.2);
                         c.pseudos.push(PseudoClass::Not(list));
@@ -534,34 +718,80 @@ fn parse_compound(chars: &[char], mut i: usize) -> Option<CompoundParse> {
 }
 
 fn parse_attr(body: &str) -> Option<AttrSelector> {
-    let body = body.trim();
-    let ops = ["~=", "|=", "^=", "$=", "*=", "="];
-    for op in ops {
-        if let Some(pos) = body.find(op) {
-            let name = body[..pos].trim().to_string();
-            let mut value = body[pos + op.len()..].trim().to_string();
-            let mut ci = false;
-            if let Some(stripped) = value.strip_suffix(" i").or_else(|| value.strip_suffix(" I")) {
-                value = stripped.trim().to_string();
-                ci = true;
+    let chars: Vec<char> = body.trim().chars().collect();
+    if chars.is_empty() {
+        return None;
+    }
+    let (name, mut i) = read_ident(&chars, 0);
+    if name.is_empty() {
+        return None;
+    }
+    let name = name.to_ascii_lowercase();
+    while i < chars.len() && chars[i].is_whitespace() {
+        i += 1;
+    }
+    if i >= chars.len() {
+        return Some(AttrSelector { name, op: AttrOp::Exists, value: String::new(), case_insensitive: false });
+    }
+    let op = match (chars[i], chars.get(i + 1).copied()) {
+        ('~', Some('=')) => { i += 2; AttrOp::Includes }
+        ('|', Some('=')) => { i += 2; AttrOp::DashMatch }
+        ('^', Some('=')) => { i += 2; AttrOp::Prefix }
+        ('$', Some('=')) => { i += 2; AttrOp::Suffix }
+        ('*', Some('=')) => { i += 2; AttrOp::Substring }
+        ('=', _) => { i += 1; AttrOp::Equals }
+        _ => return None,
+    };
+    while i < chars.len() && chars[i].is_whitespace() {
+        i += 1;
+    }
+    if i >= chars.len() {
+        return None;
+    }
+    let mut value = String::new();
+    if chars[i] == '"' || chars[i] == '\'' {
+        let q = chars[i];
+        i += 1;
+        let mut closed = false;
+        while i < chars.len() {
+            if chars[i] == '\\' && i + 1 < chars.len() {
+                value.push(chars[i + 1]);
+                i += 2;
+            } else if chars[i] == q {
+                i += 1;
+                closed = true;
+                break;
+            } else {
+                value.push(chars[i]);
+                i += 1;
             }
-            let value = value.trim_matches(|c| c == '"' || c == '\'').to_string();
-            let op = match op {
-                "~=" => AttrOp::Includes,
-                "|=" => AttrOp::DashMatch,
-                "^=" => AttrOp::Prefix,
-                "$=" => AttrOp::Suffix,
-                "*=" => AttrOp::Substring,
-                _ => AttrOp::Equals,
-            };
-            return Some(AttrSelector { name: name.to_ascii_lowercase(), op, value, case_insensitive: ci });
+        }
+        if !closed {
+            return None;
+        }
+    } else {
+        while i < chars.len() && !chars[i].is_whitespace() {
+            if chars[i] == '\\' && i + 1 < chars.len() {
+                value.push(chars[i + 1]);
+                i += 2;
+            } else {
+                value.push(chars[i]);
+                i += 1;
+            }
         }
     }
-    if body.is_empty() {
-        None
-    } else {
-        Some(AttrSelector { name: body.to_ascii_lowercase(), op: AttrOp::Exists, value: String::new(), case_insensitive: false })
+    while i < chars.len() && chars[i].is_whitespace() {
+        i += 1;
     }
+    let mut ci = false;
+    if i < chars.len() {
+        match chars[i] {
+            'i' | 'I' if i + 1 == chars.len() => ci = true,
+            's' | 'S' if i + 1 == chars.len() => {}
+            _ => return None,
+        }
+    }
+    Some(AttrSelector { name, op, value, case_insensitive: ci })
 }
 
 /// Parse the `an+b` microsyntax.
@@ -618,11 +848,16 @@ pub fn split_top_level(input: &str, sep: char) -> Vec<String> {
     let mut out = Vec::new();
     let mut depth = 0i32;
     let mut quote: Option<char> = None;
+    let mut escaped = false;
     let mut cur = String::new();
     for c in input.chars() {
         if let Some(q) = quote {
             cur.push(c);
-            if c == q {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == q {
                 quote = None;
             }
             continue;

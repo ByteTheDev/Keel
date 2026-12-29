@@ -148,9 +148,15 @@ function wrap(id) {
   const hit = r && r.deref();
   if (hit) return hit;
   const type = N('node_type', id);
+  if (type === 1) {
+    const tag = N('tag', id);
+    const obj = Object.create(elementClass(tag).prototype);
+    obj._tag = tag;
+    obj._upperTag = tag ? tag.toUpperCase() : '';
+    return adopt(obj, id);
+  }
   let proto;
-  if (type === 1) proto = elementClass(N('tag', id)).prototype;
-  else if (type === 3) proto = Text.prototype;
+  if (type === 3) proto = Text.prototype;
   else if (type === 8) proto = Comment.prototype;
   else if (type === 9) proto = Document.prototype;
   else proto = DocumentFragment.prototype;
@@ -196,15 +202,22 @@ class Node extends EventTarget {
   normalize() {}
   compareDocumentPosition(o) {
     if (this === o) return 0;
-    if (this.contains(o)) return 20;
-    if (o.contains(this)) return 10;
-    const all = N('query_all', document[ID], '*').map(wrap);
-    const a = all.indexOf(this), b = all.indexOf(o);
-    if (a < 0 || b < 0) return 1;
-    return a < b ? 4 : 2;
+    const aid = this[ID], bid = idOf(o);
+    if (N('contains', aid, bid)) return 20;
+    if (N('contains', bid, aid)) return 10;
+    const pa = [], pb = [];
+    for (let cur = aid; cur !== null && cur !== undefined; cur = N('parent', cur)) pa.push(cur);
+    for (let cur = bid; cur !== null && cur !== undefined; cur = N('parent', cur)) pb.push(cur);
+    if (pa[pa.length - 1] !== pb[pb.length - 1]) return 1 | 32 | (aid < bid ? 4 : 2);
+    let ia = pa.length - 1, ib = pb.length - 1;
+    while (ia > 0 && ib > 0 && pa[ia - 1] === pb[ib - 1]) { ia--; ib--; }
+    const lca = pa[ia];
+    const ca = pa[ia - 1], cb = pb[ib - 1];
+    const kids = N('children', lca);
+    return kids.indexOf(ca) < kids.indexOf(cb) ? 4 : 2;
   }
   get textContent() { return this.nodeType === 9 ? null : N('text_content', this[ID]); }
-  set textContent(v) { N('set_text_content', this[ID], v == null ? '' : String(v)); }
+  set textContent(v) { if (this.nodeType === 9) return; N('set_text_content', this[ID], v == null ? '' : String(v)); }
   _eventParent() { const p = N('parent', this[ID]); return p === null ? null : wrap(p); }
 }
 
@@ -220,37 +233,75 @@ class CharacterData extends Node {
 }
 class Text extends CharacterData {
   constructor(data = '') { super(); adopt(this, N('create_text', String(data))); }
+  get nodeType() { return 3; }
   get wholeText() { return this.data; }
 }
 class Comment extends CharacterData {
   constructor(data = '') { super(); adopt(this, N('create_comment', String(data))); }
+  get nodeType() { return 8; }
+}
+
+function nodesToInsertable(nodes) {
+  if (nodes.length === 1) return toNode(nodes[0]);
+  const f = document.createDocumentFragment();
+  for (const n of nodes) f.appendChild(toNode(n));
+  return f;
 }
 
 // ParentNode / ChildNode mixins
 function parentNodeMixin(P) {
   Object.defineProperties(P, {
     children: { get() { return HTMLCollection.from(wrapAll(N('children', this[ID])).filter(n => n.nodeType === 1)); }, configurable: true },
-    childElementCount: { get() { return this.children.length; }, configurable: true },
-    firstElementChild: { get() { return this.children[0] || null; }, configurable: true },
-    lastElementChild: { get() { const c = this.children; return c[c.length - 1] || null; }, configurable: true },
+    childElementCount: { get() { let n = 0; for (const id of N('children', this[ID])) if (N('node_type', id) === 1) n++; return n; }, configurable: true },
+    firstElementChild: { get() { for (const id of N('children', this[ID])) if (N('node_type', id) === 1) return wrap(id); return null; }, configurable: true },
+    lastElementChild: { get() { const kids = N('children', this[ID]); for (let i = kids.length - 1; i >= 0; i--) if (N('node_type', kids[i]) === 1) return wrap(kids[i]); return null; }, configurable: true },
   });
   P.querySelector = function (sel) { return wrap(mut('query', this[ID], String(sel))); };
   P.querySelectorAll = function (sel) { return NodeList.from(wrapAll(mut('query_all', this[ID], String(sel)))); };
-  P.append = function (...nodes) { for (const n of nodes) this.appendChild(toNode(n)); };
-  P.prepend = function (...nodes) { const first = this.firstChild; for (const n of nodes) this.insertBefore(toNode(n), first); };
-  P.replaceChildren = function (...nodes) { N('set_text_content', this[ID], ''); this.append(...nodes); };
-  P.getElementById = function (id) { return wrap(N('by_id', String(id))); };
+  P.append = function (...nodes) { if (nodes.length) this.appendChild(nodesToInsertable(nodes)); };
+  P.prepend = function (...nodes) {
+    if (!nodes.length) return;
+    let first = this.firstChild;
+    while (first && nodes.includes(first)) first = first.nextSibling;
+    this.insertBefore(nodesToInsertable(nodes), first);
+  };
+  P.replaceChildren = function (...nodes) { N('set_text_content', this[ID], ''); if (nodes.length) this.append(...nodes); };
 }
 function childNodeMixin(P) {
   P.remove = function () { const p = this.parentNode; if (p) p.removeChild(this); };
-  P.before = function (...nodes) { const p = this.parentNode; if (p) for (const n of nodes) p.insertBefore(toNode(n), this); };
-  P.after = function (...nodes) { const p = this.parentNode; if (!p) return; const next = this.nextSibling; for (const n of nodes) p.insertBefore(toNode(n), next); };
-  P.replaceWith = function (...nodes) { const p = this.parentNode; if (!p) return; const next = this.nextSibling; p.removeChild(this); for (const n of nodes) p.insertBefore(toNode(n), next); };
+  P.before = function (...nodes) {
+    const p = this.parentNode;
+    if (!p || !nodes.length) return;
+    let ref = this;
+    while (ref && nodes.includes(ref)) ref = ref.nextSibling;
+    p.insertBefore(nodesToInsertable(nodes), ref);
+  };
+  P.after = function (...nodes) {
+    const p = this.parentNode;
+    if (!p || !nodes.length) return;
+    let next = this.nextSibling;
+    while (next && nodes.includes(next)) next = next.nextSibling;
+    p.insertBefore(nodesToInsertable(nodes), next);
+  };
+  P.replaceWith = function (...nodes) {
+    const p = this.parentNode;
+    if (!p) return;
+    let next = this.nextSibling;
+    while (next && nodes.includes(next)) next = next.nextSibling;
+    const node = nodes.length ? nodesToInsertable(nodes) : null;
+    if (this.parentNode === p) p.removeChild(this);
+    if (node) p.insertBefore(node, next);
+  };
 }
 childNodeMixin(CharacterData.prototype);
 
 class DocumentFragment extends Node {
   constructor() { super(); adopt(this, N('create_fragment')); }
+  get nodeType() { return 11; }
+  getElementById(id) {
+    const esc = String(id).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    return this.querySelector(`[id="${esc}"]`);
+  }
 }
 parentNodeMixin(DocumentFragment.prototype);
 
@@ -347,39 +398,68 @@ class ShadowRoot extends DocumentFragment {
   get activeElement() { return null; }
 }
 
-function upgradeCustom(el) {
-  if (!el || el.nodeType !== 1) return;
-  const name = (el.localName || '').toLowerCase();
-  const ctor = customRegistry.get(name);
-  if (ctor && Object.getPrototypeOf(el) !== ctor.prototype) {
-    Object.setPrototypeOf(el, ctor.prototype);
-    try { if (el.connectedCallback && el.isConnected) el.connectedCallback(); } catch (e) { reportError(e); }
+function upgradeCustom(el, fireConnected) {
+  if (customRegistry.size === 0 || !el || el.nodeType !== 1) return;
+  const check = node => {
+    const name = (node.localName || '').toLowerCase();
+    const ctor = customRegistry.get(name);
+    if (ctor && Object.getPrototypeOf(node) !== ctor.prototype) Object.setPrototypeOf(node, ctor.prototype);
+    if (fireConnected && typeof node.connectedCallback === 'function' && node.isConnected) {
+      try { node.connectedCallback(); } catch (e) { reportError(e); }
+    }
+  };
+  check(el);
+  try { for (const d of el.querySelectorAll('*')) check(d); } catch (_) {}
+}
+function fireDisconnected(el) {
+  if (customRegistry.size === 0 || !el || el.nodeType !== 1) return;
+  if (typeof el.disconnectedCallback === 'function') {
+    try { el.disconnectedCallback(); } catch (e) { reportError(e); }
   }
-  // Upgrade descendants created via innerHTML/parser.
   try {
     for (const d of el.querySelectorAll('*')) {
-      const n = (d.localName || '').toLowerCase();
-      const c = customRegistry.get(n);
-      if (c && Object.getPrototypeOf(d) !== c.prototype) Object.setPrototypeOf(d, c.prototype);
+      if (typeof d.disconnectedCallback === 'function') {
+        try { d.disconnectedCallback(); } catch (e) { reportError(e); }
+      }
     }
   } catch (_) {}
 }
 const origAppendChild = Node.prototype.appendChild;
 Node.prototype.appendChild = function (c) {
+  if (customRegistry.size === 0) return origAppendChild.call(this, c);
+  const inserted = c && c.nodeType === 11 ? [...c.childNodes] : [c];
   const r = origAppendChild.call(this, c);
-  try { upgradeCustom(c); if (c.connectedCallback && c.isConnected) c.connectedCallback(); } catch (e) { reportError(e); }
+  const connected = this.isConnected;
+  for (const n of inserted) upgradeCustom(n, connected);
   return r;
 };
 const origInsertBefore = Node.prototype.insertBefore;
 Node.prototype.insertBefore = function (c, ref) {
+  if (customRegistry.size === 0) return origInsertBefore.call(this, c, ref);
+  const inserted = c && c.nodeType === 11 ? [...c.childNodes] : [c];
   const r = origInsertBefore.call(this, c, ref);
-  try { upgradeCustom(c); if (c.connectedCallback && c.isConnected) c.connectedCallback(); } catch (e) { reportError(e); }
+  const connected = this.isConnected;
+  for (const n of inserted) upgradeCustom(n, connected);
   return r;
 };
 const origRemoveChild = Node.prototype.removeChild;
 Node.prototype.removeChild = function (c) {
-  try { if (c.disconnectedCallback) c.disconnectedCallback(); } catch (e) { reportError(e); }
-  return origRemoveChild.call(this, c);
+  if (customRegistry.size === 0) return origRemoveChild.call(this, c);
+  const wasConnected = !!(c && c.isConnected);
+  const r = origRemoveChild.call(this, c);
+  if (wasConnected) fireDisconnected(c);
+  return r;
+};
+const origReplaceChild = Node.prototype.replaceChild;
+Node.prototype.replaceChild = function (n, o) {
+  if (customRegistry.size === 0) return origReplaceChild.call(this, n, o);
+  const wasConnected = !!(o && o.isConnected);
+  const inserted = n && n.nodeType === 11 ? [...n.childNodes] : [n];
+  const r = origReplaceChild.call(this, n, o);
+  if (wasConnected && o !== n) fireDisconnected(o);
+  const connected = this.isConnected;
+  for (const node of inserted) upgradeCustom(node, connected);
+  return r;
 };
 
 const customElementsImpl = {
@@ -437,19 +517,49 @@ function parseDecls(text) {
 const serializeDecls = m => [...m].map(([k, [v, imp]]) => `${k}: ${v}${imp ? ' !important' : ''};`).join(' ');
 
 class CSSStyleDeclaration {
-  constructor(el) { Object.defineProperty(this, '_el', { value: el }); }
-  _map() { return parseDecls(this._el.getAttribute('style') || ''); }
-  _write(m) { const t = serializeDecls(m); if (t) this._el.setAttribute('style', t); else this._el.removeAttribute('style'); }
-  getPropertyValue(n) { const e = this._map().get(String(n).startsWith('--') ? n : String(n).toLowerCase()); return e ? e[0] : ''; }
-  getPropertyPriority(n) { const e = this._map().get(String(n).toLowerCase()); return e && e[1] ? 'important' : ''; }
+  constructor(el) {
+    Object.defineProperty(this, '_el', { value: el });
+    this._cachedText = null;
+    this._cachedMap = null;
+  }
+  _map() {
+    const raw = this._el.getAttribute('style') || '';
+    if (this._cachedText === raw && this._cachedMap) return this._cachedMap;
+    this._cachedText = raw;
+    this._cachedMap = parseDecls(raw);
+    return this._cachedMap;
+  }
+  _norm(n) { const s = String(n); return s.startsWith('--') ? s : s.toLowerCase(); }
+  _write(m) {
+    const t = serializeDecls(m);
+    this._cachedText = t;
+    this._cachedMap = m;
+    if (t) this._el.setAttribute('style', t); else this._el.removeAttribute('style');
+  }
+  getPropertyValue(n) { const e = this._map().get(this._norm(n)); return e ? e[0] : ''; }
+  getPropertyPriority(n) { const e = this._map().get(this._norm(n)); return e && e[1] ? 'important' : ''; }
   setProperty(n, v, prio) {
-    const m = this._map(); const name = String(n).startsWith('--') ? String(n) : String(n).toLowerCase();
-    if (v === null || v === undefined || v === '') m.delete(name); else m.set(name, [String(v), prio === 'important']);
+    const m = new Map(this._map()); const name = this._norm(n);
+    if (v === null || v === undefined || v === '') m.delete(name);
+    else m.set(name, [String(v), String(prio || '').toLowerCase() === 'important']);
     this._write(m);
   }
-  removeProperty(n) { const old = this.getPropertyValue(n); const m = this._map(); m.delete(String(n).toLowerCase()); this._write(m); return old; }
+  removeProperty(n) {
+    const name = this._norm(n);
+    const cur = this._map();
+    const e = cur.get(name);
+    if (!e) return '';
+    const m = new Map(cur);
+    m.delete(name);
+    this._write(m);
+    return e[0];
+  }
   get cssText() { return serializeDecls(this._map()); }
-  set cssText(v) { if (String(v).trim()) this._el.setAttribute('style', String(v)); else this._el.removeAttribute('style'); }
+  set cssText(v) {
+    this._cachedText = null;
+    this._cachedMap = null;
+    if (String(v).trim()) this._el.setAttribute('style', String(v)); else this._el.removeAttribute('style');
+  }
   get length() { return this._map().size; }
   item(i) { return [...this._map().keys()][i] || ''; }
 }
@@ -467,6 +577,12 @@ function styleOf(el) {
   return p;
 }
 
+function validateToken(t) {
+  const s = String(t);
+  if (s === '') throw new DOMException("The token provided must not be empty.", 'SyntaxError');
+  if (/\s/.test(s)) throw new DOMException(`The token provided ('${s}') contains HTML space characters, which are not valid in tokens.`, 'InvalidCharacterError');
+  return s;
+}
 class DOMTokenList {
   constructor(el, attr) { Object.defineProperty(this, '_el', { value: el }); Object.defineProperty(this, '_attr', { value: attr }); }
   _tokens() { return (this._el.getAttribute(this._attr) || '').split(/\s+/).filter(Boolean); }
@@ -476,14 +592,32 @@ class DOMTokenList {
   set value(v) { this._el.setAttribute(this._attr, v); }
   item(i) { return this._tokens()[i] ?? null; }
   contains(t) { return this._tokens().includes(String(t)); }
-  add(...ts) { const cur = this._tokens(); let changed = false; for (const t of ts) { if (!cur.includes(String(t))) { cur.push(String(t)); changed = true; } } if (changed) this._set(cur); }
-  remove(...ts) { const cur = this._tokens(); const next = cur.filter(t => !ts.map(String).includes(t)); if (next.length !== cur.length) this._set(next); }
+  add(...ts) {
+    const cur = this._tokens(); let changed = false;
+    for (const raw of ts) { const t = validateToken(raw); if (!cur.includes(t)) { cur.push(t); changed = true; } }
+    if (changed) this._set(cur);
+  }
+  remove(...ts) {
+    const drop = new Set(ts.map(validateToken));
+    const cur = this._tokens();
+    const next = cur.filter(t => !drop.has(t));
+    if (next.length !== cur.length) this._set(next);
+  }
   toggle(t, force) {
-    t = String(t); const has = this.contains(t); const want = force === undefined ? !has : !!force;
-    if (want && !has) this.add(t); else if (!want && has) this.remove(t);
+    t = validateToken(t);
+    const cur = this._tokens();
+    const idx = cur.indexOf(t);
+    const has = idx >= 0;
+    const want = force === undefined ? !has : !!force;
+    if (want && !has) { cur.push(t); this._set(cur); }
+    else if (!want && has) { cur.splice(idx, 1); this._set(cur); }
     return want;
   }
-  replace(a, b) { const cur = this._tokens(); const i = cur.indexOf(String(a)); if (i < 0) return false; cur[i] = String(b); this._set([...new Set(cur)]); return true; }
+  replace(a, b) {
+    a = validateToken(a); b = validateToken(b);
+    const cur = this._tokens(); const i = cur.indexOf(a); if (i < 0) return false;
+    cur[i] = b; this._set([...new Set(cur)]); return true;
+  }
   forEach(fn, thisArg) { this._tokens().forEach((t, i) => fn.call(thisArg, t, i, this)); }
   [Symbol.iterator]() { return this._tokens()[Symbol.iterator](); }
   entries() { return this._tokens().entries(); }
@@ -491,16 +625,23 @@ class DOMTokenList {
   values() { return this._tokens().values(); }
   toString() { return this.value; }
 }
+const classListCache = new WeakMap();
+const datasetCache = new WeakMap();
 
 function datasetOf(el) {
-  return new Proxy({}, {
-    get(_, k) { if (typeof k === 'symbol') return undefined; const v = el.getAttribute('data-' + kebab(k)); return v === null ? undefined : v; },
-    set(_, k, v) { el.setAttribute('data-' + kebab(String(k)), String(v)); return true; },
-    deleteProperty(_, k) { el.removeAttribute('data-' + kebab(String(k))); return true; },
-    has(_, k) { return typeof k === 'string' && el.hasAttribute('data-' + kebab(k)); },
-    ownKeys() { return el.getAttributeNames().filter(n => n.startsWith('data-')).map(n => camel(n.slice(5))); },
-    getOwnPropertyDescriptor(_, k) { const v = el.getAttribute('data-' + kebab(String(k))); return v === null ? undefined : { value: v, enumerable: true, configurable: true, writable: true }; },
-  });
+  let ds = datasetCache.get(el);
+  if (!ds) {
+    ds = new Proxy({}, {
+      get(_, k) { if (typeof k === 'symbol') return undefined; const v = el.getAttribute('data-' + kebab(k)); return v === null ? undefined : v; },
+      set(_, k, v) { el.setAttribute('data-' + kebab(String(k)), String(v)); return true; },
+      deleteProperty(_, k) { el.removeAttribute('data-' + kebab(String(k))); return true; },
+      has(_, k) { return typeof k === 'string' && el.hasAttribute('data-' + kebab(k)); },
+      ownKeys() { return el.getAttributeNames().filter(n => n.startsWith('data-')).map(n => camel(n.slice(5))); },
+      getOwnPropertyDescriptor(_, k) { const v = el.getAttribute('data-' + kebab(String(k))); return v === null ? undefined : { value: v, enumerable: true, configurable: true, writable: true }; },
+    });
+    datasetCache.set(el, ds);
+  }
+  return ds;
 }
 
 class DOMRect {
@@ -520,14 +661,19 @@ const attrsObject = el => {
 };
 
 class Element extends Node {
-  get tagName() { return (N('tag', this[ID]) || '').toUpperCase(); }
-  get localName() { return N('tag', this[ID]); }
+  get nodeType() { return 1; }
+  get tagName() { return this._upperTag !== undefined ? this._upperTag : (this._upperTag = (this.localName || '').toUpperCase()); }
+  get localName() { return this._tag !== undefined ? this._tag : (this._tag = N('tag', this[ID])); }
   get namespaceURI() { return 'http://www.w3.org/1999/xhtml'; }
   get id() { return this.getAttribute('id') || ''; }
   set id(v) { this.setAttribute('id', v); }
   get className() { return this.getAttribute('class') || ''; }
   set className(v) { this.setAttribute('class', v); }
-  get classList() { return new DOMTokenList(this, 'class'); }
+  get classList() {
+    let cl = classListCache.get(this);
+    if (!cl) { cl = new DOMTokenList(this, 'class'); classListCache.set(this, cl); }
+    return cl;
+  }
   set classList(v) { this.setAttribute('class', String(v)); }
   get attributes() { return attrsObject(this); }
   get style() { return styleOf(this); }
@@ -1148,7 +1294,7 @@ class HTMLTextAreaElement extends HTMLElement {
   select() { N('set_selection', this[ID], 0, this.value.length); }
   get form() { return formOf(this); }
   get validity() { return validityStateFor(this); }
-  get validationMessage() { return customValidityMsg.get(this) || ''; }
+  get validationMessage() { return validationMessageFor(this); }
   get willValidate() { return !this.disabled; }
   checkValidity() { return checkValidityOf(this); }
   reportValidity() { return reportValidityOf(this); }
@@ -1164,7 +1310,11 @@ class HTMLOptionElement extends HTMLElement {
   get text() { return this.textContent.trim(); }
   get label() { return this.getAttribute('label') || this.text; }
   get selected() { return this.hasAttribute('selected'); }
-  set selected(v) { const sel = this.closest('select'); if (v && sel) for (const o of sel.options) o.toggleAttribute('selected', o === this); else this.toggleAttribute('selected', !!v); }
+  set selected(v) {
+    const sel = this.closest('select');
+    if (v && sel && !sel.multiple) for (const o of sel.options) o.toggleAttribute('selected', o === this);
+    else this.toggleAttribute('selected', !!v);
+  }
   get index() { const s = this.closest('select'); return s ? s.options.indexOf(this) : 0; }
 }
 reflectBool(HTMLOptionElement.prototype, 'disabled');
@@ -1173,11 +1323,21 @@ class HTMLSelectElement extends HTMLElement {
   get options() { return HTMLCollection.from(this.querySelectorAll('option')); }
   get value() { const o = this.options[this.selectedIndex]; return o ? o.value : ''; }
   set value(v) { const opts = this.options; const i = opts.findIndex(o => o.value === String(v)); opts.forEach((o, k) => o.toggleAttribute('selected', k === i)); }
-  get selectedIndex() { const opts = this.options; const i = opts.findIndex(o => o.hasAttribute('selected')); return opts.length ? Math.max(i, 0) : -1; }
+  get selectedIndex() {
+    const opts = this.options;
+    const i = opts.findIndex(o => o.hasAttribute('selected'));
+    if (this.multiple) return i;
+    return opts.length ? Math.max(i, 0) : -1;
+  }
   set selectedIndex(i) { this.options.forEach((o, k) => o.toggleAttribute('selected', k === i)); }
-  get selectedOptions() { return HTMLCollection.from(this.options.filter((o, i) => i === this.selectedIndex)); }
+  get selectedOptions() {
+    const opts = this.options;
+    if (this.multiple) return HTMLCollection.from(opts.filter(o => o.hasAttribute('selected')));
+    const idx = this.selectedIndex;
+    return HTMLCollection.from(idx >= 0 && opts[idx] ? [opts[idx]] : []);
+  }
   get length() { return this.options.length; }
-  get type() { return 'select-one'; }
+  get type() { return this.multiple ? 'select-multiple' : 'select-one'; }
   get form() { return formOf(this); }
   add(o, before) { this.insertBefore(o, before || null); }
   showPicker() {
@@ -1188,7 +1348,7 @@ class HTMLSelectElement extends HTMLElement {
     openSelectPicker(this);
   }
   get validity() { return validityStateFor(this); }
-  get validationMessage() { return customValidityMsg.get(this) || ''; }
+  get validationMessage() { return validationMessageFor(this); }
   get willValidate() { return !this.disabled; }
   checkValidity() { return checkValidityOf(this); }
   reportValidity() { return reportValidityOf(this); }
@@ -2757,6 +2917,8 @@ class Document extends Node {
     return vt;
   }
   get activeViewTransition() { return this._vt || null; }
+  get nodeType() { return 9; }
+  getElementById(id) { return wrap(N('by_id', String(id))); }
 }
 parentNodeMixin(Document.prototype);
 
@@ -3300,8 +3462,10 @@ class Animation extends EventTarget {
   play() {
     if (!this.effect) return;
     const endTime = this.effect.getComputedTiming().endTime;
-    if (this._playState === 'finished') {
-      this._currentTime = this.playbackRate >= 0 ? 0 : (Number.isFinite(endTime) ? endTime : 0);
+    if (this._playState === 'finished' || this._playState === 'idle') {
+      if (this._playState === 'finished') {
+        this._currentTime = this.playbackRate >= 0 ? 0 : (Number.isFinite(endTime) ? endTime : 0);
+      }
       this._finishedPromise = null; this._resolveFinished = null; this._rejectFinished = null; this._settled = false;
     }
     this._register();

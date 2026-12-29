@@ -610,12 +610,16 @@ impl Engine {
     }
 
     /// Whether any transition or animation still changes something. One that only holds its last
-    /// keyframe (`animation-fill-mode: forwards`) does not, so the page can rest.
+    /// keyframe (`animation-fill-mode: forwards`) or is purely scroll-driven does not tick on its
+    /// own while idle, so the page can rest.
     pub(crate) fn motion_running(&self) -> bool {
         self.anim.iter().any(|(id, st)| {
             let base = self.styles.get(*id as usize).and_then(|s| s.as_ref());
             !st.transitions.is_empty()
                 || st.animations.iter().any(|a| {
+                    if base.is_some_and(|b| Engine::scroll_driven(b, a.spec_index)) {
+                        return false;
+                    }
                     let spec = base.and_then(|b| b.animations.get(a.spec_index));
                     !a.finished && !spec.is_some_and(|s| s.duration <= 0.0 && self.now - a.start > s.delay as f64)
                 })
@@ -644,17 +648,18 @@ impl Engine {
                 }
             }
             for a in &st.animations {
-                // Only running animations force per-frame layout; retained
-                // fill-forwards finales are static (their geometry is already built).
-                let running = self
-                    .styles
-                    .get(*id as usize)
-                    .and_then(|s| s.as_ref())
-                    .and_then(|b| b.animations.get(a.spec_index))
-                    .is_some_and(|s| {
-                        s.iterations.is_infinite()
-                            || (self.now - a.start) as f32 - s.delay < s.duration * s.iterations
-                    });
+                // Only running animations (or scroll-driven animations on frames where a scroll
+                // moved) force layout; retained fill-forwards finales are static.
+                let base = self.styles.get(*id as usize).and_then(|s| s.as_ref());
+                let scroll_active = self.scroll_moved && base.is_some_and(|b| Engine::scroll_driven(b, a.spec_index));
+                let running = scroll_active
+                    || base
+                        .and_then(|b| b.animations.get(a.spec_index))
+                        .is_some_and(|s| {
+                            !base.is_some_and(|b| Engine::scroll_driven(b, a.spec_index))
+                                && (s.iterations.is_infinite()
+                                    || (self.now - a.start) as f32 - s.delay < s.duration * s.iterations)
+                        });
                 if !running {
                     continue;
                 }
@@ -704,21 +709,22 @@ impl Engine {
                 }
             }
             if !needs_layout {
+                let base = self.styles.get(*id as usize).and_then(|s| s.as_ref());
                 for a in &st.animations {
-                    let running = self
-                        .styles
-                        .get(*id as usize)
-                        .and_then(|s| s.as_ref())
-                        .and_then(|b| b.animations.get(a.spec_index))
-                        .is_some_and(|s| {
-                            s.iterations.is_infinite()
-                                || (self.now - a.start) as f32 - s.delay < s.duration * s.iterations
-                        });
+                    let scroll_active = self.scroll_moved && base.is_some_and(|b| Engine::scroll_driven(b, a.spec_index));
+                    let running = scroll_active
+                        || base
+                            .and_then(|b| b.animations.get(a.spec_index))
+                            .is_some_and(|s| {
+                                !base.is_some_and(|b| Engine::scroll_driven(b, a.spec_index))
+                                    && (s.iterations.is_infinite()
+                                        || (self.now - a.start) as f32 - s.delay < s.duration * s.iterations)
+                            });
                     if !running {
                         continue;
                     }
                     if let Some(kf) = self.rules.keyframes.get(&a.name) {
-                        if kf.frames.iter().flat_map(|(_, d)| d.iter()).any(|d| ComputedStyle::decl_affects_layout(&d.name)) {
+                        if kf.frames.iter().flat_map(|(_, d)| d.iter()).any(|d| d.name.starts_with("--") || ComputedStyle::decl_affects_layout(&d.name)) {
                             needs_layout = true;
                             break;
                         }

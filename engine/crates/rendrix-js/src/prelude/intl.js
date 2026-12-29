@@ -154,7 +154,7 @@ function roundAt(d, keepFrac) {
     else digits[i] = String(Number(digits[i]) + 1);
   }
   const head = digits.join('');
-  return { int: head + '0'.repeat(drop + (head.length - cut)), frac: '' };
+  return { int: head + '0'.repeat(drop), frac: '' };
 }
 
 function roundSignificant(d, maxSig) {
@@ -855,14 +855,26 @@ function numericCompare(a, b) {
   return ra.length === rb.length ? 0 : ra.length < rb.length ? -1 : 1;
 }
 
+function invertCaseBits(s) {
+  let out = '';
+  for (let i = 0; i < s.length; i++) out += s[i] === '0' ? '1' : '0';
+  return out;
+}
+
 function collate(a, b, spec) {
   const ka = collationKey(a, spec);
   const kb = collationKey(b, spec);
-  const levels = spec.sensitivity === 'base' ? ['primary'] : spec.sensitivity === 'accent' ? ['primary', 'secondary'] : ['primary', 'secondary', 'tertiaryCase'];
+  const levels = spec.sensitivity === 'base'
+    ? ['primary']
+    : spec.sensitivity === 'accent'
+      ? ['primary', 'secondary']
+      : spec.sensitivity === 'case'
+        ? ['primary', 'tertiaryCase']
+        : ['primary', 'secondary', 'tertiaryCase'];
   for (const level of levels) {
     if (level === 'tertiaryCase') {
-      const ca = spec.caseFirst === 'upper' ? (ka.tertiary === '0' ? '1' : '0') : ka.tertiary;
-      const cb = spec.caseFirst === 'upper' ? (kb.tertiary === '0' ? '1' : '0') : kb.tertiary;
+      const ca = spec.caseFirst === 'upper' ? invertCaseBits(ka.tertiary) : ka.tertiary;
+      const cb = spec.caseFirst === 'upper' ? invertCaseBits(kb.tertiary) : kb.tertiary;
       if (ca !== cb) return ca < cb ? -1 : 1;
       continue;
     }

@@ -184,6 +184,8 @@ pub fn transpile_module(
     post.visit_program(&program);
 
     let is_cjs_ext = matches!(ext, "cjs" | "cts");
+    // Only runtime (non-type) ESM syntax counts as ESM; `.cjs`/`.cts` with only `import type`
+    // remain CommonJS after TypeScript stripping.
     let has_esm = post.has_esm || pre.has_esm;
     let is_commonjs = !has_esm
         && (is_cjs_ext
@@ -263,8 +265,8 @@ struct ProgramAnalyzer {
 
 impl<'a> Visit<'a> for ProgramAnalyzer {
     fn visit_import_declaration(&mut self, it: &ImportDeclaration<'a>) {
-        self.has_esm = true;
         if !it.import_kind.is_type() {
+            self.has_esm = true;
             if let Some(s) = it.source.value.as_str() {
                 self.specifiers.push(SpecifierRef {
                     spec: s.to_string(),
@@ -276,8 +278,8 @@ impl<'a> Visit<'a> for ProgramAnalyzer {
     }
 
     fn visit_export_all_declaration(&mut self, it: &ExportAllDeclaration<'a>) {
-        self.has_esm = true;
         if !it.export_kind.is_type() {
+            self.has_esm = true;
             if let Some(s) = it.source.value.as_str() {
                 self.specifiers.push(SpecifierRef {
                     spec: s.to_string(),
@@ -289,8 +291,8 @@ impl<'a> Visit<'a> for ProgramAnalyzer {
     }
 
     fn visit_export_from_declaration(&mut self, it: &ExportFromDeclaration<'a>) {
-        self.has_esm = true;
         if !it.export_kind.is_type() {
+            self.has_esm = true;
             if let Some(s) = it.source.value.as_str() {
                 self.specifiers.push(SpecifierRef {
                     spec: s.to_string(),
@@ -302,7 +304,9 @@ impl<'a> Visit<'a> for ProgramAnalyzer {
     }
 
     fn visit_export_named_declaration(&mut self, it: &ExportNamedDeclaration<'a>) {
-        self.has_esm = true;
+        if !it.export_kind.is_type() {
+            self.has_esm = true;
+        }
         walk::walk_export_named_declaration(self, it);
     }
 

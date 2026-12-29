@@ -257,7 +257,7 @@ fn min_max_clamp(s: &str, cx: &LengthContext) -> Option<Dim> {
     } else {
         return None;
     };
-    let args: Vec<Dim> = split_commas(inner).iter().map(|a| parse_length(a, cx)).collect::<Option<_>>()?;
+    let args: Vec<Dim> = split_commas(inner).iter().map(|a| calc(a, cx)).collect::<Option<_>>()?;
     if args.is_empty() || (kind == "clamp" && args.len() != 3) {
         return None;
     }
@@ -308,12 +308,14 @@ fn mixed_min_max_clamp(kind: &str, args: &[Dim]) -> Option<Dim> {
 
 pub fn strip_func<'a>(s: &'a str, name: &str) -> Option<&'a str> {
     let s = s.trim();
-    let lower_ok = s.len() > name.len() + 2
-        && s[..name.len()].eq_ignore_ascii_case(name)
-        && s.as_bytes()[name.len()] == b'('
-        && s.ends_with(')');
-    if lower_ok {
-        Some(&s[name.len() + 1..s.len() - 1])
+    let b = s.as_bytes();
+    let nb = name.as_bytes();
+    if b.len() >= nb.len() + 2
+        && b[..nb.len()].eq_ignore_ascii_case(nb)
+        && b[nb.len()] == b'('
+        && b[b.len() - 1] == b')'
+    {
+        Some(&s[nb.len() + 1..s.len() - 1])
     } else {
         None
     }
@@ -852,19 +854,72 @@ pub fn substitute_vars(value: &str, vars: &BTreeMap<String, String>) -> Option<S
     substitute_depth(value, vars, 0)
 }
 
+/// Find the next ASCII case-insensitive `var(` outside quoted strings and not preceded by an
+/// identifier character (so `"var(x)"` and `my-var(--x)` are skipped).
+fn find_var_call(s: &str) -> Option<usize> {
+    let b = s.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut escaped = false;
+    let mut i = 0;
+    while i < b.len() {
+        let ch = b[i];
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == b'\\' {
+                escaped = true;
+            } else if ch == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if ch == b'"' || ch == b'\'' {
+            quote = Some(ch);
+            i += 1;
+            continue;
+        }
+        if i + 4 <= b.len() && b[i..i + 4].eq_ignore_ascii_case(b"var(") {
+            let prev_ok = i == 0 || {
+                let p = b[i - 1];
+                !(p.is_ascii_alphanumeric() || p == b'-' || p == b'_' || p >= 0x80)
+            };
+            if prev_ok {
+                return Some(i);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
 fn substitute_depth(value: &str, vars: &BTreeMap<String, String>, depth: u32) -> Option<String> {
     if depth > 16 {
         return None;
     }
     let mut out = String::new();
     let mut rest = value;
-    while let Some(pos) = rest.find("var(") {
+    while let Some(pos) = find_var_call(rest) {
         out.push_str(&rest[..pos]);
         let after = &rest[pos + 4..];
-        let mut level = 1;
+        let mut level = 1i32;
+        let mut quote: Option<char> = None;
+        let mut escaped = false;
         let mut end = None;
+        let mut comma = None;
         for (i, c) in after.char_indices() {
+            if let Some(q) = quote {
+                if escaped {
+                    escaped = false;
+                } else if c == '\\' {
+                    escaped = true;
+                } else if c == q {
+                    quote = None;
+                }
+                continue;
+            }
             match c {
+                '"' | '\'' => quote = Some(c),
                 '(' => level += 1,
                 ')' => {
                     level -= 1;
@@ -873,17 +928,18 @@ fn substitute_depth(value: &str, vars: &BTreeMap<String, String>, depth: u32) ->
                         break;
                     }
                 }
+                ',' if level == 1 && comma.is_none() => comma = Some(i),
                 _ => {}
             }
         }
         let end = end?;
         let inner = &after[..end];
-        let (name, fallback) = match inner.find(',') {
+        let (name, fallback) = match comma {
             Some(c) => (inner[..c].trim(), Some(inner[c + 1..].trim())),
             None => (inner.trim(), None),
         };
-        let resolved = match vars.get(name) {
-            Some(v) => substitute_depth(v, vars, depth + 1)?,
+        let resolved = match vars.get(name).and_then(|v| substitute_depth(v, vars, depth + 1)) {
+            Some(r) => r,
             None => substitute_depth(fallback?, vars, depth + 1)?,
         };
         out.push_str(&resolved);

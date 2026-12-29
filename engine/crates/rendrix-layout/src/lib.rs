@@ -137,6 +137,7 @@ impl InlineContent {
             hash_line_height(&s.line_height, &mut h);
         }
         let c = &self.container;
+        (c.writing_mode as u8).hash(&mut h);
         (c.white_space as u8).hash(&mut h);
         (c.word_break as u8).hash(&mut h);
         (c.text_wrap_style as u8).hash(&mut h);
