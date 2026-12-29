@@ -485,6 +485,15 @@ export function templateInfo(name) {
   try { return JSON.parse(readFileSync(path.join(cliRoot, 'templates', name, 'template.json'), 'utf8')); } catch { return {}; }
 }
 
+/**
+ * `to` as written in a tsconfig.json in `from`: relative with a leading `./` or `../`, or
+ * absolute when there is no relative path (another Windows drive).
+ */
+export function tsconfigPathTo(from, to, paths = path) {
+  const rel = paths.relative(from, to).split(paths.sep).join('/');
+  return paths.isAbsolute(rel) || rel.startsWith('.') ? rel : './' + rel;
+}
+
 export async function init(target, opts = {}) {
   const dir = path.resolve(target);
   const name = (opts.name || path.basename(dir)).replace(/[^A-Za-z0-9_-]/g, '-').replace(/^(?=[^A-Za-z])/, 'app-') || 'app';
@@ -497,10 +506,7 @@ export async function init(target, opts = {}) {
   // project, where editors find them too.
   const types = typesDir();
   let typesRel = './types/rendrix';
-  if (inSourceCheckout()) {
-    typesRel = path.relative(dir, types).split(path.sep).join('/');
-    if (!typesRel.startsWith('.')) typesRel = './' + typesRel;
-  }
+  if (inSourceCheckout()) typesRel = tsconfigPathTo(dir, types);
   async function copyDir(src, dst) {
     await mkdir(dst, { recursive: true });
     for (const e of await readdir(src, { withFileTypes: true })) {
