@@ -4,6 +4,7 @@
 // ---------------------------------------------------------------------------------------------
 
 const ID = ID_SYMBOL;
+const TREE_GROUP = Symbol('rendrix.group');
 const wrapperCache = new Map();
 const registry = typeof FinalizationRegistry === 'function'
   ? new FinalizationRegistry(id => {
@@ -13,36 +14,112 @@ const registry = typeof FinalizationRegistry === 'function'
     })
   : null;
 
-// Wrappers of nodes in the document are held strongly so JS-side identity and expando properties
-// survive GC; wrappers of detached nodes are weak and let the native node be freed.
+// Wrappers of nodes in the document are held strongly in `strongWrappers` so identity, expandos
+// and listeners survive GC. Wrappers of nodes in a detached tree share a per-tree `Set` stored on
+// each wrapper via `TREE_GROUP` and indexed weakly by root id in `detachedGroups`: holding ANY
+// wrapper in a detached tree keeps every wrapped descendant (and its listeners) alive, while once
+// script drops the whole detached tree the group, wrappers and self-referencing listeners form a
+// closed JS cycle that QuickJS collects and frees natively.
 const strongWrappers = new Map();
-let pendingUpgrade = [];
-let lastEpoch = -1, lastReconcile = 0;
+const detachedGroups = new Map();
+const groupRegistry = typeof FinalizationRegistry === 'function'
+  ? new FinalizationRegistry(rootId => {
+      const r = detachedGroups.get(rootId);
+      if (r && !r.deref()) detachedGroups.delete(rootId);
+    })
+  : null;
+
+function detachFromGroup(w, old) {
+  old.delete(w);
+  if (old.size === 0) {
+    const ref = detachedGroups.get(old._root);
+    if (ref && ref.deref() === old) detachedGroups.delete(old._root);
+  }
+}
+
+function joinDetachedGroup(w, rootId) {
+  const ref = detachedGroups.get(rootId);
+  let g = ref && ref.deref();
+  const old = w[TREE_GROUP];
+  if (old && old === g) return;
+  if (old) detachFromGroup(w, old);
+  if (!g) {
+    g = new Set();
+    g._root = rootId;
+    detachedGroups.set(rootId, new WeakRef(g));
+    if (groupRegistry) groupRegistry.register(g, rootId);
+  }
+  g.add(w);
+  w[TREE_GROUP] = g;
+}
+
+function syncGroup(g) {
+  if (!g) return;
+  for (const w of [...g]) {
+    const id = w[ID];
+    if (N('is_connected', id)) {
+      g.delete(w);
+      w[TREE_GROUP] = null;
+      strongWrappers.set(id, w);
+    } else {
+      const r = N('root_of', id);
+      if (r !== g._root) joinDetachedGroup(w, r);
+    }
+  }
+  if (g.size === 0) {
+    const ref = detachedGroups.get(g._root);
+    if (ref && ref.deref() === g) detachedGroups.delete(g._root);
+  }
+}
+
 function adopt(obj, id) {
   Object.defineProperty(obj, ID, { value: id });
   N('retain', id);
   wrapperCache.set(id, new WeakRef(obj));
   if (registry) registry.register(obj, id);
-  if (N('is_connected', id)) strongWrappers.set(id, obj); else pendingUpgrade.push(new WeakRef(obj));
+  if (N('is_connected', id)) strongWrappers.set(id, obj);
+  else joinDetachedGroup(obj, N('root_of', id));
   return obj;
 }
-function upgradePending() {
-  if (!pendingUpgrade.length) return;
-  const keep = [];
-  for (const ref of pendingUpgrade) {
-    const w = ref.deref(); if (!w) continue;
-    if (strongWrappers.has(w[ID])) continue;
-    if (N('is_connected', w[ID])) strongWrappers.set(w[ID], w); else keep.push(ref);
-  }
-  pendingUpgrade = keep;
-}
+function upgradePending() {}
 function reconcileStrong() {
-  const epoch = N('detach_epoch'); const now = N('now');
-  if (epoch === lastEpoch || now - lastReconcile < 500) return;
-  lastEpoch = epoch; lastReconcile = now;
-  for (const [id, w] of strongWrappers) if (!N('is_connected', id)) { strongWrappers.delete(id); pendingUpgrade.push(new WeakRef(w)); }
+  const moved = N('take_detached_wrapped');
+  for (let i = 0; i < moved.length; i += 2) {
+    const id = moved[i], rootId = moved[i + 1];
+    let w = strongWrappers.get(id);
+    if (w) strongWrappers.delete(id);
+    else { const r = wrapperCache.get(id); w = r && r.deref(); }
+    if (w) joinDetachedGroup(w, rootId);
+  }
 }
-function nodesFreed() { for (const id of N('take_freed')) { forgetListeners(id); strongWrappers.delete(id); wrapperCache.delete(id); } }
+function nodesFreed() {
+  for (const id of N('take_freed')) {
+    strongWrappers.delete(id);
+    wrapperCache.delete(id);
+    detachedGroups.delete(id);
+  }
+}
+
+function deliverScrollEvents() {
+  const ids = N('take_scrolled');
+  if (!ids.length) return;
+  const docEl = document.documentElement;
+  const docElId = docEl ? docEl[ID] : -1;
+  for (const id of ids) {
+    if (id === docElId || id === document[ID]) {
+      const ev = new Event('scroll', { bubbles: true, cancelable: false });
+      ev.isTrusted = true;
+      document.dispatchEvent(ev);
+    } else {
+      const el = wrap(id);
+      if (el) {
+        const ev = new Event('scroll', { bubbles: false, cancelable: false });
+        ev.isTrusted = true;
+        el.dispatchEvent(ev);
+      }
+    }
+  }
+}
 
 // Run a mutating native op and surface native errors as DOMException.
 function mut(op, ...args) {
@@ -107,10 +184,10 @@ class Node extends EventTarget {
   get ownerDocument() { return this.nodeType === 9 ? null : document; }
   get baseURI() { return location.href; }
   hasChildNodes() { return N('first_child', this[ID]) !== null; }
-  appendChild(c) { mut('append_child', this[ID], idOf(c)); return c; }
-  insertBefore(c, ref) { mut('insert_before', this[ID], idOf(c), ref ? idOf(ref) : null); return c; }
+  appendChild(c) { const g = c && c[TREE_GROUP]; mut('append_child', this[ID], idOf(c)); if (g) syncGroup(g); return c; }
+  insertBefore(c, ref) { const g = c && c[TREE_GROUP]; mut('insert_before', this[ID], idOf(c), ref ? idOf(ref) : null); if (g) syncGroup(g); return c; }
   removeChild(c) { mut('remove_child', this[ID], idOf(c)); return c; }
-  replaceChild(n, o) { mut('replace_child', this[ID], idOf(n), idOf(o)); return o; }
+  replaceChild(n, o) { const g = n && n[TREE_GROUP]; mut('replace_child', this[ID], idOf(n), idOf(o)); if (g) syncGroup(g); return o; }
   cloneNode(deep = false) { return wrap(N('clone_node', this[ID], !!deep)); }
   contains(o) { return !!o && N('contains', this[ID], idOf(o)); }
   getRootNode() { let n = this; while (n.parentNode) n = n.parentNode; return n; }
@@ -589,7 +666,17 @@ class Element extends Node {
     return root;
   }
   get shadowRoot() { return this._openRoot || null; }
-  animate() { throw new DOMException('Element.animate() is not supported; use CSS transitions and @keyframes', 'NotSupportedError'); }
+  animate(keyframes, options) {
+    const effect = new KeyframeEffect(this, keyframes, options);
+    const anim = new Animation(effect, document.timeline);
+    anim.id = (options && typeof options === 'object' && options.id != null) ? String(options.id) : '';
+    anim.play();
+    return anim;
+  }
+  getAnimations() {
+    const set = elementAnimations.get(this);
+    return set ? [...set] : [];
+  }
   get ownerSVGElement() { return null; }
 }
 parentNodeMixin(Element.prototype);
@@ -2577,6 +2664,8 @@ class Document extends Node {
   get title() { const t = this.querySelector('title'); return t ? t.textContent.trim() : ''; }
   set title(v) { let t = this.querySelector('title'); if (!t) { t = this.createElement('title'); this.head.appendChild(t); } t.textContent = String(v); N('window_title', String(v)); }
   get readyState() { return readyState; }
+  get timeline() { return documentTimeline; }
+  getAnimations() { return [...allAnimations]; }
   get URL() { return location.href; }
   get documentURI() { return location.href; }
   get location() { return location; }
@@ -2794,3 +2883,515 @@ SPECIAL.audio = HTMLAudioElement;
 SPECIAL.video = HTMLVideoElement;
 tagClasses.set('audio', HTMLAudioElement);
 tagClasses.set('video', HTMLVideoElement);
+
+// ----- Web Animations API (Element.animate / Animation / KeyframeEffect) ---------------------
+
+const documentTimeline = { get currentTime() { return N('now'); } };
+const elementAnimations = new WeakMap(); // Element -> Set<Animation>
+const allAnimations = new Set();         // active (running/paused/filling) animations
+const runningAnimations = new Set();     // animations needing rAF ticks
+let animRafId = 0;
+
+function scheduleAnimTick() {
+  if (animRafId || runningAnimations.size === 0) return;
+  animRafId = requestAnimationFrame(ts => {
+    animRafId = 0;
+    for (const anim of [...runningAnimations]) {
+      anim._tick(ts);
+    }
+    if (runningAnimations.size > 0) scheduleAnimTick();
+  });
+}
+
+function cubicBezier(x1, y1, x2, y2) {
+  const cx = 3 * x1, bx = 3 * (x2 - x1) - cx, ax = 1 - cx - bx;
+  const cy = 3 * y1, by = 3 * (y2 - y1) - cy, ay = 1 - cy - by;
+  const sampleX = t => ((ax * t + bx) * t + cx) * t;
+  const sampleY = t => ((ay * t + by) * t + cy) * t;
+  const derivX = t => (3 * ax * t + 2 * bx) * t + cx;
+  return x => {
+    if (x <= 0) return 0;
+    if (x >= 1) return 1;
+    let t = x;
+    for (let i = 0; i < 6; i++) {
+      const err = sampleX(t) - x;
+      if (Math.abs(err) < 1e-6) return sampleY(t);
+      const d = derivX(t);
+      if (Math.abs(d) < 1e-6) break;
+      t -= err / d;
+    }
+    let lo = 0, hi = 1;
+    t = x;
+    for (let i = 0; i < 12; i++) {
+      const cur = sampleX(t);
+      if (Math.abs(cur - x) < 1e-6) break;
+      if (cur < x) lo = t; else hi = t;
+      t = (lo + hi) * 0.5;
+    }
+    return sampleY(t);
+  };
+}
+
+const NAMED_EASINGS = {
+  linear: t => t,
+  ease: cubicBezier(0.25, 0.1, 0.25, 1.0),
+  'ease-in': cubicBezier(0.42, 0.0, 1.0, 1.0),
+  'ease-out': cubicBezier(0.0, 0.0, 0.58, 1.0),
+  'ease-in-out': cubicBezier(0.42, 0.0, 0.58, 1.0),
+  'step-start': t => (t > 0 ? 1 : 0),
+  'step-end': t => (t >= 1 ? 1 : 0),
+};
+
+function parseEasing(str) {
+  const s = String(str || 'linear').trim().toLowerCase();
+  if (NAMED_EASINGS[s]) return NAMED_EASINGS[s];
+  let m = /^cubic-bezier\(\s*([^,]+),\s*([^,]+),\s*([^,]+),\s*([^)]+)\)$/.exec(s);
+  if (m) return cubicBezier(+m[1], +m[2], +m[3], +m[4]);
+  m = /^steps\(\s*(\d+)(?:\s*,\s*([a-z-]+))?\s*\)$/.exec(s);
+  if (m) {
+    const n = Math.max(1, parseInt(m[1], 10));
+    const mode = m[2] || 'end';
+    const jumpStart = mode === 'start' || mode === 'jump-start' || mode === 'jump-both';
+    const denom = mode === 'jump-none' ? Math.max(1, n - 1) : mode === 'jump-both' ? n + 1 : n;
+    return t => {
+      if (t >= 1) return 1;
+      if (t <= 0) return jumpStart ? 1 / denom : 0;
+      const step = Math.floor(t * n) + (jumpStart ? 1 : 0);
+      return Math.min(1, Math.max(0, step / denom));
+    };
+  }
+  return NAMED_EASINGS.linear;
+}
+
+const ANIM_NAMED_COLORS = {
+  transparent: [0, 0, 0, 0], black: [0, 0, 0, 1], white: [255, 255, 255, 1],
+  red: [255, 0, 0, 1], green: [0, 128, 0, 1], blue: [0, 0, 255, 1],
+  yellow: [255, 255, 0, 1], cyan: [0, 255, 255, 1], magenta: [255, 0, 255, 1],
+  gray: [128, 128, 128, 1], grey: [128, 128, 128, 1], orange: [255, 165, 0, 1],
+};
+
+function parseAnimColor(raw) {
+  const s = String(raw).trim().toLowerCase();
+  if (ANIM_NAMED_COLORS[s]) return ANIM_NAMED_COLORS[s];
+  if (s[0] === '#') {
+    const h = s.slice(1);
+    if (h.length === 3 || h.length === 4) {
+      return [parseInt(h[0] + h[0], 16), parseInt(h[1] + h[1], 16), parseInt(h[2] + h[2], 16), h.length === 4 ? parseInt(h[3] + h[3], 16) / 255 : 1];
+    }
+    if (h.length === 6 || h.length === 8) {
+      return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16), h.length === 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1];
+    }
+  }
+  const m = /^rgba?\(\s*([0-9.]+%?)\s*[,\s]\s*([0-9.]+%?)\s*[,\s]\s*([0-9.]+%?)(?:\s*[,/]\s*([0-9.]+%?))?\s*\)$/.exec(s);
+  if (m) {
+    const ch = v => v.endsWith('%') ? parseFloat(v) * 2.55 : parseFloat(v);
+    const al = v => v === undefined ? 1 : v.endsWith('%') ? parseFloat(v) / 100 : parseFloat(v);
+    return [ch(m[1]), ch(m[2]), ch(m[3]), al(m[4])];
+  }
+  return null;
+}
+
+const DIM_RE = /^(-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)([a-z%]*)$/i;
+function parseDim(raw) {
+  const m = DIM_RE.exec(String(raw).trim());
+  return m ? [parseFloat(m[1]), m[2].toLowerCase()] : null;
+}
+
+function parseFnList(raw) {
+  const s = String(raw).trim();
+  if (!s || s === 'none') return [];
+  const out = [];
+  const re = /([a-zA-Z0-9_-]+)\(([^)]*)\)/g;
+  let m;
+  while ((m = re.exec(s)) !== null) {
+    const name = m[1].toLowerCase();
+    const args = m[2].split(/[\s,]+/).filter(Boolean).map(parseDim);
+    if (args.some(a => !a)) return null;
+    out.push({ name, args });
+  }
+  return out.length ? out : null;
+}
+
+function identityFn(fn, isFilter) {
+  const n = fn.name;
+  if (isFilter) {
+    if (n === 'brightness' || n === 'contrast' || n === 'saturate' || n === 'opacity') return { name: n, args: [[1, fn.args[0][1]]] };
+    return { name: n, args: fn.args.map(([, u]) => [0, u]) };
+  }
+  if (n.startsWith('scale')) return { name: n, args: fn.args.map(([, u]) => [1, u]) };
+  return { name: n, args: fn.args.map(([, u]) => [0, u]) };
+}
+
+function lerpFnList(aStr, bStr, t, isFilter) {
+  let fa = parseFnList(aStr), fb = parseFnList(bStr);
+  if (!fa || !fb) return null;
+  if (fa.length === 0 && fb.length === 0) return 'none';
+  if (fa.length === 0) fa = fb.map(f => identityFn(f, isFilter));
+  else if (fb.length === 0) fb = fa.map(f => identityFn(f, isFilter));
+  if (fa.length !== fb.length) return null;
+  const parts = [];
+  for (let i = 0; i < fa.length; i++) {
+    if (fa[i].name !== fb[i].name || fa[i].args.length !== fb[i].args.length) return null;
+    const args = [];
+    for (let j = 0; j < fa[i].args.length; j++) {
+      const [av, au] = fa[i].args[j], [bv, bu] = fb[i].args[j];
+      const u = au || bu;
+      if (au && bu && au !== bu) return null;
+      const v = av + (bv - av) * t;
+      args.push((Math.abs(v) < 1e-6 ? 0 : +v.toFixed(4)) + u);
+    }
+    parts.push(`${fa[i].name}(${args.join(', ')})`);
+  }
+  return parts.join(' ');
+}
+
+function interpolateValue(prop, a, b, t) {
+  if (a === b) return b;
+  const p = prop.toLowerCase();
+  if (p === 'transform') {
+    const r = lerpFnList(a, b, t, false);
+    if (r !== null) return r;
+  } else if (p === 'filter' || p === 'backdrop-filter') {
+    const r = lerpFnList(a, b, t, true);
+    if (r !== null) return r;
+  }
+  const da = parseDim(a), db = parseDim(b);
+  if (da && db && (da[1] === db[1] || da[0] === 0 || db[0] === 0)) {
+    const u = da[1] || db[1];
+    const v = da[0] + (db[0] - da[0]) * t;
+    return (Math.abs(v) < 1e-6 ? 0 : +v.toFixed(4)) + u;
+  }
+  const ca = parseAnimColor(a), cb = parseAnimColor(b);
+  if (ca && cb) {
+    const r = Math.round(ca[0] + (cb[0] - ca[0]) * t);
+    const g = Math.round(ca[1] + (cb[1] - ca[1]) * t);
+    const bl = Math.round(ca[2] + (cb[2] - ca[2]) * t);
+    const al = +(ca[3] + (cb[3] - ca[3]) * t).toFixed(4);
+    return al >= 1 ? `rgb(${r}, ${g}, ${bl})` : `rgba(${r}, ${g}, ${bl}, ${al})`;
+  }
+  return t < 0.5 ? a : b;
+}
+
+function normalizeKeyframes(target, raw) {
+  if (!raw) return [];
+  let list = [];
+  if (Array.isArray(raw)) {
+    list = raw.map(k => ({ ...k }));
+  } else if (typeof raw === 'object') {
+    let len = 0;
+    for (const [k, v] of Object.entries(raw)) {
+      if (k === 'offset' || k === 'easing' || k === 'composite') continue;
+      if (Array.isArray(v)) len = Math.max(len, v.length);
+      else len = Math.max(len, 1);
+    }
+    for (let i = 0; i < len; i++) {
+      const kf = {};
+      for (const [k, v] of Object.entries(raw)) {
+        if (Array.isArray(v)) { if (i < v.length) kf[k] = v[i]; }
+        else if (k === 'easing' || k === 'composite' || i === len - 1) kf[k] = v;
+      }
+      list.push(kf);
+    }
+  }
+  if (list.length === 0) return [];
+  // Normalize property names to kebab-case and collect offsets.
+  const frames = list.map(kf => {
+    const props = {};
+    let offset = kf.offset !== undefined && kf.offset !== null ? Number(kf.offset) : null;
+    const easing = kf.easing ? parseEasing(kf.easing) : null;
+    for (const [k, v] of Object.entries(kf)) {
+      if (k === 'offset' || k === 'easing' || k === 'composite' || v === undefined || v === null) continue;
+      const cssName = k.startsWith('--') ? k : (k === 'cssFloat' ? 'float' : kebab(k));
+      props[cssName] = String(v);
+    }
+    return { offset, easing, props };
+  });
+  // Single keyframe: implicitly animate from current computed style at offset 0.
+  if (frames.length === 1) {
+    const base = { offset: 0, easing: null, props: {} };
+    for (const p of Object.keys(frames[0].props)) {
+      base.props[p] = target ? (N('computed', target[ID], p) || '') : '';
+    }
+    if (frames[0].offset === null) frames[0].offset = 1;
+    frames.unshift(base);
+  } else {
+    if (frames[0].offset === null) frames[0].offset = 0;
+    if (frames[frames.length - 1].offset === null) frames[frames.length - 1].offset = 1;
+    let lastKnown = 0;
+    for (let i = 1; i < frames.length; i++) {
+      if (frames[i].offset !== null) {
+        const span = i - lastKnown;
+        if (span > 1) {
+          const start = frames[lastKnown].offset, end = frames[i].offset;
+          for (let j = 1; j < span; j++) frames[lastKnown + j].offset = start + (end - start) * (j / span);
+        }
+        lastKnown = i;
+      }
+    }
+  }
+  return frames;
+}
+
+function normalizeTiming(options) {
+  const o = typeof options === 'number' ? { duration: options } : (options || {});
+  const rawDur = o.duration === 'auto' || o.duration === undefined ? 0 : Number(o.duration);
+  const duration = Number.isFinite(rawDur) && rawDur >= 0 ? rawDur : 0;
+  const delay = Number(o.delay) || 0;
+  const endDelay = Number(o.endDelay) || 0;
+  const iterations = o.iterations === undefined ? 1 : Number(o.iterations);
+  const iterationStart = Number(o.iterationStart) || 0;
+  const direction = o.direction || 'normal';
+  const fill = o.fill || 'none';
+  const easing = String(o.easing || 'linear');
+  return { duration, delay, endDelay, iterations: Number.isNaN(iterations) || iterations < 0 ? 1 : iterations, iterationStart, direction, fill, easing };
+}
+
+class KeyframeEffect {
+  constructor(target, keyframes, options) {
+    this.target = target || null;
+    this._rawKeyframes = keyframes;
+    this._timing = normalizeTiming(options);
+    this._easingFn = parseEasing(this._timing.easing);
+    this._frames = normalizeKeyframes(target, keyframes);
+    this._props = [];
+    const seen = new Set();
+    for (const f of this._frames) for (const p of Object.keys(f.props)) if (!seen.has(p)) { seen.add(p); this._props.push(p); }
+  }
+  getKeyframes() { return this._frames.map(f => ({ offset: f.offset, ...f.props })); }
+  getTiming() { return { ...this._timing }; }
+  getComputedTiming() {
+    const t = this._timing;
+    const activeDuration = t.iterations === Infinity ? Infinity : t.duration * t.iterations;
+    const endTime = Math.max(0, t.delay + activeDuration + t.endDelay);
+    return { ...t, activeDuration, endTime };
+  }
+  _sample(localTime) {
+    const t = this._timing;
+    const activeDuration = t.iterations === Infinity ? Infinity : t.duration * t.iterations;
+    if (localTime < t.delay) {
+      if (t.fill !== 'backwards' && t.fill !== 'both') return null;
+      return this._valuesAtProgress(this._directedProgress(0, 0));
+    }
+    const activeTime = localTime - t.delay;
+    if (activeTime >= activeDuration) {
+      if (t.fill !== 'forwards' && t.fill !== 'both') return null;
+      const iter = t.iterations === 0 ? 0 : Math.ceil(t.iterations) - 1;
+      const endFrac = t.iterations === 0 ? 0 : (t.iterations % 1 === 0 ? 1 : t.iterations % 1);
+      return this._valuesAtProgress(this._directedProgress(endFrac, iter));
+    }
+    if (t.duration <= 0) return this._valuesAtProgress(this._directedProgress(1, 0));
+    const overall = activeTime / t.duration + t.iterationStart;
+    const iter = Math.floor(overall);
+    const simple = overall - iter;
+    return this._valuesAtProgress(this._directedProgress(simple, iter));
+  }
+  _directedProgress(p, iter) {
+    const d = this._timing.direction;
+    const rev = d === 'reverse' || (d === 'alternate' && iter % 2 === 1) || (d === 'alternate-reverse' && iter % 2 === 0);
+    return this._easingFn(rev ? 1 - p : p);
+  }
+  _valuesAtProgress(progress) {
+    const out = {};
+    for (const prop of this._props) {
+      let prev = null, next = null;
+      for (const f of this._frames) {
+        if (!(prop in f.props)) continue;
+        if (f.offset <= progress) prev = f;
+        if (f.offset >= progress && !next) next = f;
+      }
+      if (!prev && !next) continue;
+      if (!prev) { out[prop] = next.props[prop]; continue; }
+      if (!next || prev === next) { out[prop] = prev.props[prop]; continue; }
+      const span = next.offset - prev.offset;
+      const raw = span > 0 ? (progress - prev.offset) / span : 1;
+      const eased = prev.easing ? prev.easing(raw) : raw;
+      out[prop] = interpolateValue(prop, prev.props[prop], next.props[prop], eased);
+    }
+    return out;
+  }
+}
+
+class Animation extends EventTarget {
+  constructor(effect, timeline) {
+    super();
+    this.effect = effect || null;
+    this.timeline = timeline || documentTimeline;
+    this.id = '';
+    this.playbackRate = 1;
+    this.startTime = null;
+    this._currentTime = 0;
+    this._playState = 'idle';
+    this._savedStyles = null;
+    this._finishedPromise = null;
+    this._resolveFinished = null;
+    this._rejectFinished = null;
+    this._settled = false;
+    this._onfinish = null;
+    this._oncancel = null;
+    this.ready = Promise.resolve(this);
+  }
+  get playState() { return this._playState; }
+  get currentTime() {
+    if (this._playState === 'running' && this.startTime !== null) {
+      return (N('now') - this.startTime) * this.playbackRate;
+    }
+    return this._currentTime;
+  }
+  set currentTime(v) {
+    const t = Number(v);
+    if (!Number.isFinite(t)) return;
+    this._currentTime = t;
+    if (this._playState === 'running') this.startTime = N('now') - t / (this.playbackRate || 1);
+    this._applyAt(t);
+  }
+  get finished() {
+    if (!this._finishedPromise) {
+      if (this._playState === 'finished') this._finishedPromise = Promise.resolve(this);
+      else this._finishedPromise = new Promise((res, rej) => { this._resolveFinished = res; this._rejectFinished = rej; });
+    }
+    return this._finishedPromise;
+  }
+  get onfinish() { return this._onfinish; }
+  set onfinish(fn) {
+    if (this._onfinish) this.removeEventListener('finish', this._onfinish);
+    this._onfinish = typeof fn === 'function' ? fn : null;
+    if (this._onfinish) this.addEventListener('finish', this._onfinish);
+  }
+  get oncancel() { return this._oncancel; }
+  set oncancel(fn) {
+    if (this._oncancel) this.removeEventListener('cancel', this._oncancel);
+    this._oncancel = typeof fn === 'function' ? fn : null;
+    if (this._oncancel) this.addEventListener('cancel', this._oncancel);
+  }
+  _register() {
+    allAnimations.add(this);
+    const el = this.effect && this.effect.target;
+    if (el) {
+      let s = elementAnimations.get(el);
+      if (!s) { s = new Set(); elementAnimations.set(el, s); }
+      s.add(this);
+      if (!this._savedStyles) {
+        this._savedStyles = {};
+        for (const p of this.effect._props) this._savedStyles[p] = el.style.getPropertyValue(p);
+      }
+    }
+  }
+  _unregister() {
+    runningAnimations.delete(this);
+    allAnimations.delete(this);
+    const el = this.effect && this.effect.target;
+    if (el) { const s = elementAnimations.get(el); if (s) s.delete(this); }
+  }
+  _restoreStyles() {
+    const el = this.effect && this.effect.target;
+    if (!el || !this._savedStyles) return;
+    for (const [p, v] of Object.entries(this._savedStyles)) {
+      if (v) el.style.setProperty(p, v);
+      else el.style.removeProperty(p);
+    }
+  }
+  _applyAt(time) {
+    if (!this.effect || !this.effect.target) return;
+    const vals = this.effect._sample(time);
+    if (!vals) { this._restoreStyles(); return; }
+    const st = this.effect.target.style;
+    for (const [p, v] of Object.entries(vals)) st.setProperty(p, v);
+  }
+  play() {
+    if (!this.effect) return;
+    const endTime = this.effect.getComputedTiming().endTime;
+    if (this._playState === 'finished') {
+      this._currentTime = this.playbackRate >= 0 ? 0 : (Number.isFinite(endTime) ? endTime : 0);
+      this._finishedPromise = null; this._resolveFinished = null; this._rejectFinished = null; this._settled = false;
+    }
+    this._register();
+    this._playState = 'running';
+    this.startTime = N('now') - this._currentTime / (this.playbackRate || 1);
+    this._applyAt(this._currentTime);
+    if (this._isComplete(this._currentTime)) {
+      this._complete(this._currentTime);
+      return;
+    }
+    runningAnimations.add(this);
+    scheduleAnimTick();
+  }
+  pause() {
+    if (this._playState === 'paused' || this._playState === 'idle') return;
+    this._currentTime = this.currentTime;
+    this.startTime = null;
+    this._playState = 'paused';
+    runningAnimations.delete(this);
+  }
+  reverse() {
+    this.playbackRate = -this.playbackRate;
+    this.play();
+  }
+  updatePlaybackRate(r) {
+    const cur = this.currentTime;
+    this.playbackRate = Number(r);
+    this._currentTime = cur;
+    if (this._playState === 'running') this.startTime = N('now') - cur / (this.playbackRate || 1);
+  }
+  commitStyles() {
+    const el = this.effect && this.effect.target;
+    if (!el || !this._savedStyles) return;
+    for (const p of this.effect._props) this._savedStyles[p] = el.style.getPropertyValue(p);
+  }
+  persist() {}
+  _isComplete(time) {
+    const end = this.effect.getComputedTiming().endTime;
+    if (this.playbackRate > 0) return Number.isFinite(end) && time >= end;
+    if (this.playbackRate < 0) return time <= 0;
+    return false;
+  }
+  _complete(time) {
+    const end = this.effect.getComputedTiming().endTime;
+    this._currentTime = this.playbackRate >= 0 ? end : 0;
+    this._playState = 'finished';
+    runningAnimations.delete(this);
+    this._applyAt(this._currentTime);
+    const fill = this.effect._timing.fill;
+    if (fill !== 'forwards' && fill !== 'both') this._unregister();
+    if (!this._settled) {
+      this._settled = true;
+      if (this._resolveFinished) this._resolveFinished(this);
+      const ev = new Event('finish');
+      ev.currentTime = this._currentTime;
+      ev.timelineTime = N('now');
+      this.dispatchEvent(ev);
+    }
+  }
+  finish() {
+    if (!this.effect) return;
+    const end = this.effect.getComputedTiming().endTime;
+    if (!Number.isFinite(end) && this.playbackRate > 0) throw new DOMException('Cannot finish an infinite animation', 'InvalidStateError');
+    this._register();
+    this._complete(this.playbackRate >= 0 ? end : 0);
+  }
+  cancel() {
+    if (this._playState === 'idle') return;
+    this._playState = 'idle';
+    this.startTime = null;
+    this._currentTime = 0;
+    this._restoreStyles();
+    this._unregister();
+    if (!this._settled) {
+      this._settled = true;
+      if (this._rejectFinished) this._rejectFinished(new DOMException('The user aborted a request.', 'AbortError'));
+      const ev = new Event('cancel');
+      ev.currentTime = null;
+      ev.timelineTime = N('now');
+      this.dispatchEvent(ev);
+    }
+  }
+  _tick(now) {
+    if (this._playState !== 'running' || !this.effect) { runningAnimations.delete(this); return; }
+    const t = (now - this.startTime) * this.playbackRate;
+    this._currentTime = t;
+    if (this._isComplete(t)) {
+      this._complete(t);
+    } else {
+      this._applyAt(t);
+    }
+  }
+}

@@ -236,3 +236,32 @@ fn a_presenter_does_not_move_a_shape_without_its_glass() {
         assert_eq!(e.take_motions().len(), motions, "{filter}");
     }
 }
+
+#[test]
+fn fading_ancestor_preserves_glass_backdrop() {
+    let css = format!("{HALVES} #wrap{{left:0;top:0;width:200px;height:100px;opacity:.5}} #g{{left:50px;top:20px;width:100px;height:60px;backdrop-filter:invert(1)}}");
+    let Some(s) = page(&css, "<div id=half></div><div id=wrap><div id=g></div></div>") else { return };
+    // Left half is black behind (0), inverted is white (255), at 50% opacity -> ~128.
+    near(s.at(75.0, 50.0), [128; 3], 3);
+    // Right half is white behind (255), inverted is black (0), at 50% opacity -> ~128.
+    near(s.at(125.0, 50.0), [128; 3], 3);
+    // Outside #g (still inside #wrap), the raw halves stay untouched.
+    near(s.at(20.0, 50.0), BLACK, 1);
+    near(s.at(180.0, 50.0), WHITE, 1);
+}
+
+#[test]
+fn wide_backdrop_blur_has_no_ripples_over_thin_stripes() {
+    // 1px black horizontal stripes every 8px (like thin text lines) behind a 20px backdrop blur.
+    // Without progressive downsampling, a 12-tap kernel steps >5px per tap and produces strong
+    // periodic ghost ripples across the blurred pane.
+    let stripes: String = (0..12).map(|i| format!("<div class=s style='top:{}px'></div>", i * 8)).collect();
+    let css = ".s{left:0;width:200px;height:1px;background:#000} #g{left:20px;top:10px;width:160px;height:80px;backdrop-filter:blur(20px)}";
+    let Some(s) = page(css, &format!("{stripes}<div id=g></div>")) else { return };
+    let vals: Vec<i32> = (25..75).map(|y| s.at(100.0, y as f32)[0]).collect();
+    let max_jump = vals.windows(2).map(|w| (w[1] - w[0]).abs()).max().unwrap_or(0);
+    // Stripes stop at y=88 while y=0 is dark, so the blurred mean rises monotonically with y;
+    // any periodic aliasing ripple would reverse direction (negative steps) or jump > 1 per row.
+    let reversals = vals.windows(2).filter(|w| w[1] < w[0]).count();
+    assert!(max_jump <= 1 && reversals == 0, "wide blur should be smooth without periodic ripples: max_jump={max_jump}, reversals={reversals}, vals={vals:?}");
+}

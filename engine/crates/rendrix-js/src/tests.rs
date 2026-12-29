@@ -3034,3 +3034,189 @@ fn glass_turns_solid_when_transparency_is_reduced() {
     assert_eq!(s(&mut r, "[getComputedStyle(a).width, matchMedia('(prefers-reduced-transparency: reduce)').matches]"), r#"["9px",true]"#);
     assert_eq!(s(&mut r, "(g.set({}), getComputedStyle(a).backdropFilter)"), "blur(0px) saturate(1) liquid-glass(bezel 10px, refraction 0px, dispersion 0, highlight 0.65, light -45deg, tint rgba(242, 242, 245, 1))");
 }
+
+/// A handler that refers to its own element, as component code does all the time, must not keep the
+/// element alive once it has left the document.
+#[test]
+fn a_removed_element_is_freed_though_its_listener_refers_to_it() {
+    let mut r = rt("<div id=page></div>");
+    let nodes = |r: &mut JsRuntime| r.engine.borrow().doc.node_count();
+    let base = nodes(&mut r);
+    run(
+        &mut r,
+        "const page = document.getElementById('page');
+         for (let i = 0; i < 50; i++) {
+           const n = document.createElement('div');
+           n.addEventListener('click', () => n.remove());
+           n.onclick = () => n.remove();
+           page.append(n);
+         }
+         page.innerHTML = '';",
+    );
+    for _ in 0..3 {
+        run(&mut r, "1;");
+        r.collect_garbage();
+    }
+    run(&mut r, "1;");
+    assert!(nodes(&mut r) <= base + 2, "{} nodes left of 50", nodes(&mut r) - base);
+}
+
+#[test]
+fn listeners_survive_on_detached_subtrees_and_fragments_and_free_when_dropped() {
+    let mut r = rt("<div id=page></div>");
+    let nodes = |r: &mut JsRuntime| r.engine.borrow().doc.node_count();
+    let base = nodes(&mut r);
+
+    // 1. Listener added to a child of a detached subtree held only through its parent survives GC.
+    run(
+        &mut r,
+        "globalThis.hits = 0;
+         globalThis.detached = (() => {
+           const root = document.createElement('div');
+           const inner = document.createElement('section');
+           const btn = document.createElement('button');
+           btn.addEventListener('click', () => { globalThis.hits += 1; });
+           btn.onclick = () => { globalThis.hits += 10; };
+           inner.appendChild(btn);
+           root.appendChild(inner);
+           return root;
+         })();",
+    );
+    for _ in 0..3 {
+        r.collect_garbage();
+        run(&mut r, "1;");
+    }
+    run(&mut r, "detached.querySelector('button').dispatchEvent(new Event('click'));");
+    assert_eq!(s(&mut r, "hits"), "11", "detached child listeners must survive GC while parent is held");
+
+    // 2. Moving the detached subtree into the document preserves those listeners even after dropping `detached`.
+    run(&mut r, "document.getElementById('page').appendChild(detached); globalThis.detached = null;");
+    for _ in 0..3 {
+        r.collect_garbage();
+        run(&mut r, "1;");
+    }
+    run(&mut r, "document.querySelector('#page button').dispatchEvent(new Event('click'));");
+    assert_eq!(s(&mut r, "hits"), "22", "promoted child listeners must survive GC once attached");
+
+    // 3. Listeners added to elements inside a DocumentFragment survive attachment to the document.
+    run(
+        &mut r,
+        "(() => {
+           const f = document.createDocumentFragment();
+           const b = document.createElement('span');
+           b.id = 'frag-item';
+           b.addEventListener('ping', () => { globalThis.hits += 100; });
+           f.appendChild(b);
+           document.getElementById('page').appendChild(f);
+         })();",
+    );
+    for _ in 0..3 {
+        r.collect_garbage();
+        run(&mut r, "1;");
+    }
+    run(&mut r, "document.getElementById('frag-item').dispatchEvent(new Event('ping'));");
+    assert_eq!(s(&mut r, "hits"), "122", "fragment child listeners must survive GC after insertion");
+
+    // 4. Clearing the page frees multi-node detached subtrees even when child listeners close over parent.
+    run(
+        &mut r,
+        "const page = document.getElementById('page');
+         page.innerHTML = '';
+         for (let i = 0; i < 30; i++) {
+           const p = document.createElement('div');
+           const c = document.createElement('span');
+           c.addEventListener('click', () => p.remove());
+           p.appendChild(c);
+           page.appendChild(p);
+         }
+         page.innerHTML = '';",
+    );
+    for _ in 0..4 {
+        r.collect_garbage();
+        run(&mut r, "1;");
+    }
+    assert!(nodes(&mut r) <= base + 2, "{} nodes leaked after clearing subtrees", nodes(&mut r) - base);
+}
+
+#[test]
+fn map_with_integer_keys_does_not_collide_to_linear_time() {
+    let mut r = rt("");
+    // Verify numeric key semantics (+0 / -0, int / float, NaN) and O(1) lookup scaling.
+    run(
+        &mut r,
+        "const m = new Map();
+         m.set(-0, 'zero');
+         m.set(NaN, 'nan');
+         m.set(42.0, 'answer');
+         globalThis.sem = [m.get(0), m.get(-0), m.get(NaN), m.get(42)];
+         const t0 = performance.now();
+         const big = new Map();
+         for (let i = 0; i < 20000; i++) big.set(i, i * 2);
+         let sum = 0;
+         for (let i = 0; i < 20000; i++) sum += big.get(i);
+         globalThis.elapsedMs = performance.now() - t0;
+         globalThis.sum = sum;",
+    );
+    assert_eq!(s(&mut r, "sem"), r#"["zero","zero","nan","answer"]"#);
+    assert_eq!(s(&mut r, "sum"), "399980000");
+    let elapsed: f64 = s(&mut r, "elapsedMs").parse().unwrap();
+    // Before fixing map_hash_key, 20k integer inserts+lookups collided into a single bucket and
+    // took seconds (>1500ms); with proper bit mixing it finishes in a few milliseconds.
+    assert!(elapsed < 500.0, "20k integer Map ops took {elapsed:.1} ms (hash collision regression)");
+}
+
+#[test]
+fn element_animate_interpolates_finishes_fills_and_cancels() {
+    let mut r = rt("<div id=box style='opacity: 0.2'></div>");
+    run(
+        &mut r,
+        "const box = document.getElementById('box');
+         globalThis.events = [];
+         const a = box.animate(
+           [{ opacity: 0, transform: 'translateY(20px)' }, { opacity: 1, transform: 'none' }],
+           { duration: 200, fill: 'forwards', id: 'slide' }
+         );
+         a.onfinish = () => events.push('finish:' + a.playState);
+         a.finished.then(() => events.push('promise'));
+         a.pause();
+         a.currentTime = 100;
+         globalThis.mid = [box.style.opacity, box.style.transform, box.getAnimations().length, a.id];
+         a.finish();
+         globalThis.end = [box.style.opacity, box.style.transform, a.playState];
+         a.cancel();
+         globalThis.afterCancel = [box.style.opacity, box.style.transform, a.playState, box.getAnimations().length];
+         // Property-indexed keyframes + color interpolation
+         const b = box.animate({ backgroundColor: ['#000000', '#ffffff'], width: ['10px', '30px'] }, 100);
+         b.pause();
+         b.currentTime = 50;
+         globalThis.propMid = [box.style.backgroundColor, box.style.width];
+         b.cancel();",
+    );
+    assert_eq!(s(&mut r, "mid"), r#"["0.5","translatey(10px)",1,"slide"]"#);
+    assert_eq!(s(&mut r, "end"), r#"["1","none","finished"]"#);
+    assert_eq!(s(&mut r, "afterCancel"), r#"["0.2","","idle",0]"#);
+    assert_eq!(s(&mut r, "events"), r#"["finish:finished","promise"]"#);
+    assert_eq!(s(&mut r, "propMid"), r#"["rgb(128, 128, 128)","20px"]"#);
+}
+
+#[test]
+fn scroll_events_fire_on_element_and_document_scroll() {
+    let mut r = rt("<style>body{margin:0;height:2000px} #sc{width:100px;height:100px;overflow-y:auto} #inner{height:500px}</style><div id=sc><div id=inner></div></div>");
+    r.engine.borrow_mut().update(0.0);
+    run(
+        &mut r,
+        "globalThis.log = [];
+         const sc = document.getElementById('sc');
+         sc.addEventListener('scroll', e => log.push('el:' + sc.scrollTop + ':' + e.bubbles));
+         document.addEventListener('scroll', e => log.push('doc:' + window.scrollY + ':' + e.bubbles));
+         window.addEventListener('scroll', e => log.push('win:' + window.scrollY));
+         sc.scrollTop = 60;",
+    );
+    assert_eq!(s(&mut r, "log"), r#"["el:60:false"]"#);
+    // Setting the same offset does not fire a redundant scroll event.
+    run(&mut r, "document.getElementById('sc').scrollTop = 60;");
+    assert_eq!(s(&mut r, "log"), r#"["el:60:false"]"#);
+    // Scrolling the document viewport fires on document and bubbles to window.
+    run(&mut r, "window.scrollTo(0, 120);");
+    assert_eq!(s(&mut r, "log"), r#"["el:60:false","doc:120:true","win:120"]"#);
+}
