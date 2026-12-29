@@ -7,7 +7,25 @@
     <script type="module" src="src/main.ts"></script>
   </head>
   <body>
-    <canvas id="scene" data-3d width="720" height="560" aria-label="Toy blocks on a table. Drag to look around."></canvas>
-    <label class="controls">Turntable <input id="speed" type="range" min="0" max="90" step="5" value="20" /> <output id="readout">20°/s</output></label>
+    <canvas id="scene" data-3d width="1280" height="720" aria-label="Interactive 3D PBR scene. Drag to orbit, scroll to zoom, click objects to inspect."></canvas>
+    <div class="hud">
+      <div class="hud-row">
+        <span class="badge">RENDRIX 3D · HDR PBR</span>
+        <span class="pick" id="pick">Drag to orbit · Scroll to zoom · Click a mesh</span>
+      </div>
+      <div class="hud-row">
+        <label>Environment
+          <select id="env">
+            <option value="daylight" selected>Daylight</option>
+            <option value="sunset">Sunset</option>
+            <option value="city">Neon City</option>
+            <option value="night">Moonlit Night</option>
+            <option value="studio">Studio</option>
+          </select>
+        </label>
+        <label>Orbit <input id="speed" type="range" min="0" max="60" step="2" value="14" /> <output id="readout">14°/s</output></label>
+        <label class="toggle"><input id="bloom" type="checkbox" checked /> Bloom</label>
+      </div>
+    </div>
   </body>
 </html>
