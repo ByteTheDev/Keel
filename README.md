@@ -39,7 +39,18 @@ TypeScript + CSS ──rendrix build──▶ ES modules ──▶ QuickJS ─�
                                    click / key / wheel ┴──────── winit window, DOM events, default actions ◀────┘
 ```
 
-## Try it
+## Install
+
+```sh
+npm install -g @renasine-studios/rendrix     # Node.js 18+; no Rust or compiler needed
+rendrix run app.ts                           # one TypeScript, TSX, JavaScript or HTML file
+rendrix init my-app && cd my-app && rendrix dev
+```
+
+Prebuilt for macOS, Linux (glibc 2.35+) and Windows x64. See [Install](packages/cli/docs/install.md) for
+platforms and how each is tested, and [Running a single file](packages/cli/docs/cli.md#running-a-single-file).
+
+## Work on Rendrix
 
 ```sh
 npm install

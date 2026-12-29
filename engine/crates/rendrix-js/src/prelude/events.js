@@ -137,6 +137,7 @@ function reportError(err) {
   try {
     const ev = new ErrorEvent('error', { message: err && err.message ? err.message : String(err), error: err, cancelable: true });
     windowTarget._rawDispatch(ev);
+    if (!ev.defaultPrevented) N('proc_uncaught');
   } catch (_) { /* never throw from the error reporter */ }
 }
 
