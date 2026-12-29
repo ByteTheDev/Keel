@@ -331,6 +331,25 @@ pub fn crypto_op(store: &mut CryptoKeyStore, op: &str, args: &[Val]) -> Option<R
             };
             Ok(Val::Bool(verify_ed25519(&pk, &msg, &sig)))
         }
+        "crypto_hash_sync" => {
+            let alg = args.first().and_then(|v| v.as_str()).unwrap_or("");
+            let data = match parse_b64(args, 1) {
+                Ok(v) => v,
+                Err(e) => return Some(Err(e)),
+            };
+            let d = match alg.trim().to_ascii_uppercase().as_str() {
+                "SHA-1" | "SHA1" => ring::digest::digest(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY, &data),
+                "SHA-256" | "SHA256" => ring::digest::digest(&ring::digest::SHA256, &data),
+                "SHA-384" | "SHA384" => ring::digest::digest(&ring::digest::SHA384, &data),
+                "SHA-512" | "SHA512" => ring::digest::digest(&ring::digest::SHA512, &data),
+                other => return Some(Err(format!("NotSupportedError: hash algorithm '{other}' is not supported"))),
+            };
+            let mut hex = String::with_capacity(d.as_ref().len() * 2);
+            for b in d.as_ref() {
+                hex.push_str(&format!("{b:02x}"));
+            }
+            Ok(Val::Str(hex))
+        }
         _ => return None,
     })
 }
