@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- `rendrix run <file.ts|tsx|js|html>` runs one file without a project. Scripts start no window or GPU. Arguments, stdin, stdout, stderr, environment variables, signals and exit codes work; files, network, environment and processes are denied unless an `--allow-*` option grants them.
+- `rendrix.args`, `stdin`, `stdout`, `stderr`, `exit`, `exitCode` and `onSignal`, with type declarations.
+- The CLI verifies the installed runtime (version, size, SHA-256) and says what to do when it is missing, damaged or cannot load.
+
+### Fixed
+- A project made by `rendrix init` from an npm install failed to type-check: the `rendrix` types were not installed. They now ship with the CLI, and existing projects need no change.
+- Linux runtimes needed glibc 2.39 (arm64) or 2.43 (x64) and did not start on Ubuntu 22.04 or Debian 12. They are now built for glibc 2.35.
+- The Windows runtime needed the Visual C++ redistributable.
+- Stack traces of errors thrown in timers and event handlers now point at the TypeScript source.
+- A promise rejection that is handled later is no longer reported as uncaught.
+
+### Changed
+- `rendrix --version` no longer loads TypeScript. On macOS and Linux with Node 22.15+ the runtime replaces the Node process instead of running beside it.
+- Releases are published only after every platform's packages have been built, checked, installed and tested.
+
 ## 1.0.0
 
 ### Changed

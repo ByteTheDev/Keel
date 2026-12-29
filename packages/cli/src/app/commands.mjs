@@ -15,6 +15,9 @@ import { writeManifest, resolveSignCommand, signArtifact, notarizeArtifact, find
 import { buildNsis } from '../installer/nsis.mjs';
 import { mobileConfig, writeApk, writeIosApp, signIosApp, writeIpa, androidSdkRoot } from './mobile.mjs';
 import { renderingErrors } from './rendering.mjs';
+import { scanRefs } from '../refs.mjs';
+import { execRuntime, hostRuntime, inSourceCheckout, locateRuntime, missingRuntimeMessage, verifyPackage } from '../runtime.mjs';
+import { typesDir } from './build.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const cliRoot = path.resolve(here, '..', '..');
@@ -33,32 +36,12 @@ const fail = s => console.error(color(31, '✗'), s);
 /**
  * Locate a prebuilt runtime for `target`. Local `engine/target` builds are host-only: when
  * cross-packaging we must not silently embed a binary for the wrong OS/architecture, so only
- * an explicit RENDRIX_RUNTIME / --runtime path or a RENDRIX_HOME distribution is considered.
+ * an explicit RENDRIX_RUNTIME / --runtime path, an installed platform package for that target or
+ * a RENDRIX_HOME distribution is considered.
  */
 export function findRuntime(target = currentTarget()) {
   if (target.platform === 'android' || target.platform === 'ios') return findMobileRuntime(target);
-  const binary = 'rendrix-runtime' + target.exe;
-  const cross = isCrossTarget(target);
-  const candidates = [
-    process.env.RENDRIX_RUNTIME,
-    !cross && path.join(repoRoot, 'engine', 'target', 'release', binary),
-    !cross && path.join(repoRoot, 'engine', 'target', 'debug', binary),
-    installedRuntimePath(target),
-    process.env.RENDRIX_HOME && path.join(process.env.RENDRIX_HOME, 'runtime', target.key, binary),
-  ].filter(Boolean);
-  return candidates.find(p => existsSync(p)) || null;
-}
-
-/** Resolve the platform package installed alongside the npm CLI. */
-function installedRuntimePath(target) {
-  if (!['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64', 'win32-x64'].includes(target.key)) return null;
-  const name = `@renasine-studios/rendrix-runtime-${target.key}`;
-  try {
-    const manifest = require.resolve(`${name}/package.json`);
-    return path.join(path.dirname(manifest), 'bin', 'rendrix-runtime' + target.exe);
-  } catch {
-    return null;
-  }
+  return locateRuntime(target, { cross: isCrossTarget(target) })?.path ?? null;
 }
 
 /**
@@ -74,18 +57,17 @@ function findMobileRuntime(target) {
   return candidates.find(p => existsSync(p)) || null;
 }
 
-function needRuntime(target) {
-  const rt = findRuntime(target);
-  if (!rt) {
-    if (target.platform === 'android' || target.platform === 'ios') {
-      throw new BuildError(`No runtime for ${target.key} was found. Build it with \`node scripts/build-mobile-runtime.mjs ${target.key}\` (in the Rendrix repository), set RENDRIX_HOME, or pass --runtime.`);
-    }
-    const hint = target && isCrossTarget(target)
-      ? `No runtime for ${target.key} was found. Set RENDRIX_HOME to a distribution containing runtime/${target.key}/, or pass --runtime /path/to/rendrix-runtime${target.exe}. Local engine/target builds are host-only.`
-      : 'The Rendrix runtime is not built. Run `cargo build --release -p rendrix-runtime --manifest-path engine/Cargo.toml`, or set RENDRIX_RUNTIME to a rendrix-runtime executable. `rendrix doctor` shows what was searched.';
-    throw new BuildError(hint);
+function needRuntime(target = currentTarget()) {
+  if (target.platform === 'android' || target.platform === 'ios') {
+    const rt = findRuntime(target);
+    if (!rt) throw new BuildError(`No runtime for ${target.key} was found. Build it with \`node scripts/build-mobile-runtime.mjs ${target.key}\` (in the Rendrix repository), set RENDRIX_HOME, or pass --runtime.`);
+    return rt;
   }
-  return rt;
+  if (!isCrossTarget(target)) return hostRuntime(target);
+  const found = locateRuntime(target, { cross: true });
+  if (!found) throw new BuildError(`No runtime for ${target.key} was found. Set RENDRIX_HOME to a distribution containing runtime/${target.key}/, or pass --runtime /path/to/rendrix-runtime${target.exe}. Local engine/target builds are host-only.`);
+  // Another platform's binary cannot be load-tested here.
+  return found.source === 'package' ? verifyPackage(found.package, { load: false }) : found.path;
 }
 
 export async function build(dir, opts = {}) {
@@ -142,8 +124,8 @@ export async function run(dir, opts = {}) {
   const { out, project } = await build(dir, opts);
   const rt = project.runtime || needRuntime();
   const args = ['run', out, ...(opts.runtimeArgs || [])];
-  const child = spawnSync(rt, args, { stdio: 'inherit' });
-  return child.status ?? 1;
+  if (opts.scriptArgs?.length) args.push('--', ...opts.scriptArgs);
+  return execRuntime(rt, args);
 }
 
 export async function pack(dir, opts = {}) {
@@ -511,8 +493,14 @@ export async function init(target, opts = {}) {
   if (!available.includes(chosen)) throw new BuildError(`unknown template '${chosen}' (available: ${available.join(', ')})`);
   const template = path.join(cliRoot, 'templates', chosen);
   if (existsSync(dir) && (await readdir(dir)).length) throw new BuildError(`${dir} already exists and is not empty`);
-  const typesDir = path.join(repoRoot, 'packages', 'types');
-  const typesRel = existsSync(path.join(typesDir, 'index.d.ts')) ? path.relative(dir, typesDir).split(path.sep).join('/') : null;
+  // A source checkout points at its own declarations; an installed CLI copies them into the
+  // project, where editors find them too.
+  const types = typesDir();
+  let typesRel = './types/rendrix';
+  if (inSourceCheckout()) {
+    typesRel = path.relative(dir, types).split(path.sep).join('/');
+    if (!typesRel.startsWith('.')) typesRel = './' + typesRel;
+  }
   async function copyDir(src, dst) {
     await mkdir(dst, { recursive: true });
     for (const e of await readdir(src, { withFileTypes: true })) {
@@ -521,12 +509,18 @@ export async function init(target, opts = {}) {
       if (e.isDirectory()) await copyDir(s, d);
       else if (/\.(json|html|tsx?|css|md|tpl)$/.test(e.name)) {
         let text = await readFile(s, 'utf8');
-        text = text.replaceAll('__NAME__', name).replaceAll('__TYPES__', typesRel || 'node_modules/rendrix');
+        text = text.replaceAll('__NAME__', name).replaceAll('__TYPES__', typesRel);
         await writeFile(d, text);
       } else await copyFile(s, d);
     }
   }
   await copyDir(template, dir);
+  if (!inSourceCheckout()) {
+    await mkdir(path.join(dir, 'types', 'rendrix'), { recursive: true });
+    for (const file of await readdir(types)) {
+      if (file.endsWith('.d.ts')) await copyFile(path.join(types, file), path.join(dir, 'types', 'rendrix', file));
+    }
+  }
   const theme = opts.theme || templateInfo(chosen).theme;
   if (theme) {
     await installUi(dir, [theme]);
@@ -560,6 +554,9 @@ export async function clean(dir) {
 const KNOWN_BOOL_PERMS = new Set(['network', 'notifications', 'shortcuts', 'tray']);
 const KNOWN_LIST_PERMS = new Set(['fs_read', 'fs_write']);
 const BUILD_RUNTIME_CMD = 'cargo build --release -p rendrix-runtime --manifest-path engine/Cargo.toml';
+const REINSTALL_CMD = 'npm install -g @renasine-studios/rendrix --include=optional';
+/** How to get a working runtime: build it in the repository, reinstall everywhere else. */
+const runtimeFix = () => (inSourceCheckout() ? `Build it with \`${BUILD_RUNTIME_CMD}\`` : `Reinstall with \`${REINSTALL_CMD}\``);
 
 function cliPackageVersion() {
   try {
@@ -592,14 +589,14 @@ export function compareVersions(cliVer, runtimeVer) {
       compatible: true,
       status: 'warn',
       detail: `CLI ${c.raw} vs runtime ${r.raw} (patch mismatch)`,
-      remediation: `Rebuild the runtime (\`${BUILD_RUNTIME_CMD}\`) or update @renasine-studios/rendrix so versions match.`,
+      remediation: `${runtimeFix()}, or update @renasine-studios/rendrix, so that the versions match.`,
     };
   }
   return {
     compatible: false,
     status: 'fail',
     detail: `CLI ${c.raw} is incompatible with runtime ${r.raw}`,
-    remediation: `Rebuild the runtime (\`${BUILD_RUNTIME_CMD}\`) or update @renasine-studios/rendrix to version ${r.raw}.`,
+    remediation: `${runtimeFix()}, or update @renasine-studios/rendrix to version ${r.raw}.`,
   };
 }
 
@@ -864,6 +861,19 @@ export async function collectDoctorReport(dir, opts = {}) {
 
   // Runtime & version compatibility
   const rt = probe.runtime !== undefined ? probe.runtime : findRuntime();
+  if (probe.runtime === undefined) {
+    const found = locateRuntime(currentTarget(), { env });
+    if (found?.source === 'package') {
+      try {
+        verifyPackage(found.package, { force: true });
+        add('runtime-integrity', 'runtime', 'runtime integrity', 'ok', 'version, size and SHA-256 match the installed release');
+      } catch (e) {
+        add('runtime-integrity', 'runtime', 'runtime integrity', 'fail', e.message);
+      }
+    } else if (!found && !inSourceCheckout()) {
+      add('runtime-package', 'runtime', 'platform package', 'fail', missingRuntimeMessage());
+    }
+  }
   if (env.RENDRIX_RUNTIME && !existsSync(env.RENDRIX_RUNTIME) && probe.runtime === undefined) {
     add(
       'runtime-env', 'runtime', 'RENDRIX_RUNTIME',
@@ -876,7 +886,7 @@ export async function collectDoctorReport(dir, opts = {}) {
     'runtime', 'runtime', 'Rendrix runtime',
     rt ? 'ok' : 'fail',
     rt || 'not found',
-    rt ? undefined : `Build it with \`${BUILD_RUNTIME_CMD}\`, or set RENDRIX_RUNTIME to a rendrix-runtime executable.`
+    rt ? undefined : `${runtimeFix()}, or set RENDRIX_RUNTIME to a rendrix-runtime executable.`
   );
 
   let rtInfo = null;
@@ -933,14 +943,14 @@ export async function collectDoctorReport(dir, opts = {}) {
       add(
         'runtime-self-check', 'runtime', 'runtime self-check',
         'fail', msg,
-        noGpu ? gpuRemediation(platform) : `Verify the runtime executable at ${rt} is valid for ${currentTarget().key}, or rebuild with \`${BUILD_RUNTIME_CMD}\`.`
+        noGpu ? gpuRemediation(platform) : `Verify the runtime executable at ${rt} is valid for ${currentTarget().key}, or: ${runtimeFix()}.`
       );
     }
   } else {
     add(
       'gpu-adapter', 'gpu', 'GPU adapter',
       'info', 'skipped (runtime not built)',
-      `Build the runtime with \`${BUILD_RUNTIME_CMD}\` to detect GPU adapters and graphics backends.`
+      `${runtimeFix()} to detect GPU adapters and graphics backends.`
     );
   }
 
@@ -958,7 +968,7 @@ export async function collectDoctorReport(dir, opts = {}) {
         'native-webgpu', 'gpu', 'Native WebGPU API',
         'warn',
         'not reported by runtime (native navigator.gpu requires rendrix-runtime 0.6.7+)',
-        `Rebuild the runtime (\`${BUILD_RUNTIME_CMD}\`) to enable native WebGPU diagnostics.`
+        `${runtimeFix()} to enable native WebGPU diagnostics.`
       );
     }
   } else {
@@ -966,7 +976,7 @@ export async function collectDoctorReport(dir, opts = {}) {
       'native-webgpu', 'gpu', 'Native WebGPU API',
       'info',
       'skipped (runtime not built)',
-      `Build the runtime with \`${BUILD_RUNTIME_CMD}\` to check native WebGPU availability.`
+      `${runtimeFix()} to check native WebGPU availability.`
     );
   }
 
@@ -995,7 +1005,7 @@ export async function collectDoctorReport(dir, opts = {}) {
   } else {
     add(
       'rust', 'dependencies', 'Rust toolchain',
-      rt ? 'info' : 'warn',
+      rt || !inSourceCheckout() ? 'info' : 'warn',
       'not found (only needed to build the runtime from source)',
       'Install Rust from https://rustup.rs/ to build rendrix-runtime from source.'
     );
@@ -1005,7 +1015,7 @@ export async function collectDoctorReport(dir, opts = {}) {
     const pkgConfig = runProbe('pkg-config', ['--version']);
     add(
       'pkg-config', 'dependencies', 'pkg-config',
-      pkgConfig.ok ? 'ok' : (rt ? 'info' : 'warn'),
+      pkgConfig.ok ? 'ok' : (rt || !inSourceCheckout() ? 'info' : 'warn'),
       pkgConfig.ok ? pkgConfig.output : 'not found (needed when building Linux runtime dependencies)',
       pkgConfig.ok ? undefined : 'Install build dependencies: `sudo apt-get install build-essential pkg-config libudev-dev libasound2-dev`.'
     );
@@ -1013,7 +1023,7 @@ export async function collectDoctorReport(dir, opts = {}) {
     const xcode = runProbe('xcode-select', ['-p']);
     add(
       'xcode-cli', 'dependencies', 'Xcode Command Line Tools',
-      xcode.ok ? 'ok' : (rt ? 'info' : 'warn'),
+      xcode.ok ? 'ok' : (rt || !inSourceCheckout() ? 'info' : 'warn'),
       xcode.ok ? xcode.output : 'not found (needed when building the runtime on macOS)',
       xcode.ok ? undefined : 'Install with `xcode-select --install`.'
     );
@@ -1123,35 +1133,6 @@ function parseRenderSize(size) {
 
 const RENDER_SKIP_DIRS = new Set(['node_modules', 'dist', '.git', '.rendrix', 'target']);
 const RENDER_MAX_FILE = 8 * 1024 * 1024;
-
-function isRemote(ref) {
-  return /^[a-z][a-z0-9+.-]*:/i.test(ref) || ref.startsWith('data:') || ref.startsWith('#');
-}
-
-function cleanRef(ref) {
-  return ref.split('#')[0].split('?')[0].trim();
-}
-
-/** Relative file references out of an HTML / CSS / JS source (first pass, regex-based). */
-function scanRefs(kind, text) {
-  const out = new Set();
-  const push = r => {
-    let c = cleanRef(r);
-    if (!c || isRemote(c)) return;
-    if (c.startsWith('/')) c = c.replace(/^\/+/, ''); // site-rooted: resolve against the page directory, like buildApp
-    if (c) out.add(c);
-  };
-  if (kind === 'html') {
-    for (const m of text.matchAll(/(?:src|href)\s*=\s*"([^"]+)"|(?:src|href)\s*=\s*'([^']+)'/gi)) push(m[1] ?? m[2]);
-  } else if (kind === 'css') {
-    for (const m of text.matchAll(/url\(\s*"([^"]+)"\s*\)|url\(\s*'([^']+)'\s*\)|url\(\s*([^"'()\s][^()\s]*)\s*\)/gi)) push(m[1] ?? m[2] ?? m[3]);
-    // `@import "file.css"` / `@import 'file.css'` (the `url()` form is covered above).
-    for (const m of text.matchAll(/@import\s+(?:"([^"]+)"|'([^']+)')/gi)) push(m[1] ?? m[2]);
-  } else {
-    for (const m of text.matchAll(/(?:import\s+(?:[^'"]*?\s+from\s+)?|export\s+[^'"]*?\s+from\s+|import\()\s*["']([^"']+)["']/g)) push(m[1]);
-  }
-  return out;
-}
 
 /**
  * Stage a single page plus the files it references into `dst`.

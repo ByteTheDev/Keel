@@ -269,6 +269,10 @@ impl Engine {
     }
 
     pub fn with_document(doc: Document, assets: Box<dyn AssetProvider>) -> Engine {
+        Engine::with_text(doc, assets, TextSystem::new())
+    }
+
+    fn with_text(doc: Document, assets: Box<dyn AssetProvider>, text: TextSystem) -> Engine {
         Engine {
             doc,
             canvases: Default::default(),
@@ -277,7 +281,7 @@ impl Engine {
             effect_running: Default::default(),
             canvas_scenes: HashMap::new(),
             retired_images: RefCell::default(),
-            text: RefCell::new(TextSystem::new()),
+            text: RefCell::new(text),
             validation_bubble: None,
             layout: TaffyEngine::new(),
             assets,
@@ -335,6 +339,13 @@ impl Engine {
             undo: std::collections::HashMap::new(),
             redo: std::collections::HashMap::new(),
         }
+    }
+
+    /// Leave fonts unloaded until something shapes text. A script that draws nothing then never
+    /// scans the system's fonts. Call before the first use of the text system.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn with_document_deferred_fonts(doc: Document, assets: Box<dyn AssetProvider>) -> Engine {
+        Engine::with_text(doc, assets, TextSystem::deferred())
     }
 
     pub fn set_viewport(&mut self, width: f32, height: f32, scale: f32) {
