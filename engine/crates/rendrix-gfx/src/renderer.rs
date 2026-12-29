@@ -47,8 +47,8 @@ struct CachedLayer {
     /// Filled the second time the same content shows up, so content that changes every frame
     /// is only compared, never stored.
     tex: Option<TargetTex>,
-    /// Its horizontal blur at a given sigma.
-    blur: Option<(f32, TargetTex)>,
+    /// Its cached blur at a given sigma (`(sigma, fully_blurred, tex)`).
+    blur: Option<(f32, bool, TargetTex)>,
     used: u64,
 }
 
@@ -2909,7 +2909,7 @@ impl Renderer {
         self.frame += 1;
         let pixels = size_px.0 as u64 * size_px.1 as u64;
         self.stats = FrameStats { gpu_micros: self.read_timing(), pixels, damaged_pixels: pixels, ..Default::default() };
-        if list.has_layers || list.has_3d {
+        if list.has_3d {
             self.last_flat = None;
             self.drop_retained();
         }
@@ -2938,7 +2938,7 @@ impl Renderer {
             if c.used == self.frame {
                 self.layer_cache.push(c);
             } else {
-                for t in c.tex.into_iter().chain(c.blur.map(|b| b.1)) {
+                for t in c.tex.into_iter().chain(c.blur.map(|b| b.2)) {
                     self.release_target(t);
                 }
             }
@@ -3135,9 +3135,23 @@ impl Renderer {
     /// remains a single flat pass; layered frames interleave flat runs, snapshots, blurs
     /// and composites in the original paint order.
     fn render_inner(&mut self, list: &DisplayList, text: &mut TextSystem, target: &wgpu::TextureView, size_px: (u32, u32), scale: f32, enc: &mut wgpu::CommandEncoder) {
-        if !list.has_layers {
+        self.render_inner_opt(list, text, target, size_px, scale, enc, None);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_inner_opt(
+        &mut self,
+        list: &DisplayList,
+        text: &mut TextSystem,
+        target: &wgpu::TextureView,
+        size_px: (u32, u32),
+        scale: f32,
+        enc: &mut wgpu::CommandEncoder,
+        seed_from: Option<(&TargetTex, u32, u32)>,
+    ) {
+        if !list.has_layers && seed_from.is_none() {
             let mut slot = self.take_draw_slot();
-            self.render_chunk(list, text, enc, target, size_px, scale, true, &mut slot);
+            self.render_chunk(list, text, enc, target, None, size_px, scale, true, true, &mut slot);
             self.active_draw_slots.push(slot);
             return;
         }
@@ -3147,22 +3161,39 @@ impl Renderer {
         // The finished frame is published to the caller's view once, with a 1:1 blit. Other frames
         // paint into that view right away.
         let segments = plan_segments(&list.items);
-        let need_acc = segments.iter().any(|s| matches!(s, Segment::Layer { info, .. } if !info.backdrop.is_empty() || info.blend.reads_backdrop()));
+        let need_acc = segments.iter().any(|s| matches!(s, Segment::Layer { info, children, .. } if layer_reads_backdrop(info, children)));
         let own = need_acc.then(|| (self.target(size_px.0, size_px.1), self.target(size_px.0, size_px.1)));
         let out = own.as_ref().map_or(target, |(frame, _)| &frame.view);
-        // Fold the clear into the first flat pass when one exists; only a layers-only
-        // frame (or a frame starting with a layer) needs a standalone clear pass.
         let first_is_flat = matches!(segments.first(), Some(Segment::Flat(_)));
-        if !first_is_flat {
+        let allow_retained_first = first_is_flat
+            && seed_from.is_none()
+            && (need_acc || matches!(segments.first(), Some(Segment::Flat(s)) if s.items.len() > 32));
+        if !self.rendering_layer && !allow_retained_first {
+            self.last_flat = None;
+            self.drop_retained();
+        }
+        if let Some((src, sx, sy)) = seed_from {
+            self.flush_pass(enc);
+            if let Some((frame, _)) = &own {
+                enc.copy_texture_to_texture(
+                    wgpu::TexelCopyTextureInfo { texture: &src.texture, mip_level: 0, origin: wgpu::Origin3d { x: sx, y: sy, z: 0 }, aspect: wgpu::TextureAspect::All },
+                    frame.texture.as_image_copy(),
+                    wgpu::Extent3d { width: size_px.0.min(src.width.saturating_sub(sx)), height: size_px.1.min(src.height.saturating_sub(sy)), depth_or_array_layers: 1 },
+                );
+            }
+        } else if !first_is_flat {
+            // Fold the clear into the first flat pass when one exists; only a layers-only
+            // frame (or a frame starting with a layer) needs a standalone clear pass.
             self.clear_target(enc, out, list.background);
         }
         let mut backdrop_valid = false;
         let mut backdrop_dirty: Vec<[f32; 4]> = Vec::new();
-        let mut backdrop_blur: Option<(u32, TargetTex)> = None;
+        let mut backdrop_blur: Option<(u32, bool, TargetTex)> = None;
+        let pixels = size_px.0 as u64 * size_px.1 as u64;
         for (i, seg) in segments.into_iter().enumerate() {
             match seg {
                 Segment::Flat(s) => {
-                    if let Some((_, t)) = backdrop_blur.take() {
+                    if let Some((_, _, t)) = backdrop_blur.take() {
                         self.flush_pass(enc);
                         self.release_target(t);
                     }
@@ -3178,17 +3209,26 @@ impl Renderer {
                         items: s.items,
                     };
                     let mut slot = self.take_draw_slot();
-                    self.render_chunk(&sub, text, enc, out, size_px, scale, i == 0 && first_is_flat, &mut slot);
+                    let clear_chunk = i == 0 && first_is_flat && seed_from.is_none();
+                    let out_tex = own.as_ref().map(|(frame, _)| &frame.texture);
+                    self.render_chunk(&sub, text, enc, out, out_tex, size_px, scale, clear_chunk, i == 0 && allow_retained_first, &mut slot);
                     self.active_draw_slots.push(slot);
+                    if !self.rendering_layer && i > 0 {
+                        self.stats.damaged_pixels = pixels;
+                    }
                 }
                 Segment::Layer { info, open, children } => {
-                    let reads_bg = !info.backdrop.is_empty() || info.blend.reads_backdrop();
+                    let reads_bg = layer_reads_backdrop(&info, &children);
                     let backdrop = if reads_bg {
                         own.as_ref().map(|(frame, acc)| {
-                            let sample_box = backdrop_sample_bounds(&info, &open, scale, size_px);
+                            let sample_box = if !info.backdrop.is_empty() || info.blend.reads_backdrop() {
+                                backdrop_sample_bounds(&info, &open, scale, size_px)
+                            } else {
+                                [0.0, 0.0, size_px.0 as f32, size_px.1 as f32]
+                            };
                             let overlaps = backdrop_dirty.iter().any(|d| rects_overlap(sample_box, *d));
                             if !backdrop_valid || overlaps {
-                                if let Some((_, t)) = backdrop_blur.take() {
+                                if let Some((_, _, t)) = backdrop_blur.take() {
                                     self.flush_pass(enc);
                                     self.release_target(t);
                                 }
@@ -3202,15 +3242,19 @@ impl Renderer {
                         None
                     };
                     let painted = self.render_layer(&info, &open, &children, list, text, out, backdrop, &mut backdrop_blur, enc, size_px, scale);
-                    if backdrop_valid {
-                        if let Some(pb) = painted {
+                    if let Some(pb) = painted {
+                        if backdrop_valid {
                             backdrop_dirty.push(pb);
+                        }
+                        if !self.rendering_layer && self.stats.damaged_pixels < pixels {
+                            let area = ((pb[2] - pb[0]).max(0.0) as u64) * ((pb[3] - pb[1]).max(0.0) as u64);
+                            self.stats.damaged_pixels = self.stats.damaged_pixels.saturating_add(area).min(pixels);
                         }
                     }
                 }
             }
         }
-        if let Some((_, t)) = backdrop_blur.take() {
+        if let Some((_, _, t)) = backdrop_blur.take() {
             self.flush_pass(enc);
             self.release_target(t);
         }
@@ -3266,15 +3310,18 @@ impl Renderer {
     /// Draw one flat slice of a display list into the frame's shared encoder. The
     /// per-chunk `slot` owns the instance and 3D uniform buffers so later chunks cannot
     /// overwrite data still referenced by earlier passes in the same encoder.
+    #[allow(clippy::too_many_arguments)]
     fn render_chunk(
         &mut self,
         list: &DisplayList,
         text: &mut TextSystem,
         enc: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
+        target_tex: Option<&wgpu::Texture>,
         size_px: (u32, u32),
         scale: f32,
         clear: bool,
+        allow_retained: bool,
         slot: &mut DrawSlot,
     ) {
         let mut insts: Vec<Inst> = Vec::with_capacity(512);
@@ -3287,7 +3334,7 @@ impl Renderer {
         self.last_batches += batches.len();
         self.last_size = size_px;
 
-        let flat = clear && !self.rendering_layer && !list.has_layers && !list.has_3d && !self.webgl2 && !self.no_reuse;
+        let flat = clear && allow_retained && !self.rendering_layer && !list.has_layers && !list.has_3d && !self.webgl2 && !self.no_reuse;
         let retained = if flat { self.plan_flat(&insts, &batches, size_px, list.background) } else { None };
         let area = retained.as_ref().and_then(|r| r.1);
         let needs_draw = area.is_none_or(|a| a[2] > 0 && a[3] > 0);
@@ -3389,7 +3436,16 @@ impl Renderer {
             self.queue_draws(enc, out, clear, draws);
         }
         if let Some((mut t, _)) = retained {
-            self.blit_frame(enc, &mut t, target, size_px);
+            if let Some(dst_tex) = target_tex {
+                self.flush_pass(enc);
+                enc.copy_texture_to_texture(
+                    t.texture.as_image_copy(),
+                    dst_tex.as_image_copy(),
+                    wgpu::Extent3d { width: size_px.0.min(t.width), height: size_px.1.min(t.height), depth_or_array_layers: 1 },
+                );
+            } else {
+                self.blit_frame(enc, &mut t, target, size_px);
+            }
             self.retained = Some(t);
         }
         // 3D viewports composite on top of the 2D frame in the same encoder, so
@@ -3647,18 +3703,20 @@ impl Renderer {
         self.queue_draws(enc, view, Some(wgpu::Color { r: bg.r as f64, g: bg.g as f64, b: bg.b as f64, a: bg.a as f64 }), []);
     }
 
-    /// Horizontal Gaussian pass into `dst` from one of the source textures, recorded into
-    /// the frame's shared encoder under its own uniform slot.
-    fn blur_horizontal(&mut self, enc: &mut wgpu::CommandEncoder, dst: &TargetTex, sigma: f32, source_is_backdrop: bool, layer_tex: &wgpu::TextureView, backdrop_tex: &wgpu::TextureView) {
+    /// Run one pass of the blur/downsample shader (`mode`: 0=blur-h layer, 1=blur-h backdrop,
+    /// 2=blur-v layer, 3=2x downsample layer, 4=2x downsample backdrop).
+    #[allow(clippy::too_many_arguments)]
+    fn blur_pass(&mut self, enc: &mut wgpu::CommandEncoder, dst: &TargetTex, src_size: (u32, u32), sigma: f32, mode: f32, layer_tex: &wgpu::TextureView, backdrop_tex: &wgpu::TextureView) {
         self.flush_pass(enc);
-        let u = LayerU::plain([dst.width as f32, dst.height as f32, sigma, if source_is_backdrop { 1.0 } else { 0.0 }], (dst.width, dst.height));
+        let mut u = LayerU::plain([dst.width as f32, dst.height as f32, sigma, mode], (dst.width, dst.height));
+        u.backdrop_texel = [1.0 / src_size.0.max(1) as f32, 1.0 / src_size.1.max(1) as f32, 0.0, 0.0];
         let blur_pipe = self.comp.blur_pipeline(&self.device, self.format);
         let slot = self.take_comp_slot();
         self.queue.write_buffer(&self.comp.slots[slot].u_buf, 0, bytemuck::bytes_of(&u));
         let ub = self.comp.slots[slot].bind.clone();
         self.stats.passes += 1;
         let tb = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("rendrix blur-h bind"),
+            label: Some("rendrix blur pass bind"),
             layout: &self.comp.t_layout,
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(layer_tex) },
@@ -3670,7 +3728,7 @@ impl Renderer {
         });
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("rendrix blur-h pass"),
+                label: Some("rendrix blur pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &dst.view,
                     resolve_target: None,
@@ -3686,6 +3744,58 @@ impl Renderer {
             pass.draw(0..4, 0..1);
             self.stats.draws += 1;
         }
+    }
+
+    /// Blur `source` by `sigma` device pixels. For small radii (`sigma <= 7`), runs a single
+    /// full-resolution horizontal pass and returns `(tex, false)` so `fs_main` finishes the
+    /// vertical half. For wider radii (`sigma > 7`), progressively 2x-downsamples until the
+    /// effective sigma fits cleanly inside the 12-tap-per-side kernel (tap spacing <= 2 texels,
+    /// eliminating text-stripe ripples), runs both H and V Gaussian passes at that scale, and
+    /// returns `(tex, true)` so `fs_main` samples the finished blurred image with one fetch.
+    fn blur_source(
+        &mut self,
+        enc: &mut wgpu::CommandEncoder,
+        src_size: (u32, u32),
+        sigma: f32,
+        source_is_backdrop: bool,
+        layer_tex: &wgpu::TextureView,
+        backdrop_tex: &wgpu::TextureView,
+    ) -> (TargetTex, bool) {
+        const FULL_RES_MAX_SIGMA: f32 = 7.0;
+        if sigma <= FULL_RES_MAX_SIGMA || (src_size.0 <= 8 && src_size.1 <= 8) {
+            let h = self.target(src_size.0, src_size.1);
+            self.blur_pass(enc, &h, src_size, sigma, if source_is_backdrop { 1.0 } else { 0.0 }, layer_tex, backdrop_tex);
+            return (h, false);
+        }
+        let mut cur_w = src_size.0;
+        let mut cur_h = src_size.1;
+        let mut eff_sigma = sigma;
+        let mut current: Option<TargetTex> = None;
+        while eff_sigma > FULL_RES_MAX_SIGMA && (cur_w > 4 || cur_h > 4) {
+            let next_w = cur_w.div_ceil(2).max(1);
+            let next_h = cur_h.div_ceil(2).max(1);
+            let dst = self.target(next_w, next_h);
+            match &current {
+                None => self.blur_pass(enc, &dst, (cur_w, cur_h), 0.0, if source_is_backdrop { 4.0 } else { 3.0 }, layer_tex, backdrop_tex),
+                Some(prev) => self.blur_pass(enc, &dst, (cur_w, cur_h), 0.0, 3.0, &prev.view, backdrop_tex),
+            }
+            if let Some(old) = current.replace(dst) {
+                self.release_target(old);
+            }
+            cur_w = next_w;
+            cur_h = next_h;
+            eff_sigma = sigma * (cur_w as f32 / src_size.0.max(1) as f32).max(cur_h as f32 / src_size.1.max(1) as f32);
+        }
+        let down = current.expect("at least one downsample step");
+        let sig_x = sigma * (cur_w as f32 / src_size.0.max(1) as f32);
+        let sig_y = sigma * (cur_h as f32 / src_size.1.max(1) as f32);
+        let tmp_h = self.target(cur_w, cur_h);
+        self.blur_pass(enc, &tmp_h, (cur_w, cur_h), sig_x, 0.0, &down.view, backdrop_tex);
+        self.release_target(down);
+        let out_hv = self.target(cur_w, cur_h);
+        self.blur_pass(enc, &out_hv, (cur_w, cur_h), sig_y, 2.0, &tmp_h.view, backdrop_tex);
+        self.release_target(tmp_h);
+        (out_hv, true)
     }
 
     /// A layer under a 3D transform with perspective: its children render flat, in the
@@ -3828,7 +3938,7 @@ impl Renderer {
         text: &mut TextSystem,
         target: &wgpu::TextureView,
         backdrop: Option<&TargetTex>,
-        backdrop_blur: &mut Option<(u32, TargetTex)>,
+        backdrop_blur: &mut Option<(u32, bool, TargetTex)>,
         enc: &mut wgpu::CommandEncoder,
         size_px: (u32, u32),
         scale: f32,
@@ -3914,7 +4024,22 @@ impl Renderer {
             has_3d: children.iter().any(|i| matches!(i, Item::Scene3D(_))),
             has_layers: children.iter().any(|i| matches!(i, Item::PushLayer(_))),
         };
-        let (content, slot) = self.layer_content(child_list, text, (lw, lh), scale, enc);
+        let seed_backdrop = !backdrop_needed
+            && backdrop.is_some()
+            && !info.isolate
+            && info.filter.is_empty()
+            && info.effect.is_none()
+            && info.blend == rendrix_css::BlendMode::Normal
+            && children_read_backdrop(children);
+        let (content, slot) = if seed_backdrop {
+            let t = self.target(lw, lh);
+            let outer = std::mem::replace(&mut self.rendering_layer, true);
+            self.render_inner_opt(&child_list, text, &t.view, (lw, lh), scale, enc, backdrop.map(|b| (b, x0 as u32, y0 as u32)));
+            self.rendering_layer = outer;
+            (t, None)
+        } else {
+            self.layer_content(child_list, text, (lw, lh), scale, enc)
+        };
         let (mut layer_tex, content) = match &info.effect {
             Some(e) => (self.run_effect(e, &content, mat_mul([1.0, 0.0, 0.0, 1.0, -x0, -y0], mat_mul(xf, [1.0, 0.0, 0.0, 1.0, r[0], r[1]])), info, enc), Some(content)),
             None => (content, None),
@@ -3926,40 +4051,43 @@ impl Renderer {
         // `mix-blend-mode`: the shader blends with the raw backdrop snapshot and replaces.
         let blend_code = if backdrop.is_some() { info.blend.code() } else { 0 };
         let (csig, bsig) = (cb * scale, bb * scale);
-        // Separable blur: horizontal half into a layer-sized / full-viewport intermediate,
-        // vertical half in the composite fragment shader. No-blur layers skip both passes.
-        // The blur of cached content is as good as new.
+        // Separable blur: small radii run horizontal-only here and finish vertically in `fs_main`;
+        // wide radii (`> 7` device px) downsample into a pyramid and run full H+V blur so wide
+        // blurs never ripple over thin text strokes.
         let blur_slot = slot.filter(|_| content.is_none());
-        let mut content_h = None;
-        if let Some((s, t)) = blur_slot.and_then(|i| self.layer_cache[i].blur.take()) {
+        let mut content_h: Option<(bool, TargetTex)> = None;
+        if let Some((s, full, t)) = blur_slot.and_then(|i| self.layer_cache[i].blur.take()) {
             if s == csig {
-                content_h = Some(t);
+                content_h = Some((full, t));
             } else {
                 self.release_target(t);
             }
         }
         if content_h.is_none() && csig > 0.05 {
-            let h = self.target(lw, lh);
-            self.blur_horizontal(enc, &h, csig, false, &layer_tex.view, &raw_view);
-            content_h = Some(h);
+            let (t, full) = self.blur_source(enc, (lw, lh), csig, false, &layer_tex.view, &raw_view);
+            content_h = Some((full, t));
         }
-        let backdrop_h_ref: Option<&TargetTex> = if backdrop_needed && bsig > 0.05 {
+        let (backdrop_h_ref, backdrop_fully_blurred): (Option<&TargetTex>, bool) = if backdrop_needed && bsig > 0.05 {
             let bits = bsig.to_bits();
-            if backdrop_blur.as_ref().is_none_or(|(b, _)| *b != bits) {
-                if let Some((_, old)) = backdrop_blur.take() {
+            if backdrop_blur.as_ref().is_none_or(|(b, _, _)| *b != bits) {
+                if let Some((_, _, old)) = backdrop_blur.take() {
                     self.flush_pass(enc);
                     self.release_target(old);
                 }
-                let h = self.target(size_px.0, size_px.1);
-                self.blur_horizontal(enc, &h, bsig, true, &layer_tex.view, &raw_view);
-                *backdrop_blur = Some((bits, h));
+                let (h, full) = self.blur_source(enc, size_px, bsig, true, &layer_tex.view, &raw_view);
+                *backdrop_blur = Some((bits, full, h));
             }
-            backdrop_blur.as_ref().map(|(_, t)| t)
+            match backdrop_blur.as_ref() {
+                Some((_, full, t)) => (Some(t), *full),
+                None => (None, false),
+            }
         } else {
-            None
+            (None, false)
         };
-        let layer_view = content_h.as_ref().map(|t| t.view.clone()).unwrap_or_else(|| layer_tex.view.clone());
+        let layer_view = content_h.as_ref().map(|(_, t)| t.view.clone()).unwrap_or_else(|| layer_tex.view.clone());
         let filtered_view = backdrop_h_ref.map(|t| t.view.clone()).unwrap_or_else(|| raw_view.clone());
+        let csig_shader = if content_h.as_ref().is_some_and(|(full, _)| *full) { 0.0 } else { csig };
+        let bsig_shader = if backdrop_fully_blurred { 0.0 } else { bsig };
         // `mask-image`: the mask box is layer-local logical px, so it scales to device px
         // exactly like the layer rect. An image that was never uploaded masks everything
         // out (`mask-image` of a missing resource hides the box), and the white 1x1 keeps
@@ -3996,7 +4124,7 @@ impl Renderer {
             None => (self.white_view.clone(), 0, [0.0; 4], [0.0, 0.0, 1.0, 1.0]),
         };
         let sig = [
-            content_h.as_ref().map(|t| t.uid).unwrap_or(layer_tex.uid),
+            content_h.as_ref().map(|(_, t)| t.uid).unwrap_or(layer_tex.uid),
             backdrop_h_ref.map(|t| t.uid).unwrap_or_else(|| backdrop.map(|b| b.uid).unwrap_or(0)),
             backdrop.map(|b| b.uid).unwrap_or(0),
             mask_key,
@@ -4014,13 +4142,13 @@ impl Renderer {
         }
         let u = LayerU {
             // viewport.w = 1 selects REPLACE blending with the backdrop already resolved.
-            viewport: [size_px.0 as f32, size_px.1 as f32, 0.0, if backdrop_needed { 1.0 } else { 0.0 }],
+            viewport: [size_px.0 as f32, size_px.1 as f32, 0.0, if backdrop_needed || seed_backdrop { 1.0 } else { 0.0 }],
             layer_texel: [1.0 / lw as f32, 1.0 / lh as f32, 0.0, 0.0],
             backdrop_texel: [1.0 / size_px.0 as f32, 1.0 / size_px.1 as f32, 0.0, 0.0],
             rect: [x0, y0, lw as f32, lh as f32],
             // Content rounds itself and may reach out of the box; a backdrop is cut by `shape`.
-            params: [info.opacity, csig, bsig, 0.0],
-            filter: [gray, bright, if backdrop_needed { 1.0 } else { 0.0 }, poly_px.len().min(MAX_POLY_POINTS) as f32],
+            params: [info.opacity, csig_shader, bsig_shader, 0.0],
+            filter: [gray, bright, if seed_backdrop { 2.0 } else if backdrop_needed { 1.0 } else { 0.0 }, poly_px.len().min(MAX_POLY_POINTS) as f32],
             fx2: [bg_gray, bg_bright, blend_code as f32, mask_flags],
             mask: mask_rect,
             mask_uv,
@@ -4082,15 +4210,15 @@ impl Renderer {
         // drawn shifted by the offset. The first shadow in the list ends up on top.
         for &(dx, dy, sigma, color) in shadows.iter().rev() {
             let ssig = sigma * scale;
-            let blurred = (ssig > 0.05).then(|| self.target(lw, lh));
-            if let Some(h) = blurred.as_ref() {
-                self.blur_horizontal(enc, h, ssig, false, &layer_tex.view, &raw_view);
-            }
-            let src = blurred.as_ref().map(|t| t.view.clone()).unwrap_or_else(|| layer_tex.view.clone());
+            let blurred = (ssig > 0.05).then(|| self.blur_source(enc, (lw, lh), ssig, false, &layer_tex.view, &raw_view));
+            let src = blurred.as_ref().map(|(t, _)| t.view.clone()).unwrap_or_else(|| layer_tex.view.clone());
             let mut su = u;
             su.viewport[3] = 0.0;
             su.rect = [x0 + dx * scale, y0 + dy * scale, lw as f32, lh as f32];
-            su.params[1] = if blurred.is_some() { ssig } else { 0.0 };
+            su.params[1] = match &blurred {
+                Some((_, false)) => ssig,
+                _ => 0.0,
+            };
             su.filter = [0.0, 1.0, 0.0, u.filter[3]];
             su.cm = [[0.0, 0.0, 0.0, color.r], [0.0, 0.0, 0.0, color.g], [0.0, 0.0, 0.0, color.b], [color.a, 0.0, 0.0, 0.0]];
             let sslot = self.take_comp_slot();
@@ -4117,11 +4245,11 @@ impl Renderer {
             let draw = QueuedDraw { pipeline: shadow_pipe, uniforms: self.comp.slots[sslot].bind.clone(), offset: None, textures: sbind, instances: 0..1, scissor: full };
             self.queue_draws(enc, target, None, [draw]);
             self.stats.draws += 1;
-            if let Some(h) = blurred {
+            if let Some((h, _)) = blurred {
                 self.release_target(h);
             }
         }
-        let pipeline = if backdrop_needed || blend_code != 0 {
+        let pipeline = if backdrop_needed || seed_backdrop || blend_code != 0 {
             self.comp.replace_pipeline(&self.device, self.format)
         } else {
             match info.blend {
@@ -4132,15 +4260,15 @@ impl Renderer {
         };
         // Children are clipped by the ancestors' clips replayed around them. The backdrop is
         // drawn by the quad itself, so its device bounds are cut here.
-        let scissor = if backdrop_needed { open_clip_px(open, scale, size_px) } else { None }.unwrap_or(full);
+        let scissor = if backdrop_needed || seed_backdrop { open_clip_px(open, scale, size_px) } else { None }.unwrap_or(full);
         if scissor[2] > 0 && scissor[3] > 0 {
             let draw = QueuedDraw { pipeline, uniforms: ub, offset: None, textures: tbind, instances: 0..1, scissor };
             self.queue_draws(enc, target, None, [draw]);
             self.stats.draws += 1;
         }
         match (content_h, blur_slot) {
-            (Some(h), Some(i)) => self.layer_cache[i].blur = Some((csig, h)),
-            (Some(h), None) => self.release_target(h),
+            (Some((full, h)), Some(i)) => self.layer_cache[i].blur = Some((csig, full, h)),
+            (Some((_, h)), None) => self.release_target(h),
             _ => {}
         }
         match content {
@@ -4267,9 +4395,9 @@ impl Renderer {
                         if let Some(b) = &r.border {
                             let mut bi = i;
                             bi.border = b.widths;
-                            bi.bcolor = mul_alpha(b.colors[0], op);
+                            bi.bcolor = premul_alpha(b.colors[0], op);
                             for k in 0..4 {
-                                bi.bcolors[k] = mul_alpha(b.colors[k], op);
+                                bi.bcolors[k] = premul_alpha(b.colors[k], op);
                                 bi.bstyle[k] = b.styles[k] as f32;
                             }
                             push_inst(insts, batches, Tex::Atlas, bi, blur_local);
@@ -4283,9 +4411,9 @@ impl Renderer {
                         i.border = b.widths;
                         // Keep the legacy single-colour field in sync for inset-shadow reuse
                         // and for the unlayered fallback path.
-                        i.bcolor = mul_alpha(b.colors[0], op);
+                        i.bcolor = premul_alpha(b.colors[0], op);
                         for k in 0..4 {
-                            i.bcolors[k] = mul_alpha(b.colors[k], op);
+                            i.bcolors[k] = premul_alpha(b.colors[k], op);
                             i.bstyle[k] = b.styles[k] as f32;
                         }
                     }
@@ -5474,7 +5602,7 @@ fn leading_transform(items: &[Item]) -> (Matrix, usize) {
 
 impl CachedLayer {
     fn bytes(&self) -> u64 {
-        self.tex.iter().chain(self.blur.iter().map(|b| &b.1)).map(TargetTex::bytes).sum()
+        self.tex.iter().chain(self.blur.iter().map(|b| &b.2)).map(TargetTex::bytes).sum()
     }
 }
 
@@ -5499,6 +5627,39 @@ fn rects_overlap(a: [f32; 4], b: [f32; 4]) -> bool {
 
 /// Conservative device-space bounding box of pixels a backdrop-reading layer may sample
 /// (including Gaussian blur halo and liquid-glass refraction reach).
+/// Whether a layer or any non-isolated descendant layer reads the backdrop behind it.
+fn layer_reads_backdrop(info: &LayerInfo, children: &[Item]) -> bool {
+    if !info.backdrop.is_empty() || info.blend.reads_backdrop() {
+        return true;
+    }
+    !info.isolate && info.filter.is_empty() && info.effect.is_none() && info.blend == rendrix_css::BlendMode::Normal && children_read_backdrop(children)
+}
+
+fn children_read_backdrop(items: &[Item]) -> bool {
+    let mut skip_depth = 0usize;
+    for item in items {
+        match item {
+            Item::PushLayer(l) => {
+                if skip_depth > 0 {
+                    skip_depth += 1;
+                    continue;
+                }
+                if !l.backdrop.is_empty() || l.blend.reads_backdrop() {
+                    return true;
+                }
+                if l.isolate || !l.filter.is_empty() || l.effect.is_some() || l.blend != rendrix_css::BlendMode::Normal {
+                    skip_depth = 1;
+                }
+            }
+            Item::PopLayer => {
+                skip_depth = skip_depth.saturating_sub(1);
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 fn backdrop_sample_bounds(info: &LayerInfo, open: &[Item], scale: f32, size_px: (u32, u32)) -> [f32; 4] {
     if info.projection.is_some() {
         return [0.0, 0.0, size_px.0 as f32, size_px.1 as f32];
@@ -5790,6 +5951,12 @@ fn mul_alpha(c: Color, k: f32) -> [f32; 4] {
     [c.r, c.g, c.b, c.a * k]
 }
 
+/// The shader mixes and blends border colours premultiplied (see `Inst::bcolors`).
+fn premul_alpha(c: Color, k: f32) -> [f32; 4] {
+    let a = c.a * k;
+    [c.r * a, c.g * a, c.b * a, a]
+}
+
 fn clamp_radii(r: [f32; 4], w: f32, h: f32) -> [f32; 4] {
     // CSS: scale all radii down uniformly if adjacent radii exceed a side.
     let f = [
@@ -6064,6 +6231,15 @@ mod tests {
         let Some(img) = render(&d, 64, 64) else { return };
         assert_eq!(px(&img, 64, 10, 10), [255, 0, 0, 255], "dash is painted");
         assert_eq!(px(&img, 64, 28, 10), [255, 255, 255, 255], "gap shows the fill");
+    }
+
+    #[test]
+    fn translucent_borders_blend_with_what_is_behind_them() {
+        let mut l = DisplayList::new(64.0, 64.0, Color::BLACK);
+        l.push(Item::Rect(RectItem { rect: [4.0, 4.0, 56.0, 56.0], radii: [0.0; 4], fill: Fill::None, border: Some(gfx_border_solid([8.0; 4], Color { a: 0.2, ..Color::WHITE })) }));
+        let Some(img) = render(&l, 64, 64) else { return };
+        let got = px(&img, 64, 32, 7);
+        assert!(got[0].abs_diff(51) <= 1, "20% white over black, got {got:?}");
     }
 
     #[test]

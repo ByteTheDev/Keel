@@ -1036,6 +1036,14 @@ impl ApplicationHandler<UserEvent> for App {
         }
         match event {
             WindowEvent::CloseRequested => {
+                // `rendrix.app.onBeforeQuit`: the page may veto closing the primary window. A page
+                // that throws or has no hook never traps the user in the window.
+                if let Some(state) = self.windows.get_mut(&id).filter(|s| s.script_id.is_none()) {
+                    if matches!(state.session.js.eval("__rendrix_beforeQuit()"), Ok(rendrix_js::Val::Bool(false))) {
+                        state.window.request_redraw();
+                        return;
+                    }
+                }
                 self.close_window(event_loop, id);
                 return;
             }
