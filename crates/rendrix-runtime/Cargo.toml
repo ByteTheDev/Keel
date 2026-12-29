@@ -14,9 +14,13 @@ name = "rendrix-runtime"
 path = "src/main.rs"
 
 [features]
+default = ["compiler", "wasm"]
+compiler = ["dep:rendrix-compile"]
+wasm = ["rendrix-js/wasm"]
 native-modules = ["dep:rendrix-native-host", "rendrix-js/native-modules"]
 
 [dependencies]
+rendrix-compile = { workspace = true, optional = true }
 rendrix-native-host = { path = "../rendrix-native-host", optional = true }
 rendrix-core.workspace = true
 rendrix-dom.workspace = true
@@ -36,6 +40,10 @@ web-time = "1"
 winit.workspace = true
 pollster.workspace = true
 accesskit_winit = "0.34"
+
+# The launcher hands over its standard streams as it left them (see `main.rs`).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 # NativeActivity needs no Java or Kotlin: the APK is this crate's cdylib plus a manifest.
 [target.'cfg(target_os = "android")'.dependencies]

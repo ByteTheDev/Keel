@@ -28,6 +28,14 @@ function __asyncResolve(id, status, bodyB64, err) {
 // ----- Extended Filesystem --------------------------------------------------------------------
 const fsExt = Object.freeze({
   ...rendrixPublic.fs,
+  readTextSync: p => N('fs_read_text', String(p)),
+  readBytesSync: p => b64ToBytes(N('fs_read_bytes', String(p))),
+  writeTextSync: (p, d) => { N('fs_write_text', String(p), String(d)); },
+  writeBytesSync: (p, d) => { N('fs_write_bytes', String(p), bytesToB64(bodyToBytes(d) || new Uint8Array(0))); },
+  existsSync: p => !!N('fs_exists', String(p)),
+  readDirSync: p => N('fs_read_dir', String(p)),
+  mkdirSync: (p, opts = {}) => { N('fs_mkdir', String(p), !!opts.recursive); },
+  statSync: p => JSON.parse(N('fs_stat', String(p))),
   readFile: p => new Promise((res, rej) => { try { res(b64ToBytes(N('fs_read_bytes', String(p)))); } catch (e) { rej(e); } }),
   writeFile: (p, data) => new Promise((res, rej) => { try { N('fs_write_bytes', String(p), bytesToB64(bodyToBytes(data) || new Uint8Array(0))); res(); } catch (e) { rej(e); } }),
   writeFileAtomic: (p, data) => new Promise((res, rej) => { try { N('fs_write_atomic', String(p), bytesToB64(bodyToBytes(data) || new Uint8Array(0))); res(); } catch (e) { rej(e); } }),
@@ -474,6 +482,7 @@ const mobileApi = Object.freeze({
 const securityApi = Object.freeze({
   verifyEd25519: (publicKey, message, signature) => !!N('crypto_verify_ed25519', bytesToB64(__bufBytes(publicKey, 'publicKey')), bytesToB64(__bufBytes(message, 'message')), bytesToB64(__bufBytes(signature, 'signature'))),
   crc32: data => N('compress_crc32', bytesToB64(__bufBytes(data, 'data'))),
+  hashSync: (alg, data) => N('crypto_hash_sync', String(alg), bytesToB64(__bufBytes(data, 'data'))),
 });
 
 const permissionsApi = Object.freeze({
@@ -510,14 +519,18 @@ const featuresApi = Object.freeze({
       eventSource: true,
       process: true,
       ipc: true,
-      wasm: false,
+      wasm: !!N('wasm_available'),
       sharedArrayBuffer: false,
       http2: false,
       http3: false,
     };
     return !!map[name];
   },
-  list: () => ['subtleCrypto', 'streams', 'compressionStreams', 'broadcastChannel', 'messageChannel', 'urlPattern', 'performanceObserver', 'sqlite', 'indexedDB', 'fsWatch', 'mmap', 'archives', 'tcp', 'udp', 'httpServer', 'wsServer', 'eventSource', 'process', 'ipc'],
+  list: () => {
+    const base = ['subtleCrypto', 'streams', 'compressionStreams', 'broadcastChannel', 'messageChannel', 'urlPattern', 'performanceObserver', 'sqlite', 'indexedDB', 'fsWatch', 'mmap', 'archives', 'tcp', 'udp', 'httpServer', 'wsServer', 'eventSource', 'process', 'ipc'];
+    if (N('wasm_available')) base.push('wasm');
+    return base;
+  },
 });
 
 // ----- Expanded window controls ---------------------------------------------------------------
@@ -543,8 +556,10 @@ const windowExt = Object.freeze({
   restoreState: () => { const raw = N('kv_get', '__window_state__'); if (!raw) return null; const s = JSON.parse(raw); if (s.width && s.height) N('window_resize', s.width, s.height); if (s.x !== undefined && s.y !== undefined) N('window_set_position', s.x, s.y); return s; },
 });
 
-const rendrixExpanded = Object.freeze({
-  ...rendrixPublic,
+// Descriptors, not a spread: `args` and `exitCode` are accessors and must stay live.
+const rendrixExpanded = Object.freeze(Object.defineProperties({}, {
+  ...Object.getOwnPropertyDescriptors(rendrixPublic),
+  ...Object.getOwnPropertyDescriptors({
   window: windowExt,
   fs: fsExt,
   sys: sysApi,
@@ -564,7 +579,8 @@ const rendrixExpanded = Object.freeze({
   permissions: permissionsApi,
   runtime: runtimeApi,
   features: featuresApi,
-});
+  }),
+}));
 
 // Replace `rendrix` global & export helper hook for DB/Net async completions.
 Object.defineProperty(global, 'rendrix', { value: rendrixExpanded, writable: false, configurable: true, enumerable: true });

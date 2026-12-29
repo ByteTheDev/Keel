@@ -466,6 +466,10 @@ pub struct DomHost {
     /// Monotonic count of console entries ever pushed (survives ring draining at 2000).
     pub console_seq: u64,
     pub echo_console: bool,
+    /// Standard streams, signals and the exit code (see [`crate::process`]).
+    pub process: crate::process::ProcessState,
+    /// Bundle source maps, for errors the script reports itself (timers, event handlers).
+    pub source_maps: std::collections::HashMap<String, crate::sourcemap::SourceMap>,
     storage: Storage,
     /// The platform's real storage, when it is not a file (see [`StorageBackend`]).
     storage_backend: Option<Rc<dyn StorageBackend>>,
@@ -540,6 +544,8 @@ pub struct DomHost {
     pub db_state: crate::db::DbState,
     #[cfg(not(target_arch = "wasm32"))]
     pub net_state: crate::net::NetState,
+    #[cfg(all(feature = "wasm", not(target_arch = "wasm32")))]
+    pub wasm_state: Option<crate::wasm::WasmState>,
     pub mobile_backend: Box<dyn crate::mobile::MobileBackend>,
     pub mobile_lifecycle: String,
     pub window_state_json: String,
@@ -701,6 +707,8 @@ impl DomHost {
             console: Vec::new(),
             console_seq: 0,
             echo_console: true,
+            process: Default::default(),
+            source_maps: Default::default(),
             storage,
             storage_backend: None,
             fetch_tx,
@@ -750,6 +758,8 @@ impl DomHost {
             db_state: crate::db::DbState::new(db_dir.as_deref()),
             #[cfg(not(target_arch = "wasm32"))]
             net_state: crate::net::NetState::new(),
+            #[cfg(all(feature = "wasm", not(target_arch = "wasm32")))]
+            wasm_state: None,
             mobile_backend: Box::new(crate::mobile::UnsupportedMobileBackend),
             mobile_lifecycle: "active".to_string(),
             window_state_json: "{}".to_string(),
@@ -2565,8 +2575,15 @@ impl Host for DomHost {
             }
             // ---- console ----
             "console" => {
-                let (level, msg) = (s(a, 0), s(a, 1));
-                if self.echo_console {
+                let (level, mut msg) = (s(a, 0), s(a, 1));
+                // Errors thrown in callbacks are reported from script with compiled positions.
+                if level == "error" && msg.starts_with("Uncaught ") {
+                    msg = crate::sourcemap::remap_stack(&self.source_maps, &msg);
+                }
+                if self.echo_console && crate::process::is_script() {
+                    // A command-line script owns its streams: no level prefix.
+                    crate::process::write(matches!(level.as_str(), "error" | "warn"), msg.as_bytes(), true);
+                } else if self.echo_console {
                     if matches!(level.as_str(), "error" | "warn") {
                         eprintln!("[{level}] {msg}");
                     } else {
@@ -2847,6 +2864,13 @@ impl Host for DomHost {
                 Some(r) => r?,
                 None => return Err(format!("unknown native operation '{other}'")),
             },
+            #[cfg(all(feature = "wasm", not(target_arch = "wasm32")))]
+            other if other.starts_with("wasm_") => match crate::wasm::wasm_op(&mut self.wasm_state, &self.permissions, other, a) {
+                Some(r) => r?,
+                None => return Err(format!("unknown native operation '{other}'")),
+            },
+            #[cfg(not(all(feature = "wasm", not(target_arch = "wasm32"))))]
+            "wasm_available" => Val::Bool(false),
             #[cfg(not(target_arch = "wasm32"))]
             other if other.starts_with("crypto_") => match crate::crypto_ext::crypto_op(&mut self.crypto_keys, other, a) {
                 Some(r) => r?,
@@ -2880,6 +2904,14 @@ impl Host for DomHost {
                 Some(r) => r?,
                 None => return Err(format!("unknown native operation '{other}'")),
             },
+            other if other.starts_with("proc_") => {
+                let out = self.process.op(other, a)?;
+                if other == "proc_exit" {
+                    self.quit_requested = true;
+                    self.window_commands.push(WindowCommand::Quit);
+                }
+                out
+            }
             #[cfg(not(target_arch = "wasm32"))]
             other if other.starts_with("gpu_") || other.starts_with("gfx_") => crate::webgpu::gpu_op(self, other, a)?,
             other if other.starts_with("scene3d_") => match crate::scene3d::scene_op(self, other, a) {

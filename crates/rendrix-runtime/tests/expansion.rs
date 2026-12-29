@@ -66,7 +66,7 @@ fn web_platform_streams_compression_channels_urlpattern_and_crypto() {
         globalThis.res = 'pending';
         (async () => {
             // 1. Named store export fix + features
-            if (typeof store.quota !== 'number' || !features.has('subtleCrypto') || features.has('wasm')) {
+            if (typeof store.quota !== 'number' || !features.has('subtleCrypto') || !features.has('wasm')) {
                 throw new Error('store or features mismatch');
             }
             // 2. Streams + CompressionStream / DecompressionStream
