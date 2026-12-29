@@ -9,16 +9,16 @@
   ],
   "budgets": {
     "win32-x64": {
-"bytes": 25134080,
-      "measured": 24641216,
-      "date": "2026-12-21",
-      "note": "Combined graphics expansion and platform expansion. Budget combines the 0.6.7 graphics measurement and PR #76 platform additions; replace with CI size measurement. Standard 2% headroom."
+      "bytes": 25979904,
+      "measured": 25470464,
+      "date": "2026-12-28",
+      "note": "PR #92 3D engine expansion (HDR PBR, 4x MSAA, Kawase bloom, SSAO, 3-cascade CSM + spot/point shadows, Radiance .hdr RGBE + PMREM IBL, glass refraction, glTF 2.0 skinning/morphs/animations, scene graph, custom WGSL shaders, raycasting). Measured on CI run 52434672902 + standard 2% headroom rounded up to KiB."
     },
     "android-arm64": {
-      "bytes": 18978816,
-      "measured": 18606312,
-      "date": "2026-12-21",
-      "note": "PR #77 Android CI run 50869783856 measured librendrix_runtime.so at 575,872 B above PR #76. The native runtime now includes WebGPU, WGSL effects, GPU Canvas 2D, layer caching and device recovery. The budget adds 2% headroom rounded up to KiB."
+      "bytes": 19674112,
+      "measured": 19287648,
+      "date": "2026-12-28",
+      "note": "PR #92 3D engine expansion (HDR PBR, 4x MSAA, Kawase bloom, SSAO, 3-cascade CSM + spot/point shadows, Radiance .hdr RGBE + PMREM IBL, glass refraction, glTF 2.0 skinning/morphs/animations, scene graph, custom WGSL shaders, raycasting). Measured on CI run 52434672902 + standard 2% headroom rounded up to KiB."
     }
   }
 }
