@@ -107,22 +107,67 @@ project/                         rendrix CLI (Node)                 rendrix-runt
 <script type="text/markdown" data-id="install" data-title="Install" data-group="Start">
 # Install
 
-## One command
+```sh
+npm install -g @renasine-studios/rendrix
+```
 
-macOS and Linux:
+Node.js 18 or newer is the only requirement. npm also installs the prebuilt native runtime for your system,
+so Rust, Cargo, a C++ compiler and manual downloads are not needed.
 
 ```sh
-curl -fsSL https://rendrix.pages.dev/install.sh | sh
+echo 'console.log("hello", rendrix.args)' > hello.js
+rendrix run hello.js world      # one file, no project
+rendrix init my-app             # a project with a window
+cd my-app && rendrix dev
 ```
 
-Windows PowerShell:
+Other package managers:
 
-```powershell
-irm https://rendrix.pages.dev/install.ps1 | iex
+```sh
+npx @renasine-studios/rendrix run app.ts          # without installing
+pnpm add -g @renasine-studios/rendrix
+yarn global add @renasine-studios/rendrix          # Yarn 1
+bun add -g @renasine-studios/rendrix
 ```
 
-Both install the CLI with npm (`npm install -g @renasine-studios/rendrix`, Node.js 18 or newer) and then ask:
-**Do you want to install the MCP server?** Nothing is configured unless you answer yes. The npm package also installs the matching optional native runtime on macOS arm64/x64, Linux arm64/x64, and Windows x64. If optional dependencies are omitted or your platform is not covered, provide a runtime separately; see [Quickstart](quickstart.md).
+Keep optional dependencies on (the default): the runtime is one. `--omit=optional` and `--no-optional` leave it out.
+
+## Install script
+
+```sh
+curl -fsSL https://rendrix.pages.dev/install.sh | sh      # macOS and Linux
+irm https://rendrix.pages.dev/install.ps1 | iex           # Windows PowerShell
+```
+
+Both run the npm command above and then ask: **Do you want to install the MCP server?** Nothing is configured
+unless you answer yes.
+
+## Platforms
+
+| Platform | Needs | How it is tested |
+|---|---|---|
+| macOS arm64 | macOS 11 or newer | Release CI, and by hand on an Apple M6 |
+| macOS x64 | macOS 11 or newer | Release CI only |
+| Linux x64, arm64 | glibc 2.35 or newer (Ubuntu 22.04, Debian 12), `libasound2`, `libudev1`, `libstdc++6` | Release CI only |
+| Windows x64 | Windows 10 or newer | Release CI only |
+
+Rendering also needs a GPU driver for Metal, DirectX 12 or Vulkan (on Linux without one, Mesa's software
+driver `mesa-vulkan-drivers` works). Scripts that draw nothing do not.
+
+Not supported by the prebuilt packages: Alpine and other musl systems, Windows on ARM, 32-bit and other
+architectures. There, build the runtime from the repository and point `RENDRIX_RUNTIME` at it.
+
+## If something is wrong
+
+`rendrix doctor` checks the installed runtime against its recorded SHA-256, the GPU and the system.
+
+| Message | Fix |
+|---|---|
+| The optional dependency `…rendrix-runtime-<platform>` is not installed | Reinstall without `--omit=optional`. A `node_modules` copied from another system has the wrong one |
+| The runtime needs `libasound.so.2` | `sudo apt-get install libasound2` (`libasound2t64` on newer releases) |
+| The runtime is damaged, or its version differs from the CLI's | Reinstall the package |
+
+More in [Troubleshooting](troubleshooting.md). Yarn 2+ can hold back packages published in the last day (`npmMinimalAgeGate`), which includes a new runtime.
 
 ## MCP server
 
@@ -151,19 +196,25 @@ The response contains every documentation page as Markdown. Use `-L`: the host r
 ## Requirements
 
 * Node.js 18 or newer.
-* Rust (stable) and a C/C++ toolchain, to build the runtime from the repository.
-* A GPU driver for Vulkan, Metal or DirectX 12.
-
-## Install the CLI
+* A GPU driver for Vulkan, Metal or DirectX 12, to draw.
 
 ```sh
 npm install -g @renasine-studios/rendrix
 rendrix doctor
 ```
 
-On supported desktop platforms npm installs the matching runtime as an optional dependency. If it is missing, check that optional dependencies were enabled, or build the runtime as described below. See [Troubleshooting](troubleshooting.md).
+That includes the native runtime; see [Install](install.md) for supported platforms.
 
-## Build the runtime (from a repository checkout)
+## Run a file
+
+```sh
+echo 'console.log("hello", ...rendrix.args)' > hello.js
+rendrix run hello.js world
+```
+
+## Work on Rendrix itself (from a repository checkout)
+
+This needs Rust (stable) and a C/C++ toolchain.
 
 ```sh
 git clone https://github.com/ByteTheDev/Rendrix
@@ -173,8 +224,8 @@ npm run runtime                                  # cargo build --release -p rend
 node packages/cli/bin/rendrix.mjs doctor
 ```
 
-The CLI looks for the runtime in `RENDRIX_RUNTIME`, then `engine/target/{release,debug}`, then the installed platform package, then
-`$RENDRIX_HOME/runtime/<platform>-<arch>/`.
+The CLI looks for the runtime in `RENDRIX_RUNTIME`, then (in a checkout) `engine/target/{release,debug}`, then
+the installed platform package, then `$RENDRIX_HOME/runtime/<platform>-<arch>/`.
 
 ## Create an app
 
@@ -298,7 +349,7 @@ If the runtime is missing, check whether npm installed optional dependencies. Th
 
 ## Build and type errors
 
-Run `rendrix check` and fix the first diagnostic, then run `rendrix build`. Check the project's `tsconfig.json` and entry script path. Imports must be resolvable ES modules: Node built-ins, remote module imports and CommonJS are not supported by the build pipeline. An npm package that works in a browser bundler may still depend on an unavailable API. See [Build pipeline](pipeline.md) and [Compatibility](compatibility.md).
+Run `rendrix check` and fix the first diagnostic, then run `rendrix build`. Check the project's `tsconfig.json` and entry script path. Imports must be resolvable ES modules: Node built-ins, remote module imports and CommonJS are not supported by the project build pipeline (`rendrix run file.ts` handles npm, CommonJS and `node:` imports). An npm package that works in a browser bundler may still depend on an unavailable API. See [Build pipeline](pipeline.md) and [Compatibility](compatibility.md).
 
 `--no-typecheck` skips type checking for a build; it does not add missing runtime APIs or fix unresolved imports. Use it to isolate a type-checking issue, not as evidence the app works.
 
@@ -854,8 +905,27 @@ custom elements (minimal), timers, `requestAnimationFrame`, promises, `fetch` wi
 `matchMedia`, `crypto.getRandomValues` and `subtle.digest`, Canvas 2D, [WebGPU](webgpu.md), dedicated `Worker`,
 `XMLHttpRequest` (asynchronous only) and durable `localStorage` (`rendrix.store` reports its quota).
 
-Availability varies by API and target; consult the compatibility matrix rather than assuming browser parity. Node and Bun APIs are not provided.
+Availability varies by API and target; consult the compatibility matrix rather than assuming browser parity. Projects built with `rendrix build` have no Node or Bun APIs; single scripts have the `node:` subsets listed in the matrix.
 See [Compatibility](compatibility.md) for the partial ones.
+
+## Command-line programs
+
+Available as `rendrix.*` or as imports from `rendrix`:
+
+| API | Notes |
+|---|---|
+| `args` | Arguments after the file name |
+| `stdin.text()`, `stdin.lines()`, `stdin.read()`, `for await (const chunk of stdin)` | Consumed once |
+| `stdout.write(data)`, `stderr.write(data)`, `stdout.isTTY` | Strings or bytes, no newline added |
+| `exit(code)`, `rendrix.exitCode` | |
+| `onSignal("SIGINT" \| "SIGTERM" \| "SIGHUP", handler)` | Returns a function that stops listening |
+| `env.get(name)` | Needs `--allow-env` |
+
+```ts
+import { args, stdin } from "rendrix";
+
+for await (const line of stdin.lines()) if (line.includes(args[0])) console.log(line);
+```
 
 ## Permissions at run time
 
@@ -1295,6 +1365,7 @@ adapts the text colour to it.
 | `rendrix ui themes [--json]` | List the design kit's themes. |
 | `rendrix ui add [dir] --theme X` | Copy the design kit (tokens, components, theme, its fonts) into `ui/` and link it from `index.html`. |
 | `rendrix ui theme <name> [dir]` | Switch the project's theme. |
+| `rendrix run <file> [options] [args]` | Run one `.ts`, `.tsx`, `.js` or `.html` file. See [below](#running-a-single-file). |
 | `rendrix run [dir] [--headless] [--screenshot png] [--script json] [--size WxH] [--scale S] [--devtools] [--devtools-port P] [--inspect json]` | Build and run once. |
 | `rendrix render <page.html\|dir> -o out.png\|out.pdf\|frames/` | Headless render of a page. Also `--size`, `--scale`, `--frames`, `--frame-ms`, `--script`. Default size 1280x720. No type-check. |
 | `rendrix package [dir]` | Standalone app. Options: `--out`, `--runtime`, `--target`, `--icon`, `--installer none\|nsis\|zip\|tarball`, `--sign`, `--manifest`, `--manifest-key`, `--publish-url`, `--app-version`. |
@@ -1317,6 +1388,49 @@ adapts the text colour to it.
 | `rendrix mcp install [--client claude\|cursor] [--yes]` | The same; `--client` installs into that one without asking. |
 | `rendrix version`, `rendrix help` | |
 
+## Running a single file
+
+```sh
+rendrix run script.ts one two          # also .js, .mjs, .mts
+rendrix run app.tsx                    # opens a window
+rendrix run index.html --headless --screenshot shot.png
+```
+
+No `rendrix.json` or `tsconfig.json` is needed, and nothing is written beside the file.
+
+A script is compiled by the runtime itself (TypeScript is not loaded). It may import local files, npm packages
+from `node_modules` (ES modules or CommonJS) and `node:` modules such as `node:fs` and `node:path`, and has a
+Node-style `process`. These are compatible subsets, not all of Node; see [Compatibility](compatibility.md). A
+program with a user interface is bundled by the CLI, without CommonJS or `node:` imports.
+
+A script runs without a window, a GPU or font loading. A window is used for `.html`, `.tsx`, `.jsx` and code that
+refers to `document`, `window` or the UI parts of `rendrix`. `--headless` and `--window` override this.
+
+Everything after the file name belongs to the program, except the options below. Put `--` before an argument
+that Rendrix would otherwise take.
+
+| Option | Effect |
+|---|---|
+| `--headless`, `--window` | Force either |
+| `--typecheck` | Type-check first. Off by default, as types are not needed to run. It does not know `node:` types |
+| `--allow-read[=paths]`, `--allow-write[=paths]` | Files. Without a list: the working directory. A list needs `=` |
+| `--allow-net[=hosts]`, `--allow-env[=names]`, `--allow-run[=programs]` | Network, environment variables, processes |
+| `--allow-server`, `--allow-db` | Listening sockets, SQLite databases |
+| `-A`, `--allow-all` | All of the above. Writing still stays within the working directory |
+| `--screenshot png`, `--script json`, `--size WxH`, `--scale S` | As for a project |
+| `--no-cache` | Compile again |
+
+**Nothing is allowed by default.** Standard input, output, arguments and the exit code need no permission.
+`localStorage` lasts only as long as a script runs.
+
+The program ends when it has nothing left to wait for. It exits with `rendrix.exitCode` (default 0), the value
+given to `rendrix.exit()`, or 1 after an error nothing caught. `SIGINT`, `SIGTERM` and `SIGHUP` end it unless it
+listens with `rendrix.onSignal`. On macOS and Linux with Node 22.15 or newer the runtime replaces the Node
+process, so only one process is left.
+
+A project takes its permissions from `rendrix.json`, so `--allow-*` is refused there. It receives arguments
+after `--`: `rendrix run my-app -- --verbose`.
+
 ## Targets
 
 `win32-x64`, `win32-arm64`, `win32-x86`, `darwin-x64`, `darwin-arm64`, `linux-x64`, `linux-x86`,
@@ -1327,7 +1441,8 @@ hardware.
 
 ## Exit codes
 
-`0` success. `1` build, type or runtime error, printed to stderr. `2` unknown command.
+`0` success. `1` build, type or runtime error, printed to stderr. `2` unknown command. A single file exits with
+its own code.
 
 ## Environment variables
 
@@ -1338,6 +1453,8 @@ hardware.
 | `RENDRIX_ENGINE` | Absolute engine source directory used by the native SDK when the CLI is installed separately |
 | `RENDRIX_CLI` | Path to `rendrix` / `rendrix.mjs` used when `rendrix-runtime <dir>` delegates TS/JSX/bare-specifier directories to `rendrix build` |
 | `RENDRIX_HOME` | Directory holding `runtime/<platform>-<arch>/` |
+| `RENDRIX_CACHE_DIR` | Where compiled single files are kept |
+| `RENDRIX_NO_EXEC=1` | Start the runtime as a child process instead of replacing Node with it |
 | `RENDRIX_DUMP_FRAME=file.png` | Write the frame the window presents |
 | `RENDRIX_TRACE_EVENTS=1` | Log window events |
 | `RENDRIX_REDUCED_MOTION=1`, `RENDRIX_CONTRAST_MORE=1`, `RENDRIX_REDUCED_TRANSPARENCY=1` | Answer those media queries |
@@ -1484,6 +1601,16 @@ The same applies to the non-x64/arm64 Linux keys: `linux-x86` (`i686-unknown-lin
 and cross-packages them (target resolution is test-covered), and CI compile-checks the runtime for each
 triple, but no Linux build of any architecture has been manually run with GPU-visible output here.
 
+### Prebuilt runtimes
+
+| Platform | Status |
+| --- | --- |
+| macOS arm64 (11+) | ✅ Release CI, and packed packages installed and run by hand on an Apple M6 |
+| macOS x64 (11+) | 🟡 Release CI only |
+| Linux x64 and arm64 (glibc 2.35+) | 🟡 Release CI only, including a Debian 12 container |
+| Windows x64 (10+) | 🟡 Release CI only |
+| Linux musl, Windows arm64 and x86, other Linux architectures | ❌ No prebuilt package; supply a runtime |
+
 ## JavaScript and modules
 
 | Feature | Status | Notes |
@@ -1491,14 +1618,16 @@ triple, but no Linux build of any architecture has been manually run with GPU-vi
 | ES2023 language, classes, private fields, `async`/`await`, generators | ✅ | Provided by the pinned QuickJS-ng through `rquickjs 0.14`, including `BigInt`, `WeakRef`, `FinalizationRegistry`, `Object.groupBy`, `toSorted` and `Array.fromAsync`. The last three come from the vendored QuickJS-ng and are not separately covered by in-tree tests |
 | ES modules, relative imports, top-level `await` | ✅ | Bare specifiers resolved at build time (ESM packages only) |
 | Dynamic `import()` | ✅ | Provided by QuickJS; the build rewrites static and dynamic specifiers to bundle paths (variable specifiers pass through to the runtime loader). Covered by CLI rewrite tests and `rendrix-js` chunk/TLA ordering tests plus a `Session` end-to-end test |
-| CommonJS / `require` / Node built-ins | ❌ | Build error with an explanation |
+| CommonJS / `require` / Node built-ins in scripts | 🟡 | `rendrix run file.ts` compiles natively (Oxc): npm packages with `exports`, CommonJS, and the `node:` modules `path`, `url`, `events`, `buffer`, `util`, `assert`, `crypto`, `os`, `process`, `fs`, `http`, `net`, `dns`, `stream`, `querystring`, `string_decoder`, `timers`, `child_process`, `zlib`, as compatible subsets behind the same permissions |
+| CommonJS / `require` / Node built-ins in `rendrix build` projects | ❌ | Build error with an explanation |
 | TypeScript, TSX | ✅ | Same transpile/bundle path as JS; type-checked with project `tsconfig.json` (`allowJs: true`, `checkJs: false` default; `rendrix build/check --check-js` opts JS into checking). `AppBundle::from_directory` loads plain JS-only directories directly and delegates directories with TS/JSX, bare specifiers, CSS/JSON/extensionless/unsupported imports, CommonJS markers, or non-JS HTML scripts straight through `rendrix build` (or errors actionably listing every reason when `rendrix.json`/CLI is absent) |
 | JSX runtime per file (`@jsxImportSource` pragma) | ✅ | A `.tsx`/`.jsx` file chooses its JSX runtime with a leading `/** @jsxImportSource <pkg> */` comment, overriding the build's pinned `rendrix`; the import the transform synthesizes (`<pkg>/jsx-runtime`) is resolved and bundled like a written one. Covered by the CLI build tests and by `examples/react-contacts`, which targets `rendrix-react-adapter`. The project-level `jsxImportSource` in `tsconfig.json` is what the type-check reads, so keep the two in step |
 | Source maps | ✅ | `tsc` maps stored per module in `bundle.sourceMaps` (`rendrix-app/1` unchanged — additive field); runtime remaps `at name (file:line:col)` frames, invalid maps ignored |
 | Promises, microtask order, `queueMicrotask`, unhandled-rejection events | ✅ | Runaway scripts are interrupted by an execution budget (default 5 s/task) and reported as errors |
 | `setTimeout`/`setInterval`/`requestAnimationFrame` | ✅ | Frame-driven rAF; timers on the platform clock |
 | `Intl` | ✅ | `NumberFormat` (decimal, percent, currency, compact, significant digits, grouping, sign display), `DateTimeFormat` (date/time styles and components, `formatToParts`), `PluralRules` (cardinal + ordinal), `RelativeTimeFormat` and `Collator` over a bundled **CLDR 48** subset for `en-US`, `en-GB`, `de-DE`, `fr-FR`, `es-ES` and `ja-JP`; `String.prototype.localeCompare` and `Number`/`BigInt`/`Date.prototype.toLocale*` route through them, in the window and in workers. Unknown locales fall back by language (`de-AT` → de-DE data, `resolvedOptions().locale` keeps `de-AT`). Gaps, all tested as errors or documented below: **no time-zone database** — `timeZone` accepts `UTC`, fixed offsets and the system zone, and a named IANA zone throws `RangeError`; no `scientific`/`engineering` notation, no `unit` style, no `formatRange`; collation is a multi-level Unicode-decomposition ordering (base letters, then marks, then case) with no per-locale tailorings, so Swedish/Danish `å ä ö` sort with their base letters. Adding a locale is one line in `scripts/gen-locale-data.mjs`; costs are in [LOCALES.md](https://github.com/ByteTheDev/Rendrix/blob/main/docs/LOCALES.md) (5.7 KB for en-US, 36 KB for the six); `currencyDisplay: 'name'` names the currencies with a local symbol or in the 27-currency list and falls back to the ISO code otherwise |
-| `WebAssembly`, `Temporal` | ❌ | Not provided by the prelude or the pinned QuickJS build. Dedicated `Worker` is implemented and tested — see the Workers row below |
+| `WebAssembly` | 🟡 | Native builds, interpreted by `wasmi` |
+| `Temporal` | ❌ | Not provided by the pinned QuickJS build. Dedicated `Worker` is implemented and tested — see the Workers row below |
 
 ## DOM
 

@@ -43,8 +43,27 @@ custom elements (minimal), timers, `requestAnimationFrame`, promises, `fetch` wi
 `matchMedia`, `crypto.getRandomValues` and `subtle.digest`, Canvas 2D, [WebGPU](webgpu.md), dedicated `Worker`,
 `XMLHttpRequest` (asynchronous only) and durable `localStorage` (`rendrix.store` reports its quota).
 
-Availability varies by API and target; consult the compatibility matrix rather than assuming browser parity. Node and Bun APIs are not provided.
+Availability varies by API and target; consult the compatibility matrix rather than assuming browser parity. Projects built with `rendrix build` have no Node or Bun APIs; single scripts have the `node:` subsets listed in the matrix.
 See [Compatibility](compatibility.md) for the partial ones.
+
+## Command-line programs
+
+Available as `rendrix.*` or as imports from `rendrix`:
+
+| API | Notes |
+|---|---|
+| `args` | Arguments after the file name |
+| `stdin.text()`, `stdin.lines()`, `stdin.read()`, `for await (const chunk of stdin)` | Consumed once |
+| `stdout.write(data)`, `stderr.write(data)`, `stdout.isTTY` | Strings or bytes, no newline added |
+| `exit(code)`, `rendrix.exitCode` | |
+| `onSignal("SIGINT" \| "SIGTERM" \| "SIGHUP", handler)` | Returns a function that stops listening |
+| `env.get(name)` | Needs `--allow-env` |
+
+```ts
+import { args, stdin } from "rendrix";
+
+for await (const line of stdin.lines()) if (line.includes(args[0])) console.log(line);
+```
 
 ## Permissions at run time
 

@@ -3,7 +3,7 @@
 // All packaging decisions (runtime lookup, bundle layout, installer, icon format) use the
 // *target*, never the host, so `rendrix package --target ...` can cross-package safely.
 
-import { BuildError } from './build.mjs';
+import { BuildError } from '../errors.mjs';
 
 const TARGETS = new Map([
   ['win32-x64', { platform: 'win32', arch: 'x64' }],

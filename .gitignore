@@ -25,3 +25,8 @@ e2e-report.json
 engine/target/
 .rendrix-shots/
 *.rdxapp
+packages/cli/types/
+
+# Staged by scripts/stage-runtime.mjs for publishing
+packages/runtime-*/bin/
+packages/runtime-*/runtime.json

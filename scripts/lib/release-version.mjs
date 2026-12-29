@@ -5,6 +5,7 @@
 // working tree; `scripts/release.test.mjs` runs them over fixture text.
 
 export const CRATES = [
+  'rendrix-compile',
   'rendrix-core',
   'rendrix-css',
   'rendrix-dom',
@@ -43,7 +44,7 @@ const manifestVersion = (file, label) =>
 
 const cargoWorkspaceVersion = target(
   'engine/Cargo.toml',
-  '[workspace.package] version (inherited by all nine crates)',
+  '[workspace.package] version (inherited by all ten crates)',
   token(/(\[workspace\.package\][^[]*?^version = )"([^"]+)"/m),
 );
 

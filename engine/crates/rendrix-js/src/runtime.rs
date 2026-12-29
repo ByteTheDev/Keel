@@ -58,6 +58,69 @@ const GPU_BOOT_JS: &str = include_str!("prelude/gpu-boot.js");
 #[cfg(target_arch = "wasm32")]
 const GPU_BOOT_JS: &str = "";
 
+/// Standard JavaScript `WebAssembly` API backed by `wasmi` on native targets.
+#[cfg(all(feature = "wasm", not(target_arch = "wasm32")))]
+const WASM_JS: &str = include_str!("prelude/wasm.js");
+#[cfg(not(all(feature = "wasm", not(target_arch = "wasm32"))))]
+const WASM_JS: &str = "";
+
+/// Minimal document stub used in [`RuntimeProfile::HeadlessScript`] so Web APIs (`fetch`,
+/// `URL`, `Streams`, `WebSocket`, `SubtleCrypto`, `Worker`, `rendrix.*`, `node:*`) initialize
+/// without evaluating the 125 KB DOM/CSS prelude or allocating DOM/layout/GPU resources.
+const HEADLESS_DOM_STUB_JS: &str = r#"
+const ID = Symbol('rendrix:headless-id');
+class _HeadlessDomDisabled { constructor() { throw new Error('DOM/Graphics API is not initialized in headless script mode'); } }
+const Node = _HeadlessDomDisabled, CharacterData = _HeadlessDomDisabled, Text = _HeadlessDomDisabled, Comment = _HeadlessDomDisabled,
+  DocumentFragment = _HeadlessDomDisabled, Element = _HeadlessDomDisabled, HTMLElement = _HeadlessDomDisabled, Document = _HeadlessDomDisabled,
+  NodeList = _HeadlessDomDisabled, HTMLCollection = _HeadlessDomDisabled, DOMRect = _HeadlessDomDisabled, DOMTokenList = _HeadlessDomDisabled,
+  CSSStyleDeclaration = _HeadlessDomDisabled, Range = _HeadlessDomDisabled, Selection = _HeadlessDomDisabled, ShadowRoot = _HeadlessDomDisabled,
+  HTMLInputElement = _HeadlessDomDisabled, HTMLTextAreaElement = _HeadlessDomDisabled, HTMLSelectElement = _HeadlessDomDisabled,
+  HTMLOptionElement = _HeadlessDomDisabled, HTMLButtonElement = _HeadlessDomDisabled, HTMLFormElement = _HeadlessDomDisabled,
+  HTMLAnchorElement = _HeadlessDomDisabled, HTMLLabelElement = _HeadlessDomDisabled, HTMLImageElement = _HeadlessDomDisabled,
+  HTMLCanvasElement = _HeadlessDomDisabled, OffscreenCanvas = _HeadlessDomDisabled, ImageBitmap = _HeadlessDomDisabled,
+  HTMLStyleElement = _HeadlessDomDisabled, HTMLLinkElement = _HeadlessDomDisabled, HTMLScriptElement = _HeadlessDomDisabled,
+  WebGLRenderingContext = _HeadlessDomDisabled, WebGL2RenderingContext = _HeadlessDomDisabled,
+  RendrixScene = _HeadlessDomDisabled, Rendrix3D = _HeadlessDomDisabled, RendrixSceneElement = _HeadlessDomDisabled, RendrixSceneHandle = _HeadlessDomDisabled;
+const customElementsImpl = { define() { throw new Error('DOM is not initialized in headless script mode'); }, get() { return undefined; } };
+const document = {
+  addEventListener() {},
+  removeEventListener() {},
+  dispatchEvent() { return true; },
+  querySelectorAll() { return []; },
+  querySelector() { return null; },
+  getElementById() { return null; },
+  createElement() { throw new Error('DOM is not initialized in headless script mode'); },
+  getSelection() { return null; },
+  get documentElement() { return null; },
+  get head() { return null; },
+  get body() { return null; },
+  title: '',
+  readyState: 'complete',
+  cookie: '',
+};
+const wrap = () => null;
+const scheduleImageEvents = () => {};
+const upgradePending = () => {};
+const canvasFlush = () => {};
+// What `gpu-boot.js` expects from the DOM prelude.
+let gpuLoader = null;
+const settleCanvas = () => {};
+const ImageData = _HeadlessDomDisabled;
+const reconcileStrong = () => {};
+const nodesFreed = () => {};
+"#;
+
+/// Initialization profile controlling which JavaScript preludes and subsystems are loaded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RuntimeProfile {
+    /// Complete desktop/GUI application runtime (DOM, CSS, Web APIs, GPU, Intl, Native, Node shims).
+    #[default]
+    Full,
+    /// Command-line programs and services: no DOM, no font database, no eager SQLite open.
+    /// `Intl` is there, and WebGPU is set up when first asked for.
+    HeadlessScript,
+}
+
 /// What the platform layer should do next.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct TickInfo {
@@ -78,8 +141,6 @@ pub struct JsRuntime {
     /// Wall-clock budget armed around every task (script eval, timer, rAF callback, microtask
     /// drain). Expiry preempts the script via the engine interrupt handler (L4 runaway guard).
     task_budget: Duration,
-    /// Bundler-emitted source maps by module key, for remapping error stacks to original sources.
-    maps: HashMap<String, SourceMap>,
     /// Dedicated workers (A4): per-worker threads + the event channel into the frame pump.
     workers: WorkerRegistry,
 }
@@ -101,10 +162,28 @@ impl JsRuntime {
         Self::build(engine, app_name, permissions, false)
     }
 
+    /// Headless/CLI script runtime: no DOM, font database or eager SQLite, with full JS, Web APIs,
+    /// `rendrix.*`, `node:*`, `Intl` and WebAssembly. Nothing is stored durably.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn headless_script(
+        engine: Rc<RefCell<Engine>>,
+        app_name: &str,
+        permissions: Permissions,
+    ) -> Result<JsRuntime, JsError> {
+        Self::new_with_profile(
+            engine,
+            app_name,
+            permissions,
+            false,
+            RuntimeProfile::HeadlessScript,
+            |host| Ok(Box::new(QuickJsEngine::new(host)?) as Box<dyn JsEngine>),
+        )
+    }
+
     /// QuickJS is native-only: the web target supplies its own engine through [`JsRuntime::new_with_engine`].
     #[cfg(not(target_arch = "wasm32"))]
     fn build(engine: Rc<RefCell<Engine>>, app_name: &str, permissions: Permissions, durable: bool) -> Result<JsRuntime, JsError> {
-        Self::new_with_engine_durable(engine, app_name, permissions, durable, |host| Ok(Box::new(QuickJsEngine::new(host)?) as Box<dyn JsEngine>))
+        Self::new_with_profile(engine, app_name, permissions, durable, RuntimeProfile::Full, |host| Ok(Box::new(QuickJsEngine::new(host)?) as Box<dyn JsEngine>))
     }
 
     /// Runtime on any [`JsEngine`]: `make_engine` receives the host the engine must route
@@ -115,14 +194,15 @@ impl JsRuntime {
         permissions: Permissions,
         make_engine: impl FnOnce(Rc<RefCell<DomHost>>) -> Result<Box<dyn JsEngine>, JsError>,
     ) -> Result<JsRuntime, JsError> {
-        Self::new_with_engine_durable(engine, app_name, permissions, true, make_engine)
+        Self::new_with_profile(engine, app_name, permissions, true, RuntimeProfile::Full, make_engine)
     }
 
-    fn new_with_engine_durable(
+    pub fn new_with_profile(
         engine: Rc<RefCell<Engine>>,
         app_name: &str,
         permissions: Permissions,
         durable: bool,
+        profile: RuntimeProfile,
         make_engine: impl FnOnce(Rc<RefCell<DomHost>>) -> Result<Box<dyn JsEngine>, JsError>,
     ) -> Result<JsRuntime, JsError> {
         let task_budget = permissions
@@ -135,12 +215,23 @@ impl JsRuntime {
         if let Some(limit) = mem_limit {
             js.set_memory_limit(limit);
         }
-        let prelude = format!("(function(global){{'use strict';\nconst N = global.__native;\ndelete global.__native;\n{EVENTS_JS}\n{DOM_JS}\n{WEB_JS}\n{PLATFORM_JS}\n{NATIVE_JS}\n{LOCALE_DATA_JS}\n{INTL_JS}\n{GPU_BOOT_JS}\n}})(globalThis);");
+        let node_globals = crate::node_builtins::NODE_GLOBALS_JS;
+        let prelude = match profile {
+            RuntimeProfile::Full => format!(
+                "(function(global){{'use strict';\nconst N = global.__native;\ndelete global.__native;\n{EVENTS_JS}\n{DOM_JS}\n{WEB_JS}\n{PLATFORM_JS}\n{NATIVE_JS}\n{WASM_JS}\n{node_globals}\n{LOCALE_DATA_JS}\n{INTL_JS}\n{GPU_BOOT_JS}\n}})(globalThis);"
+            ),
+            RuntimeProfile::HeadlessScript => format!(
+                "(function(global){{'use strict';\nconst N = global.__native;\ndelete global.__native;\n{EVENTS_JS}\n{HEADLESS_DOM_STUB_JS}\n{WEB_JS}\n{PLATFORM_JS}\n{NATIVE_JS}\n{WASM_JS}\n{node_globals}\n{LOCALE_DATA_JS}\n{INTL_JS}\n{GPU_BOOT_JS}\n}})(globalThis);"
+            ),
+        };
         js.eval_script("rendrix:prelude", &prelude)?;
-        js.add_module("rendrix", "export default globalThis.rendrix; export const { version, quit, window, fs, clipboard, store, dialog, shell, update, globalShortcut, tray, sys, env, process, ipc, app, db, kv, preferences, credentials, net, http, ws, mobile, security, permissions, runtime, features, gfx, glass } = globalThis.rendrix;".to_string());
-        js.add_module("rendrix/jsx-runtime", JSX_RUNTIME_JS.to_string());
-        js.add_module("rendrix/jsx-dev-runtime", JSX_RUNTIME_JS.to_string());
-        Ok(JsRuntime { engine, host, js, errors: Vec::new(), task_budget, maps: HashMap::new(), workers: WorkerRegistry::new() })
+        js.add_module("rendrix", "export default globalThis.rendrix; export const { args, stdin, stdout, stderr, exit, onSignal, version, quit, window, fs, clipboard, store, dialog, shell, update, globalShortcut, tray, sys, env, process, ipc, app, db, kv, preferences, credentials, net, http, ws, mobile, security, permissions, runtime, features, gfx, glass } = globalThis.rendrix;".to_string());
+        if profile == RuntimeProfile::Full {
+            js.add_module("rendrix/jsx-runtime", JSX_RUNTIME_JS.to_string());
+            js.add_module("rendrix/jsx-dev-runtime", JSX_RUNTIME_JS.to_string());
+        }
+        crate::node_builtins::register_node_builtins(&mut *js);
+        Ok(JsRuntime { engine, host, js, errors: Vec::new(), task_budget, workers: WorkerRegistry::new() })
     }
 
     /// Register a bundler-emitted source map for the module under `name`, so error stacks that
@@ -148,14 +239,14 @@ impl JsRuntime {
     /// remapping must never break error reporting.
     pub fn add_source_map(&mut self, name: &str, json: &str) {
         if let Ok(map) = SourceMap::parse(json) {
-            self.maps.insert(name.to_string(), map);
+            self.host.borrow_mut().source_maps.insert(name.to_string(), map);
         }
     }
 
     /// Remap an error's stack frames through the registered bundle source maps.
     fn remap_error(&self, mut e: JsError) -> JsError {
         if let Some(stack) = e.stack.take() {
-            e.stack = Some(remap_stack(&self.maps, &stack));
+            e.stack = Some(remap_stack(&self.host.borrow().source_maps, &stack));
         }
         e
     }
@@ -226,6 +317,7 @@ impl JsRuntime {
             self.record("microtask", e);
         }
         for r in self.js.take_rejections() {
+            let r = remap_stack(&self.host.borrow().source_maps, &r);
             if let Err(e) = self.js.call_global("__rendrix_unhandledRejection", vec![Val::Str(r.clone())]) {
                 self.record("unhandledrejection", e);
             }
@@ -246,6 +338,10 @@ impl JsRuntime {
     pub fn run_module(&mut self, name: &str) -> Result<(), JsError> {
         self.arm_budget();
         let r = self.js.eval_module(name);
+        if r.is_err() {
+            // The failed module's own rejection: it is reported once, as this error.
+            let _ = self.js.take_rejections();
+        }
         self.finish_task();
         r.map_err(|e| self.remap_error(e))
     }
@@ -397,6 +493,15 @@ impl JsRuntime {
             self.call("__rendrix_desktopEvent", vec![Val::Str(kind.into()), Val::Num(id as f64), Val::Str(detail)]);
             self.finish_task();
         }
+        let events = self.host.borrow_mut().process.take_events();
+        for event in events {
+            let args = match event {
+                crate::process::Event::Signal(name) => vec![Val::Str("signal".into()), Val::Str(name.into())],
+                crate::process::Event::Stdin(chunk) => vec![Val::Str("stdin".into()), chunk.map_or(Val::Null, Val::Bytes)],
+            };
+            self.call("__rendrix_process", args);
+            self.finish_task();
+        }
         self.poll_gpu();
         self.tick_info()
     }
@@ -460,17 +565,44 @@ impl JsRuntime {
         false
     }
 
+    /// Whether anything can still happen without outside input: a command-line script ends when
+    /// this turns false. A signal handler alone does not keep a program running.
+    pub fn keeps_alive(&self) -> bool {
+        let h = self.host.borrow();
+        !h.timers.is_empty()
+            || h.raf_requested
+            || h.pending_fetches > 0
+            || !h.immediate_fetches.is_empty()
+            || !h.ws_overflow.is_empty()
+            || h.desktop_events_queued()
+            || h.process.reading()
+            || h.media.is_active()
+            || self.gpu_busy()
+            || self.workers.alive()
+            || self.workers.pending_delivery()
+    }
+
+    /// Runtime-clock milliseconds, the clock [`TickInfo::next_timer_ms`] is on.
+    pub fn now_ms(&self) -> f64 {
+        self.host.borrow().now_ms()
+    }
+
+    /// Errors nothing caught since the last call.
+    pub fn take_uncaught(&mut self) -> u32 {
+        self.host.borrow_mut().process.take_uncaught()
+    }
+
     pub fn tick_info(&self) -> TickInfo {
         let h = self.host.borrow();
         let mut next_timer_ms = h.next_timer_ms();
-        if h.desktop_needs_poll() {
+        if h.desktop_needs_poll() || h.process.watching_signals() {
             let poll = h.now_ms() + DESKTOP_POLL_MS;
             next_timer_ms = Some(next_timer_ms.map_or(poll, |t| t.min(poll)));
         }
         TickInfo {
             wants_frame: h.raf_requested || !h.window_commands.is_empty() || !h.window_open_requests.is_empty() || !h.window_close_requests.is_empty(),
             next_timer_ms,
-            pending_io: h.pending_fetches > 0 || !h.immediate_fetches.is_empty() || !h.ws_overflow.is_empty() || h.desktop_events_queued() || h.media.is_active() || self.gpu_busy(),
+            pending_io: h.pending_fetches > 0 || !h.immediate_fetches.is_empty() || !h.ws_overflow.is_empty() || h.desktop_events_queued() || h.process.reading() || h.media.is_active() || self.gpu_busy(),
         }
     }
 

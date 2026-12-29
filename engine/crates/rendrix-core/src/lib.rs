@@ -268,7 +268,25 @@ impl Engine {
         Engine::with_document(Document::new(), assets)
     }
 
+    /// Minimal engine for headless CLI scripts and backend services: an empty document, and no
+    /// font scan unless something needs to shape text.
+    pub fn headless_script() -> Engine {
+        let mut engine = Engine::with_document_deferred_fonts(Document::new(), Box::new(MapAssets::default()));
+        engine.viewport_changed = false;
+        engine.force_repaint = false;
+        engine
+    }
+
     pub fn with_document(doc: Document, assets: Box<dyn AssetProvider>) -> Engine {
+        Engine::with_text(doc, assets, TextSystem::new())
+    }
+
+    /// [`Engine::with_document`] without the font scan, until text needs shaping.
+    pub fn with_document_deferred_fonts(doc: Document, assets: Box<dyn AssetProvider>) -> Engine {
+        Engine::with_text(doc, assets, TextSystem::new_deferred())
+    }
+
+    fn with_text(doc: Document, assets: Box<dyn AssetProvider>, text: TextSystem) -> Engine {
         Engine {
             doc,
             canvases: Default::default(),
@@ -277,7 +295,7 @@ impl Engine {
             effect_running: Default::default(),
             canvas_scenes: HashMap::new(),
             retired_images: RefCell::default(),
-            text: RefCell::new(TextSystem::new()),
+            text: RefCell::new(text),
             validation_bubble: None,
             layout: TaffyEngine::new(),
             assets,

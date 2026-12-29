@@ -1640,7 +1640,10 @@ function runRaf(ts) {
 
 function unhandledRejection(message) {
   const ev = new PromiseRejectionEvent('unhandledrejection', { cancelable: true, reason: message });
-  if (windowTarget.dispatchEvent(ev)) N('console', 'error', 'Uncaught (in promise) ' + message);
+  if (windowTarget.dispatchEvent(ev)) {
+    N('console', 'error', 'Uncaught (in promise) ' + message);
+    N('proc_uncaught');
+  }
 }
 
 // ----- install globals ------------------------------------------------------------------------
@@ -1800,8 +1803,92 @@ const glassApi = Object.freeze({
   },
 });
 
+// ----- process: arguments, standard streams, exit status, signals --------------------------------
+
+const outStream = fd => Object.freeze({
+  get isTTY() { return N('proc_tty', fd); },
+  write(data) {
+    N('proc_write', fd, typeof data === 'string' ? data : data instanceof ArrayBuffer || ArrayBuffer.isView(data) ? bodyToBytes(data) : String(data));
+  },
+});
+
+// One reader at a time; each read hands over the next chunk, or `null` at end of input.
+const stdinWaiting = [];
+let stdinEnded = false;
+const stdinRead = () => new Promise((resolve, reject) => {
+  if (stdinEnded) return resolve(null);
+  stdinWaiting.push(resolve);
+  try { N('proc_stdin_read'); } catch (e) { stdinWaiting.pop(); reject(e); }
+});
+async function* stdinChunks() {
+  for (let chunk = await stdinRead(); chunk !== null; chunk = await stdinRead()) yield chunk;
+}
+const stdinApi = Object.freeze({
+  get isTTY() { return N('proc_tty', 0); },
+  read: stdinRead,
+  [Symbol.asyncIterator]: stdinChunks,
+  async text() {
+    const decoder = new TextDecoder();
+    let out = '';
+    for await (const chunk of stdinChunks()) out += decoder.decode(chunk, { stream: true });
+    return out + decoder.decode();
+  },
+  async *lines() {
+    const decoder = new TextDecoder();
+    let rest = '';
+    for await (const chunk of stdinChunks()) {
+      const parts = (rest + decoder.decode(chunk, { stream: true })).split('\n');
+      rest = parts.pop();
+      for (const line of parts) yield line.endsWith('\r') ? line.slice(0, -1) : line;
+    }
+    rest += decoder.decode();
+    if (rest) yield rest;
+  },
+});
+
+const signalHandlers = new Map();
+function onSignal(name, handler) {
+  if (typeof handler !== 'function') throw new TypeError('onSignal: a handler function is required');
+  let set = signalHandlers.get(name);
+  if (!set) signalHandlers.set(name, set = new Set());
+  if (!set.size) N('proc_signal', String(name), true);
+  set.add(handler);
+  return () => {
+    if (set.delete(handler) && !set.size) N('proc_signal', String(name), false);
+  };
+}
+
+Object.defineProperty(global, '__rendrix_process', { configurable: true, value: (kind, data) => {
+  if (kind === 'signal') {
+    for (const handler of [...(signalHandlers.get(data) || [])]) { try { handler(data); } catch (e) { reportError(e); } }
+    return;
+  }
+  const chunk = data === null ? null : new Uint8Array(data);
+  if (chunk === null) {
+    stdinEnded = true;
+    for (const resolve of stdinWaiting.splice(0)) resolve(null);
+    return;
+  }
+  const resolve = stdinWaiting.shift();
+  if (resolve) resolve(chunk);
+  // Reads are answered one chunk at a time: ask again for whoever is still waiting.
+  if (stdinWaiting.length) N('proc_stdin_read');
+} });
+
+let processArgs = null;
+
 const rendrixPublic = Object.freeze({
   version: '1.0.0', engine: 'rendrix',
+  /** Arguments given to the program after its own name. */
+  get args() { return processArgs || (processArgs = Object.freeze(N('proc_args'))); },
+  stdin: stdinApi,
+  stdout: outStream(1),
+  stderr: outStream(2),
+  /** End the program with `code` (default: `exitCode`). */
+  exit: code => { N('proc_exit', code === undefined ? undefined : Number(code)); },
+  get exitCode() { return N('proc_exit_code'); },
+  set exitCode(code) { N('proc_set_exit_code', Number(code)); },
+  onSignal,
   quit: () => N('quit'),
   window: Object.freeze({ setTitle: t => { document.title = String(t); }, close: () => N('window_close'), resize: (w, h) => N('window_resize', +w, +h), open: (url, target, features) => openWindow(url, target, features) }),
   clipboard: navigatorObj.clipboard,

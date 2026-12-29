@@ -4,7 +4,8 @@
   "description": "Rendrix native runtime for macOS arm64",
   "os": ["darwin"],
   "cpu": ["arm64"],
-  "files": ["bin/rendrix-runtime"],
+  "files": ["bin/rendrix-runtime", "runtime.json"],
+  "preferUnplugged": true,
   "repository": {
     "type": "git",
     "url": "git+https://github.com/ByteTheDev/Rendrix.git",
