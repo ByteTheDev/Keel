@@ -290,3 +290,281 @@ fn normal_map_perturbs_surface_shading() {
     let l_map = luma(px(&mapped, 128, 64, 64));
     assert!(l_map > l_flat + 20.0, "tilted normal facing light must brighten plane: flat {l_flat:.1} -> mapped {l_map:.1}");
 }
+
+#[test]
+fn csm_cascades_and_spot_light_cast_shadows() {
+    // 3-cascade CSM directional shadow
+    let csm_scene = |enabled: bool| {
+        format!(
+            r#"{{
+            "camera": {{ "fovY": 45, "near": 0.1, "far": 60, "position": [0, 3.2, 6], "lookAt": [0, 0.6, 0] }},
+            "shadows": {{ "enabled": {enabled}, "cascades": 3, "mapSize": 1024, "radius": 1.2 }},
+            "meshes": [
+                {{ "geo": {{ "kind": "plane" }}, "material": {{ "color": [0.65, 0.65, 0.68, 1], "rough": 0.9 }},
+                   "transform": {{ "rotEulerDeg": [-90, 0, 0], "scale": [12, 12, 1] }} }},
+                {{ "geo": {{ "kind": "box" }}, "material": {{ "color": [0.85, 0.25, 0.2, 1], "rough": 0.6 }},
+                   "transform": {{ "pos": [0, 1.35, 0], "rotEulerDeg": [0, 25, 0] }} }}
+            ],
+            "lights": [ {{ "kind": "dir", "dir": [0.15, -1, 0.1], "intensity": 1.2 }}, {{ "kind": "ambient", "intensity": 0.15 }} ]
+        }}"#
+        )
+    };
+    let Some((lit_img, _, _)) = render(&csm_scene(false), W, H) else { return };
+    let Some((csm_img, _, _)) = render(&csm_scene(true), W, H) else { return };
+    let under_lit = region_mean(&lit_img, W, 134, 156, 5);
+    let under_csm = region_mean(&csm_img, W, 134, 156, 5);
+    assert!(under_csm < under_lit * 0.82, "3-cascade CSM must darken under the box: lit {under_lit:.1} -> csm {under_csm:.1}");
+
+    // Spot-light perspective shadow
+    let spot_scene = |spot_shadow: bool| {
+        format!(
+            r#"{{
+            "camera": {{ "fovY": 45, "near": 0.1, "far": 60, "position": [0, 3.2, 6], "lookAt": [0, 0.6, 0] }},
+            "shadows": {{ "enabled": {spot_shadow}, "spot": true, "mapSize": 1024, "radius": 1.0 }},
+            "meshes": [
+                {{ "geo": {{ "kind": "plane" }}, "material": {{ "color": [0.7, 0.7, 0.72, 1], "rough": 0.9 }},
+                   "transform": {{ "rotEulerDeg": [-90, 0, 0], "scale": [10, 10, 1] }} }},
+                {{ "geo": {{ "kind": "box" }}, "material": {{ "color": [0.85, 0.25, 0.2, 1], "rough": 0.6 }},
+                   "transform": {{ "pos": [0, 1.35, 0] }} }}
+            ],
+            "lights": [
+                {{ "kind": "spot", "pos": [0.2, 5.0, 0.3], "dir": [0, -1, 0], "color": [1, 1, 1], "intensity": 3.0, "range": 20, "innerConeDeg": 20, "outerConeDeg": 45 }},
+                {{ "kind": "ambient", "intensity": 0.1 }}
+            ]
+        }}"#
+        )
+    };
+    let Some((spot_lit, _, _)) = render(&spot_scene(false), W, H) else { return };
+    let Some((spot_shd, _, _)) = render(&spot_scene(true), W, H) else { return };
+    let s_lit = region_mean(&spot_lit, W, 130, 156, 5);
+    let s_shd = region_mean(&spot_shd, W, 130, 156, 5);
+    assert!(s_shd < s_lit * 0.85, "spot shadow must darken under the box: lit {s_lit:.1} -> shadow {s_shd:.1}");
+}
+
+#[test]
+fn real_rgbe_hdri_cubemap_lights_metal_and_skybox() {
+    let ctx = match GpuContext::headless() {
+        Ok(c) => c,
+        Err(_) => return,
+    };
+    let mut r = Renderer::new(ctx.device, ctx.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let mut text = TextSystem::new();
+
+    // Synthesize a valid Radiance RGBE .hdr panorama (bright orange-gold upper half, deep blue lower half).
+    let (ew, eh) = (32u32, 16u32);
+    let mut hdr = format!("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y {eh} +X {ew}\n").into_bytes();
+    for y in 0..eh {
+        for _x in 0..ew {
+            if y < eh / 2 {
+                // Bright warm HDR gold (exp=130 -> *4)
+                hdr.extend_from_slice(&[240, 150, 40, 130]);
+            } else {
+                // Cool blue lower hemisphere
+                hdr.extend_from_slice(&[30, 80, 220, 128]);
+            }
+        }
+    }
+
+    let mut list = DisplayList::new(128.0, 128.0, Color::BLACK);
+    list.scenes_mut().set_hdri(7, &hdr).expect("HDRI upload");
+    list.scenes_mut()
+        .upsert_json(
+            1,
+            r#"{
+                "camera": { "fovY": 50, "position": [0, 0.2, 3.2], "lookAt": [0, 0.2, 0] },
+                "environment": { "hdriId": 7, "intensity": 1.4, "skybox": true },
+                "lights": [ { "kind": "ambient", "intensity": 0.0 } ],
+                "meshes": [
+                    { "geo": { "kind": "sphere" }, "material": { "color": [1, 1, 1, 1], "metal": 1.0, "rough": 0.08 } }
+                ]
+            }"#,
+        )
+        .unwrap();
+    list.push(Item::Scene3D(Scene3DItem { scene_id: 1, rect: [0.0, 0.0, 128.0, 128.0] }));
+    let img = r.render_to_rgba(&list, &mut text, (128, 128), 1.0);
+
+    // Top skybox pixel must be warm golden-orange from the real HDRI.
+    let sky = px(&img, 128, 64, 8);
+    assert!(sky[0] as i32 > sky[2] as i32 + 20 && sky[0] > 180, "HDRI skybox upper hemisphere must be warm gold: {sky:?}");
+    // Reflective chrome sphere upper-center must reflect the warm HDRI radiance (not black!).
+    let sphere_top = px(&img, 128, 64, 52);
+    assert!(sphere_top[0] > 100 && sphere_top[0] as i32 > sphere_top[2] as i32 + 15, "chrome sphere must reflect HDRI gold: {sphere_top:?}");
+}
+
+#[test]
+fn ssao_darkens_floor_box_crevice() {
+    let make = |ssao: bool| {
+        format!(
+            r#"{{
+            "camera": {{ "fovY": 45, "near": 0.1, "far": 40, "position": [0, 1.8, 4.2], "lookAt": [0, 0.4, 0] }},
+            "shadows": false,
+            "environment": "none",
+            "post": {{ "toneMapping": "none", "srgb": false, "ssao": {{ "enabled": {ssao}, "radius": 0.75, "intensity": 2.2, "bias": 0.02 }} }},
+            "lights": [ {{ "kind": "ambient", "color": [1, 1, 1], "intensity": 0.85 }} ],
+            "meshes": [
+                {{ "geo": {{ "kind": "plane" }}, "material": {{ "color": [0.9, 0.9, 0.9, 1], "rough": 1.0 }},
+                   "transform": {{ "rotEulerDeg": [-90, 0, 0], "scale": [12, 12, 1] }} }},
+                {{ "geo": {{ "kind": "box" }}, "material": {{ "color": [0.9, 0.9, 0.9, 1], "rough": 1.0 }},
+                   "transform": {{ "pos": [0, 0.5, 0], "scale": [1.5, 1.0, 1.5] }} }}
+            ]
+        }}"#
+        )
+    };
+    let Some((off_img, _, _)) = render(&make(false), W, H) else { return };
+    let Some((on_img, _, _)) = render(&make(true), W, H) else { return };
+
+    // Compare total luminance across the floor/box contact band: SSAO must darken crevices.
+    let mut diff_sum = 0.0;
+    let mut darkened = 0usize;
+    for y in 120..190 {
+        for x in 60..196 {
+            let l0 = luma(px(&off_img, W, x, y));
+            let l1 = luma(px(&on_img, W, x, y));
+            if l0 - l1 > 6.0 {
+                darkened += 1;
+                diff_sum += l0 - l1;
+            }
+        }
+    }
+    assert!(darkened > 80 && diff_sum > 1000.0, "SSAO must darken contact crevices: darkened={darkened}, diff_sum={diff_sum:.1}");
+}
+
+#[test]
+fn glass_transmission_refracts_background_through_sphere() {
+    let make = |transmission: f32| {
+        format!(
+            r#"{{
+            "camera": {{ "fovY": 45, "position": [0, 0, 4.2], "lookAt": [0, 0, 0] }},
+            "environment": "none",
+            "post": {{ "toneMapping": "aces", "exposure": 1.0 }},
+            "lights": [ {{ "kind": "ambient", "intensity": 0.1 }} ],
+            "meshes": [
+                {{ "geo": {{ "kind": "plane" }}, "material": {{ "color": [0.1, 0.95, 0.3, 1], "emissive": [0.1, 1.8, 0.4], "unlit": true }},
+                   "transform": {{ "pos": [0, 0, -2.0], "scale": [8, 8, 1] }} }},
+                {{ "geo": {{ "kind": "sphere" }}, "material": {{ "color": [0.95, 0.98, 1.0, 1], "rough": 0.04, "metal": 0.0, "transmission": {transmission}, "ior": 1.5, "thickness": 1.2 }},
+                   "transform": {{ "pos": [0, 0, 0.4], "scale": [1.2, 1.2, 1.2] }} }}
+            ]
+        }}"#
+        )
+    };
+    let Some((opaque_img, _, _)) = render(&make(0.0), W, H) else { return };
+    let Some((glass_img, _, _)) = render(&make(0.95), W, H) else { return };
+
+    let center_opaque = px(&opaque_img, W, 128, 128);
+    let center_glass = px(&glass_img, W, 128, 128);
+    // Opaque white sphere is neutral gray; transmissive glass sphere transmits vivid green backdrop!
+    let opaque_g_excess = center_opaque[1] as i32 - center_opaque[0] as i32;
+    let glass_g_excess = center_glass[1] as i32 - center_glass[0] as i32;
+    assert!(
+        opaque_g_excess.abs() < 15 && glass_g_excess > 120,
+        "transmissive glass sphere must transmit bright green backdrop: opaque={center_opaque:?}, glass={center_glass:?}"
+    );
+}
+
+#[test]
+fn custom_wgsl_material_shader_renders_with_uniforms_and_time() {
+    let ctx = match GpuContext::headless() {
+        Ok(c) => c,
+        Err(_) => return,
+    };
+    let mut r = Renderer::new(ctx.device, ctx.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let mut text = TextSystem::new();
+    let mut list = DisplayList::new(128.0, 128.0, Color::BLACK);
+    list.scenes_mut()
+        .register_shader(
+            42,
+            r#"
+            fn fs_custom(in: VSOut, front_facing: bool) -> vec4<f32> {
+                _ = front_facing;
+                let pulse = 0.5 + 0.5 * sin(frame.cam_pos.w);
+                return vec4<f32>(mesh.user_u[0].r * pulse, mesh.user_u[0].g, mesh.user_u[0].b, 1.0);
+            }
+            "#
+            .into(),
+        )
+        .unwrap();
+    list.scenes_mut()
+        .upsert_json(
+            1,
+            r#"{
+                "camera": { "fovY": 45, "position": [0, 0, 3.0], "lookAt": [0, 0, 0] },
+                "post": { "toneMapping": "none", "srgb": false },
+                "meshes": [
+                    { "geo": { "kind": "box" },
+                      "material": { "color": [1, 1, 1, 1], "shaderId": 42, "shaderUniforms": [[1.0, 0.2, 0.9, 1.0]] },
+                      "transform": { "scale": [1.5, 1.5, 1.5] } }
+                ]
+            }"#,
+        )
+        .unwrap();
+    // Set time = PI/2 so sin(t) = 1.0 -> pulse = 1.0 -> RGB = (1.0, 0.2, 0.9).
+    list.scenes_mut().set_time(1, std::f32::consts::FRAC_PI_2).unwrap();
+    list.push(Item::Scene3D(Scene3DItem { scene_id: 1, rect: [0.0, 0.0, 128.0, 128.0] }));
+    let img = r.render_to_rgba(&list, &mut text, (128, 128), 1.0);
+    let c = px(&img, 128, 64, 64);
+    assert!(c[0] > 230 && c[1] < 70 && c[2] > 200, "custom WGSL shader must output magenta-purple from user_u & time: {c:?}");
+}
+
+#[test]
+fn hierarchy_skeletal_skinning_morph_targets_and_animations_deform_on_gpu() {
+    let ctx = match GpuContext::headless() {
+        Ok(c) => c,
+        Err(_) => return,
+    };
+    let mut r = Renderer::new(ctx.device, ctx.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let mut text = TextSystem::new();
+
+    // 1. Parent/child hierarchy + animation clip translating the root bone + skinned quad + morph target!
+    let desc = r#"{
+        "camera": { "fovY": 45, "position": [0, 0, 5.0], "lookAt": [0, 0, 0] },
+        "background": [0, 0, 0, 1],
+        "post": { "toneMapping": "none", "srgb": false },
+        "lights": [ { "kind": "ambient", "color": [1, 1, 1], "intensity": 1.0 } ],
+        "meshes": [
+            { "name": "root_bone", "geo": { "kind": "empty" }, "transform": { "pos": [-1.2, 0, 0] } },
+            { "name": "skinned_quad", "skin": 0,
+              "geo": {
+                "kind": "tris",
+                "verts": [-0.5, -0.5, 0.0,  0.5, -0.5, 0.0,  0.5, 0.5, 0.0,  -0.5, 0.5, 0.0],
+                "normals": [0,0,1, 0,0,1, 0,0,1, 0,0,1],
+                "uvs": [0,0, 1,0, 1,1, 0,1],
+                "joints": [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0],
+                "weights": [1,0,0,0, 1,0,0,0, 1,0,0,0, 1,0,0,0],
+                "morphTargets": [ { "deltaPos": [0, 1.2, 0,  0, 1.2, 0,  0, 1.2, 0,  0, 1.2, 0] } ],
+                "indices": [0, 1, 2, 0, 2, 3]
+              },
+              "material": { "color": [0.2, 0.9, 1.0, 1], "unlit": true, "cull": "none" }
+            }
+        ],
+        "skins": [ { "joints": [0] } ],
+        "animations": [
+            { "name": "slide",
+              "channels": [
+                { "targetMesh": 0, "path": "translation", "times": [0.0, 1.0], "values": [-1.2, 0.0, 0.0,  1.2, 0.0, 0.0] }
+              ]
+            }
+        ]
+    }"#;
+
+    let mut list = DisplayList::new(128.0, 128.0, Color::BLACK);
+    list.scenes_mut().upsert_json(1, desc).unwrap();
+    list.push(Item::Scene3D(Scene3DItem { scene_id: 1, rect: [0.0, 0.0, 128.0, 128.0] }));
+
+    // At t = 0: bone is at x = -1.2 (left side of viewport).
+    let img0 = r.render_to_rgba(&list, &mut text, (128, 128), 1.0);
+    assert!(px(&img0, 128, 30, 64)[2] > 180, "at t=0 skinned quad should be on the left: {:?}", px(&img0, 128, 30, 64));
+    assert!(px(&img0, 128, 98, 64)[2] < 30, "at t=0 right side should be empty");
+
+    // Play animation & step dt = 1.0s -> bone moves to x = +1.2 (right side of viewport)!
+    list.scenes_mut().play_animation(1, "slide", false, 1.0).unwrap();
+    list.scenes_mut().step_animations(1, 1.0).unwrap();
+    let img1 = r.render_to_rgba(&list, &mut text, (128, 128), 1.0);
+    assert!(px(&img1, 128, 98, 64)[2] > 180, "after animation step skinned quad should move to right: {:?}", px(&img1, 128, 98, 64));
+    assert!(px(&img1, 128, 30, 64)[2] < 30, "after animation step left side should be empty");
+
+    // Apply morph target weight = 1.0 -> shifts quad UP (+1.2 in Y, upper right)!
+    list.scenes_mut().set_morph_weights(1, 1, vec![1.0]).unwrap();
+    let img2 = r.render_to_rgba(&list, &mut text, (128, 128), 1.0);
+    assert!(px(&img2, 128, 98, 28)[2] > 180, "after morph weight=1 quad should shift upward: {:?}", px(&img2, 128, 98, 28));
+    assert!(px(&img2, 128, 98, 64)[2] < 30, "after morph weight=1 middle-right should be empty");
+}
