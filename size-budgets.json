@@ -9,10 +9,10 @@
   ],
   "budgets": {
     "win32-x64": {
-      "bytes": 29945856,
-      "measured": 29358288,
+      "bytes": 30742528,
+      "measured": 30139392,
       "date": "2026-12-28",
-      "note": "ESTIMATE: the previous measurement (24641216) plus the growth measured on macOS arm64 (4717072 bytes) from the native TypeScript compiler (Oxc) and WebAssembly (wasmi). Replace with the CI measurement. Standard 2% headroom."
+      "note": "CI release build on PR #91. Up 5498176 bytes from 24641216, from the native TypeScript compiler (Oxc) and WebAssembly (wasmi). Standard 2% headroom."
     },
     "android-arm64": {
       "bytes": 20229120,
