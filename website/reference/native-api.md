@@ -19,7 +19,9 @@ import rendrix, { window, clipboard, fs, dialog, shell, update, globalShortcut, 
 | `gfx` | `createShader`, `createCompute`, `stats()`, `supported`, `adapter`, `memoryBudget`; see [Shaders](shaders.md) | native targets |
 | `glass` | `apply(element, options)`, `css(options)`; see [Liquid glass](liquid-glass.md) | everywhere |
 
-Paths given to `fs` are canonicalised and must lie inside a granted directory.
+This table is a starting point, not the complete API. The module also exposes `sys`, `env`, `process`, `ipc`, `app`, `db`, `kv`, `preferences`, `credentials`, `net`, `http`, `ws`, `mobile`, `security`, `permissions`, `runtime`, `features`, and `store`. The window and filesystem APIs contain additional methods. See the [type declarations](https://github.com/ByteTheDev/Rendrix/blob/main/packages/types/index.d.ts) for signatures, and [Safety and permissions](safety.md) for capability gates. Platform support varies; a type declaration alone does not guarantee a working backend on every target.
+
+Paths given to `fs` are canonicalised and must lie inside a granted directory. A file selected in a dialog does not automatically grant access to it.
 
 ## Example
 

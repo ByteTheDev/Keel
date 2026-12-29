@@ -65,7 +65,7 @@ render(
 ## Check, build, ship
 
 ```sh
-rendrix check                    # type errors only
+rendrix check                    # type-check and report unsupported CSS
 rendrix build                    # dist/my-app.rdxapp
 rendrix run                      # build and run once
 rendrix package                  # one standalone executable, no Node or browser needed

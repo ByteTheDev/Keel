@@ -3,6 +3,9 @@
 ## Unreleased
 
 ### Added
+- A native TypeScript/TSX compiler in the runtime (Oxc), with npm and CommonJS resolution and a compilation cache. Scripts no longer go through Node's TypeScript.
+- `node:` modules (compatible subsets), a Node-style `process` and `Buffer`, and `WebAssembly`.
+- `rendrix-runtime` commands `eval`, `build` and `compile`.
 - `rendrix run <file.ts|tsx|js|html>` runs one file without a project. Scripts start no window or GPU. Arguments, stdin, stdout, stderr, environment variables, signals and exit codes work; files, network, environment and processes are denied unless an `--allow-*` option grants them.
 - `rendrix.args`, `stdin`, `stdout`, `stderr`, `exit`, `exitCode` and `onSignal`, with type declarations.
 - The CLI verifies the installed runtime (version, size, SHA-256) and says what to do when it is missing, damaged or cannot load.
@@ -15,6 +18,7 @@
 - A promise rejection that is handled later is no longer reported as uncaught.
 
 ### Changed
+- The desktop runtime is larger (about 4.7 MB on macOS arm64) because of the compiler and WebAssembly engine. Mobile runtimes leave out the compiler.
 - `rendrix --version` no longer loads TypeScript. On macOS and Linux with Node 22.15+ the runtime replaces the Node process instead of running beside it.
 - Releases are published only after every platform's packages have been built, checked, installed and tested.
 

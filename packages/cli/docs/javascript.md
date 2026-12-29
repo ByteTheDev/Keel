@@ -33,8 +33,7 @@ function add(item: string) {
 }
 ```
 
-For fine-grained reactivity use the Solid adapter (`packages/solid-adapter`). The React adapter is
-experimental and its integration test currently fails; do not build on it.
+For framework-managed updates, see [Framework adapters](adapters.md). Their APIs and compatibility differ from the direct-DOM JSX runtime.
 
 ## Web APIs
 
@@ -44,7 +43,7 @@ custom elements (minimal), timers, `requestAnimationFrame`, promises, `fetch` wi
 `matchMedia`, `crypto.getRandomValues` and `subtle.digest`, Canvas 2D, [WebGPU](webgpu.md), dedicated `Worker`,
 `XMLHttpRequest` (asynchronous only) and durable `localStorage` (`rendrix.store` reports its quota).
 
-Missing: `IndexedDB`, Service Workers, `<video>`, `<audio>`, `Intl`, `WebAssembly`, Node and Bun APIs.
+Availability varies by API and target; consult the compatibility matrix rather than assuming browser parity. Projects built with `rendrix build` have no Node or Bun APIs; single scripts have the `node:` subsets listed in the matrix.
 See [Compatibility](compatibility.md) for the partial ones.
 
 ## Command-line programs

@@ -13,7 +13,7 @@ The script refuses a version that is not newer than the current one.
 
 ## What the script does
 
-The current version lives in **twenty-six** tokens across twelve files. Missing one is what makes a
+The current version lives in **twenty-seven** tokens across twelve files. Missing one is what makes a
 release silently inconsistent, so the script owns all of them and refuses to run if any token
 has disappeared:
 
@@ -24,8 +24,8 @@ has disappeared:
 | `packages/types/package.json` | types package `version` |
 | `packages/runtime-*/package.json` | five platform runtime package versions |
 | `packages/cli/package.json` | five runtime `optionalDependencies` versions |
-| `engine/Cargo.toml` | `[workspace.package] version` — all nine crates inherit it via `version.workspace = true` |
-| `engine/Cargo.lock` | one `version` per `rendrix-*` package (nine entries) |
+| `engine/Cargo.toml` | `[workspace.package] version` — all ten crates inherit it via `version.workspace = true` |
+| `engine/Cargo.lock` | one `version` per `rendrix-*` package (ten entries) |
 | `engine/crates/rendrix-js/src/prelude/web.js` | `rendrix.version` in the frozen public API |
 | `bun.lock` | the `packages/cli` and `packages/types` workspace entries |
 

@@ -268,8 +268,22 @@ impl Engine {
         Engine::with_document(Document::new(), assets)
     }
 
+    /// Minimal engine for headless CLI scripts and backend services: an empty document, and no
+    /// font scan unless something needs to shape text.
+    pub fn headless_script() -> Engine {
+        let mut engine = Engine::with_document_deferred_fonts(Document::new(), Box::new(MapAssets::default()));
+        engine.viewport_changed = false;
+        engine.force_repaint = false;
+        engine
+    }
+
     pub fn with_document(doc: Document, assets: Box<dyn AssetProvider>) -> Engine {
         Engine::with_text(doc, assets, TextSystem::new())
+    }
+
+    /// [`Engine::with_document`] without the font scan, until text needs shaping.
+    pub fn with_document_deferred_fonts(doc: Document, assets: Box<dyn AssetProvider>) -> Engine {
+        Engine::with_text(doc, assets, TextSystem::new_deferred())
     }
 
     fn with_text(doc: Document, assets: Box<dyn AssetProvider>, text: TextSystem) -> Engine {
@@ -339,13 +353,6 @@ impl Engine {
             undo: std::collections::HashMap::new(),
             redo: std::collections::HashMap::new(),
         }
-    }
-
-    /// Leave fonts unloaded until something shapes text. A script that draws nothing then never
-    /// scans the system's fonts. Call before the first use of the text system.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn with_document_deferred_fonts(doc: Document, assets: Box<dyn AssetProvider>) -> Engine {
-        Engine::with_text(doc, assets, TextSystem::deferred())
     }
 
     pub fn set_viewport(&mut self, width: f32, height: f32, scale: f32) {

@@ -544,6 +544,8 @@ pub struct DomHost {
     pub db_state: crate::db::DbState,
     #[cfg(not(target_arch = "wasm32"))]
     pub net_state: crate::net::NetState,
+    #[cfg(all(feature = "wasm", not(target_arch = "wasm32")))]
+    pub wasm_state: Option<crate::wasm::WasmState>,
     pub mobile_backend: Box<dyn crate::mobile::MobileBackend>,
     pub mobile_lifecycle: String,
     pub window_state_json: String,
@@ -756,6 +758,8 @@ impl DomHost {
             db_state: crate::db::DbState::new(db_dir.as_deref()),
             #[cfg(not(target_arch = "wasm32"))]
             net_state: crate::net::NetState::new(),
+            #[cfg(all(feature = "wasm", not(target_arch = "wasm32")))]
+            wasm_state: None,
             mobile_backend: Box::new(crate::mobile::UnsupportedMobileBackend),
             mobile_lifecycle: "active".to_string(),
             window_state_json: "{}".to_string(),
@@ -2860,6 +2864,13 @@ impl Host for DomHost {
                 Some(r) => r?,
                 None => return Err(format!("unknown native operation '{other}'")),
             },
+            #[cfg(all(feature = "wasm", not(target_arch = "wasm32")))]
+            other if other.starts_with("wasm_") => match crate::wasm::wasm_op(&mut self.wasm_state, &self.permissions, other, a) {
+                Some(r) => r?,
+                None => return Err(format!("unknown native operation '{other}'")),
+            },
+            #[cfg(not(all(feature = "wasm", not(target_arch = "wasm32"))))]
+            "wasm_available" => Val::Bool(false),
             #[cfg(not(target_arch = "wasm32"))]
             other if other.starts_with("crypto_") => match crate::crypto_ext::crypto_op(&mut self.crypto_keys, other, a) {
                 Some(r) => r?,
@@ -2893,7 +2904,6 @@ impl Host for DomHost {
                 Some(r) => r?,
                 None => return Err(format!("unknown native operation '{other}'")),
             },
-            #[cfg(not(target_arch = "wasm32"))]
             other if other.starts_with("proc_") => {
                 let out = self.process.op(other, a)?;
                 if other == "proc_exit" {
@@ -2902,6 +2912,7 @@ impl Host for DomHost {
                 }
                 out
             }
+            #[cfg(not(target_arch = "wasm32"))]
             other if other.starts_with("gpu_") || other.starts_with("gfx_") => crate::webgpu::gpu_op(self, other, a)?,
             other if other.starts_with("scene3d_") => match crate::scene3d::scene_op(self, other, a) {
                 Some(r) => r?,

@@ -1,0 +1,15 @@
+[package]
+name = "rendrix-compile"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Native Rust JavaScript, TypeScript, JSX, and TSX compiler, module resolver, CommonJS interop, and content-addressed build cache for Rendrix"
+
+[lib]
+doctest = false
+
+[dependencies]
+oxc = { version = "0.165.1", default-features = false, features = ["semantic", "transformer", "codegen", "ast_visit"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11"
