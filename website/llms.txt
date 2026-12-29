@@ -10,6 +10,7 @@ Everything in one response: [documentation.html](documentation.html). Machine-re
 - [Install](reference/install.md): One-command install, the MCP server, and reading everything with curl.
 - [Quickstart](reference/quickstart.md): Build the runtime, create an app, ship it.
 - [Project format](reference/project.md): Project layout, rendrix.json, tsconfig and assets.
+- [Troubleshooting](reference/troubleshooting.md): Diagnose installation, builds, rendering and permissions.
 - [Designing apps](reference/design.md): Designed templates, the rendrix/ui kit and themes, and checking the result visually.
 
 ## How it works
@@ -22,6 +23,9 @@ Everything in one response: [documentation.html](documentation.html). Machine-re
 
 ## Reference
 
+- [Framework adapters](reference/adapters.md): Use React, Solid or Vue with the Rendrix DOM.
+- [Storage](reference/storage.md): Persist application data and understand storage limits.
+- [Native modules](reference/native-modules.md): Develop and use trusted native modules.
 - [Native API: the rendrix module](reference/native-api.md): The rendrix module: window, files, dialogs, tray, updates, 3D.
 - [WebGPU](reference/webgpu.md): navigator.gpu on native targets: what works, what does not, memory and device loss.
 - [Shaders on elements](reference/shaders.md): rendrix.gfx: WGSL effects on elements, and compute shaders.

@@ -6,6 +6,15 @@
 * Rust (stable) and a C/C++ toolchain, to build the runtime from the repository.
 * A GPU driver for Vulkan, Metal or DirectX 12.
 
+## Install the CLI
+
+```sh
+npm install -g @renasine-studios/rendrix
+rendrix doctor
+```
+
+On supported desktop platforms npm installs the matching runtime as an optional dependency. If it is missing, check that optional dependencies were enabled, or build the runtime as described below. See [Troubleshooting](troubleshooting.md).
+
 ## Build the runtime (from a repository checkout)
 
 ```sh
@@ -16,7 +25,7 @@ npm run runtime                                  # cargo build --release -p rend
 node packages/cli/bin/rendrix.mjs doctor
 ```
 
-The CLI looks for the runtime in `RENDRIX_RUNTIME`, then `engine/target/{release,debug}`, then
+The CLI looks for the runtime in `RENDRIX_RUNTIME`, then `engine/target/{release,debug}`, then the installed platform package, then
 `$RENDRIX_HOME/runtime/<platform>-<arch>/`.
 
 ## Create an app
@@ -50,7 +59,7 @@ render(
 ## Check, build, ship
 
 ```sh
-rendrix check                    # type errors only
+rendrix check                    # type-check and report unsupported CSS
 rendrix build                    # dist/my-app.rdxapp
 rendrix run                      # build and run once
 rendrix package                  # one standalone executable, no Node or browser needed

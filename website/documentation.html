@@ -92,6 +92,8 @@ project/                         rendrix CLI (Node)                 rendrix-runt
 | What can the `rendrix` module do? | [Native API](native-api.md) |
 | Every command and flag | [CLI reference](cli.md) |
 | How do I test or screenshot an app without a person? | [Headless testing](headless.md) |
+| How do I persist data or use a framework? | [Storage](storage.md), [Framework adapters](adapters.md) |
+| Something does not work | [Troubleshooting](troubleshooting.md) |
 | I am an AI agent | [Working with agents](agents.md) |
 
 ## Rules that surprise people
@@ -100,8 +102,7 @@ project/                         rendrix CLI (Node)                 rendrix-runt
    the DOM yourself.
 2. Only ES modules. `require`, CommonJS packages, `node:` imports and `http(s):` imports fail the build.
 3. Network, filesystem, notifications, global shortcuts and tray are denied unless `rendrix.json` grants them.
-4. Not every web API exists. `IndexedDB`, `<video>`, `<audio>`, `Intl` and `WebAssembly`
-   are missing.
+4. Web APIs and CSS support are incomplete and vary by target. Consult the [compatibility matrix](compatibility.md) before relying on a feature.
 </script>
 <script type="text/markdown" data-id="install" data-title="Install" data-group="Start">
 # Install
@@ -121,8 +122,7 @@ irm https://rendrix.pages.dev/install.ps1 | iex
 ```
 
 Both install the CLI with npm (`npm install -g @renasine-studios/rendrix`, Node.js 18 or newer) and then ask:
-**Do you want to install the MCP server?** Nothing is configured unless you answer yes. The native runtime is
-built separately; see [Quickstart](quickstart.md).
+**Do you want to install the MCP server?** Nothing is configured unless you answer yes. The npm package also installs the matching optional native runtime on macOS arm64/x64, Linux arm64/x64, and Windows x64. If optional dependencies are omitted or your platform is not covered, provide a runtime separately; see [Quickstart](quickstart.md).
 
 ## MCP server
 
@@ -154,6 +154,15 @@ The response contains every documentation page as Markdown. Use `-L`: the host r
 * Rust (stable) and a C/C++ toolchain, to build the runtime from the repository.
 * A GPU driver for Vulkan, Metal or DirectX 12.
 
+## Install the CLI
+
+```sh
+npm install -g @renasine-studios/rendrix
+rendrix doctor
+```
+
+On supported desktop platforms npm installs the matching runtime as an optional dependency. If it is missing, check that optional dependencies were enabled, or build the runtime as described below. See [Troubleshooting](troubleshooting.md).
+
 ## Build the runtime (from a repository checkout)
 
 ```sh
@@ -164,7 +173,7 @@ npm run runtime                                  # cargo build --release -p rend
 node packages/cli/bin/rendrix.mjs doctor
 ```
 
-The CLI looks for the runtime in `RENDRIX_RUNTIME`, then `engine/target/{release,debug}`, then
+The CLI looks for the runtime in `RENDRIX_RUNTIME`, then `engine/target/{release,debug}`, then the installed platform package, then
 `$RENDRIX_HOME/runtime/<platform>-<arch>/`.
 
 ## Create an app
@@ -198,7 +207,7 @@ render(
 ## Check, build, ship
 
 ```sh
-rendrix check                    # type errors only
+rendrix check                    # type-check and report unsupported CSS
 rendrix build                    # dist/my-app.rdxapp
 rendrix run                      # build and run once
 rendrix package                  # one standalone executable, no Node or browser needed
@@ -275,6 +284,41 @@ except `node_modules`, `dist`, `target`, dot-directories and lockfiles. Files ov
 warning. A relative `fetch("data.json")` reads the bundled asset and needs no permission.
 
 Do not keep secrets in the project folder: they are packed into the app and nothing is encrypted.
+</script>
+<script type="text/markdown" data-id="troubleshooting" data-title="Troubleshooting" data-group="Start">
+# Troubleshooting
+
+Start with `rendrix doctor` in the project directory. It checks the CLI, runtime, GPU and project configuration and provides remediation hints. Use `rendrix doctor --json` for a machine-readable report. `rendrix info --json` provides a broader status summary. Include the command, error output, operating system, architecture, CLI version and doctor output when reporting a problem; remove private paths or data first.
+
+## Installation and runtime
+
+If `rendrix` is not found, verify Node.js 18 or newer is installed and the npm global binary directory is on your PATH. Restart the terminal after changing PATH. In a checkout, use `node packages/cli/bin/rendrix.mjs` after installing workspace dependencies.
+
+If the runtime is missing, check whether npm installed optional dependencies. The CLI searches `RENDRIX_RUNTIME`, checkout release and debug builds, the installed platform package, and `RENDRIX_HOME` in that order for the host. An old explicit `RENDRIX_RUNTIME` can select an unintended binary. Build the runtime from a checkout or point the variable at a compatible executable. See [Install](install.md) and [Quickstart](quickstart.md).
+
+## Build and type errors
+
+Run `rendrix check` and fix the first diagnostic, then run `rendrix build`. Check the project's `tsconfig.json` and entry script path. Imports must be resolvable ES modules: Node built-ins, remote module imports and CommonJS are not supported by the build pipeline. An npm package that works in a browser bundler may still depend on an unavailable API. See [Build pipeline](pipeline.md) and [Compatibility](compatibility.md).
+
+`--no-typecheck` skips type checking for a build; it does not add missing runtime APIs or fix unresolved imports. Use it to isolate a type-checking issue, not as evidence the app works.
+
+## Blank window or unexpected layout
+
+Check the terminal for script and asset errors. Verify that `index.html` contains the expected root element and references the intended module and stylesheets. Use `rendrix dev --devtools` and toggle the inspector with F12 or Ctrl+Shift+I to inspect the DOM, computed styles and box model. Run `rendrix check --strict` to surface unsupported CSS declarations. Check the compatibility matrix for partial CSS and DOM support.
+
+JSX creates DOM nodes directly: a component is called once, so changing a local variable does not automatically update the screen. Update the DOM explicitly or use a supported adapter. See [JavaScript runtime and JSX](javascript.md).
+
+## Permissions and data
+
+A network request or filesystem operation may be denied by the project manifest. Grant only the capabilities and directories the app needs, then restart it. A file selected by a dialog is not automatically added to filesystem permissions. Relative bundled assets are separate from network access. Consult [Safety and permissions](safety.md) for the actual gates and limitations.
+
+If saved data appears missing, check the app name and `RENDRIX_STORAGE_DIR`: both affect where data is stored. `sessionStorage` does not survive a process restart. See [Storage](storage.md).
+
+## Headless runs and packaging
+
+Headless rendering still needs a GPU adapter. Create the screenshot directory before running a script, check the runtime output, and use `--inspect` or the devtools protocol to inspect state. See [Headless testing](headless.md).
+
+Packaging for a different target needs a suitable target runtime; a host build is not a cross-compiled runtime. Packaging does not automatically make an application signed or guarantee it will run on an unverified platform. Test the artifact on the target system. See [CLI reference](cli.md), [Build pipeline](pipeline.md), and [Mobile](mobile.md).
 </script>
 <script type="text/markdown" data-id="design" data-title="Designing apps" data-group="Start">
 # Designing apps
@@ -800,8 +844,7 @@ function add(item: string) {
 }
 ```
 
-For fine-grained reactivity use the Solid adapter (`packages/solid-adapter`). The React adapter is
-experimental and its integration test currently fails; do not build on it.
+For framework-managed updates, see [Framework adapters](adapters.md). Their APIs and compatibility differ from the direct-DOM JSX runtime.
 
 ## Web APIs
 
@@ -811,13 +854,91 @@ custom elements (minimal), timers, `requestAnimationFrame`, promises, `fetch` wi
 `matchMedia`, `crypto.getRandomValues` and `subtle.digest`, Canvas 2D, [WebGPU](webgpu.md), dedicated `Worker`,
 `XMLHttpRequest` (asynchronous only) and durable `localStorage` (`rendrix.store` reports its quota).
 
-Missing: `IndexedDB`, Service Workers, `<video>`, `<audio>`, `Intl`, `WebAssembly`, Node and Bun APIs.
+Availability varies by API and target; consult the compatibility matrix rather than assuming browser parity. Node and Bun APIs are not provided.
 See [Compatibility](compatibility.md) for the partial ones.
 
 ## Permissions at run time
 
 `fetch` to `http(s)` rejects with a `TypeError` unless `permissions.network` is true. Loopback WebSockets are
 always allowed.
+</script>
+<script type="text/markdown" data-id="adapters" data-title="Framework adapters" data-group="Reference">
+# Framework adapters
+
+Rendrix's default JSX runtime creates DOM nodes directly and does not provide framework state or automatic re-rendering. Optional adapters let React, Solid and Vue drive the Rendrix DOM; they do not add a browser or make unsupported Web APIs available.
+
+## Choose an adapter
+
+The repository includes `packages/react-adapter`, `packages/solid-adapter`, and `packages/vue-adapter`, with corresponding contact applications in `examples/`. React and Solid have adapter test suites; Vue is experimental. Check the [framework adapter compatibility matrix](compatibility.md) and each adapter's README for current limitations and pinned framework versions before adopting one.
+
+## Run an example from a checkout
+
+```sh
+npm install
+npm run runtime
+node packages/cli/bin/rendrix.mjs dev examples/react-contacts
+```
+
+The runtime needs a supported GPU environment. To exercise an example headlessly, use its `e2e.json` with `rendrix run --headless --script`; see [Headless testing](headless.md). Adapter tests may skip when no runtime is available, so check their output rather than assuming a skipped test exercised the engine.
+
+## JSX and updates
+
+The build defaults to `rendrix` as its JSX import source. A React adapter file can opt in with a leading `/** @jsxImportSource rendrix-react-adapter */` comment and import its render and state APIs from the adapter. Configure the project's TypeScript JSX settings consistently so type checking agrees with the build. The Solid example uses `h` directly; its dynamic props follow Solid's rules, rather than the direct-DOM JSX rules.
+
+See the [adapter guide in the repository](https://github.com/ByteTheDev/Rendrix/blob/main/docs/ADAPTERS.md) and the example projects for complete setup and framework-specific patterns.
+</script>
+<script type="text/markdown" data-id="storage" data-title="Storage" data-group="Reference">
+# Storage
+
+Choose storage based on the lifetime and shape of the data. `sessionStorage` lasts for the current process; `localStorage` persists strings across restarts. For structured or larger data, Rendrix also exposes native database and key-value APIs; consult the [type declarations](https://github.com/ByteTheDev/Rendrix/blob/main/packages/types/index.d.ts) and [compatibility matrix](compatibility.md) for the target and permissions involved.
+
+## Save and restore a setting
+
+```ts
+localStorage.setItem("theme", "dark");
+const theme = localStorage.getItem("theme") ?? "light";
+localStorage.removeItem("theme");
+```
+
+Values are strings. Serialize structured values explicitly with `JSON.stringify` and handle invalid or older data when parsing it. `setItem` can throw, including when the quota is exceeded; handle the error when losing a change would matter. Do not put credentials in localStorage: the data is not encrypted.
+
+## Location and quota
+
+On native targets, durable localStorage uses an app-specific SQLite database. The app name determines the directory; changing it can make existing data appear missing. Windows uses `%LOCALAPPDATA%\Rendrix\<app name>\storage.db`. Linux and macOS use `$XDG_DATA_HOME/Rendrix/<app name>/storage.db`, or `$HOME/.local/share/Rendrix/<app name>/storage.db` when XDG_DATA_HOME is unset. Mobile uses the app's private data directory. `RENDRIX_STORAGE_DIR` overrides the base directory. The web target uses browser-owned storage.
+
+The engine's localStorage quota is 5 MiB per app, counted as UTF-8 bytes in keys and values. `rendrix.store.quota` and `rendrix.store.usage()` report quota and usage. There are no cross-window storage events or cross-process change notifications; separate instances may not see one another's changes until restart.
+
+## Database and credentials
+
+External SQLite files require `permissions.db` and appropriate filesystem access; in-memory databases and app-private KV storage have different gates. The OS credential API requires `permissions.keychain` and may be unavailable on a given platform. See [Safety and permissions](safety.md) before choosing a storage mechanism, and the repository's [storage design](https://github.com/ByteTheDev/Rendrix/blob/main/docs/STORAGE.md) for migration and implementation details.
+</script>
+<script type="text/markdown" data-id="native-modules" data-title="Native modules" data-group="Reference">
+# Native modules
+
+The native SDK is a preview for calling trusted Rust, C or C++ code from a Rendrix application. Native modules run machine code in the application process: Rendrix permissions do not sandbox them. Building, checking, testing and inspecting a module can also execute code. Only work with sources and dependencies you trust.
+
+## Create and inspect a module
+
+With the CLI, a Rust desktop toolchain and a C/C++ compiler installed, create a module in a trusted directory:
+
+```sh
+rendrix native init my-module rust
+cd my-module
+rendrix native check
+rendrix native inspect
+rendrix native test
+rendrix native types
+rendrix native build --release
+rendrix native package
+```
+
+`init` also accepts `c` and `cpp`. If the CLI is installed separately from the repository, set `RENDRIX_ENGINE` to the absolute engine source directory. The generated Rust template references the SDK by absolute path; the full guide describes how to make the source package portable.
+
+## Use and distribute
+
+Authorize each module and its link mode through `nativeModules` in the application's `rendrix.json`. Build, run, dev and package generate a matching launcher. Native development restarts the process on changes. Dynamic deployments must include the adjacent hashed libraries. Test the packaged application on its target platform.
+
+The [native module developer guide](https://github.com/ByteTheDev/Rendrix/blob/main/docs/NATIVE_MODULES.md) documents the ABI, manifest, permissions, generated bindings, lifecycle and packaging. The repository's `examples/native/app` demonstrates multiple modules and a scripted run.
 </script>
 <script type="text/markdown" data-id="native-api" data-title="Native API: the rendrix module" data-group="Reference">
 # Native API: the rendrix module
@@ -841,7 +962,9 @@ import rendrix, { window, clipboard, fs, dialog, shell, update, globalShortcut, 
 | `gfx` | `createShader`, `createCompute`, `stats()`, `supported`, `adapter`, `memoryBudget`; see [Shaders](shaders.md) | native targets |
 | `glass` | `apply(element, options)`, `css(options)`; see [Liquid glass](liquid-glass.md) | everywhere |
 
-Paths given to `fs` are canonicalised and must lie inside a granted directory.
+This table is a starting point, not the complete API. The module also exposes `sys`, `env`, `process`, `ipc`, `app`, `db`, `kv`, `preferences`, `credentials`, `net`, `http`, `ws`, `mobile`, `security`, `permissions`, `runtime`, `features`, and `store`. The window and filesystem APIs contain additional methods. See the [type declarations](https://github.com/ByteTheDev/Rendrix/blob/main/packages/types/index.d.ts) for signatures, and [Safety and permissions](safety.md) for capability gates. Platform support varies; a type declaration alone does not guarantee a working backend on every target.
+
+Paths given to `fs` are canonicalised and must lie inside a granted directory. A file selected in a dialog does not automatically grant access to it.
 
 ## Example
 
@@ -1175,6 +1298,17 @@ adapts the text colour to it.
 | `rendrix run [dir] [--headless] [--screenshot png] [--script json] [--size WxH] [--scale S] [--devtools] [--devtools-port P] [--inspect json]` | Build and run once. |
 | `rendrix render <page.html\|dir> -o out.png\|out.pdf\|frames/` | Headless render of a page. Also `--size`, `--scale`, `--frames`, `--frame-ms`, `--script`. Default size 1280x720. No type-check. |
 | `rendrix package [dir]` | Standalone app. Options: `--out`, `--runtime`, `--target`, `--icon`, `--installer none\|nsis\|zip\|tarball`, `--sign`, `--manifest`, `--manifest-key`, `--publish-url`, `--app-version`. |
+| `rendrix native init\|build\|check\|test\|types\|inspect\|package` | Develop native modules. See [Native modules](native-modules.md); only use trusted code. |
+| `rendrix info [dir] [--json]` | Report runtime, host, project and configuration status. |
+| `rendrix inspect <dir\|app.rdxapp\|exe> [--json]` | Inspect a project, bundle or packaged executable. |
+| `rendrix benchmark [items] [--json]` | Run the runtime pipeline benchmark. |
+| `rendrix profile <dir\|app.rdxapp> [--json]` | Profile headless startup and snapshot metrics. |
+| `rendrix test [dir] [--json]` | Run project tests with Node's test runner. |
+| `rendrix audit [dir] [--json]` | Audit permissions and source for security issues. |
+| `rendrix migrate [dir] [--json]` | Check Electron and Node migration readiness. |
+| `rendrix sbom [dir] [--json]`, `rendrix licenses [dir] [--json]` | Report dependencies and licenses. |
+| `rendrix verify <exe> [--json]` | Check an executable's bundle trailer and SHA-256. |
+| `rendrix upgrade [--json]` | Show version status and upgrade guidance. |
 | `rendrix clean [dir]` | Delete `dist/` and `.rendrix/` (only inside a project). |
 | `rendrix doctor [dir] [--json]` | Check Node, TypeScript, runtime and CLI version compatibility, GPU adapter/backend, native WebGPU availability, platform capabilities, system dependencies, and project config (including `tsconfig.json`), with remediation hints. `--json` prints a machine-readable report. Non-zero exit on errors. |
 | `rendrix docs [page] [--search words] [--json]` | Read these docs in the terminal. |
@@ -1200,6 +1334,8 @@ hardware.
 | Variable | Effect |
 |---|---|
 | `RENDRIX_RUNTIME` | Path to the runtime executable |
+| `RENDRIX_STORAGE_DIR` | Override the base directory for app storage; see [Storage](storage.md) |
+| `RENDRIX_ENGINE` | Absolute engine source directory used by the native SDK when the CLI is installed separately |
 | `RENDRIX_CLI` | Path to `rendrix` / `rendrix.mjs` used when `rendrix-runtime <dir>` delegates TS/JSX/bare-specifier directories to `rendrix build` |
 | `RENDRIX_HOME` | Directory holding `runtime/<platform>-<arch>/` |
 | `RENDRIX_DUMP_FRAME=file.png` | Write the frame the window presents |
