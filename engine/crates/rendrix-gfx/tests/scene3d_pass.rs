@@ -187,3 +187,106 @@ fn metal_is_shaded_by_the_environment_instead_of_reading_black() {
     };
     assert!(peak(&smooth_img) > peak(&rough_img) * 1.15, "a rough surface must have a wider dimmer highlight: smooth {:.1}, rough {:.1}", peak(&smooth_img), peak(&rough_img));
 }
+
+#[test]
+fn hdr_bloom_adds_a_halo_around_bright_emissive_meshes() {
+    let scene = |bloom: bool| {
+        format!(
+            r#"{{
+            "camera": {{ "fovY": 45, "position": [0, 0, 5], "lookAt": [0, 0, 0] }},
+            "background": [0.02, 0.02, 0.04, 1],
+            "post": {{ "toneMapping": "aces", "exposure": 1.0, "bloom": {{ "enabled": {bloom}, "threshold": 0.9, "intensity": 0.9, "radius": 1.4 }} }},
+            "meshes": [
+                {{ "geo": {{ "kind": "icosphere" }},
+                   "material": {{ "color": [0.1, 0.1, 0.1, 1], "emissive": [4.0, 2.0, 0.4], "emissiveIntensity": 1.5 }},
+                   "transform": {{ "scale": [0.8, 0.8, 0.8] }} }}
+            ]
+        }}"#
+        )
+    };
+    let Some((off_img, _, _)) = render(&scene(false), W, H) else { return };
+    let Some((on_img, _, _)) = render(&scene(true), W, H) else { return };
+
+    // Sample a ring just outside the sphere silhouette (center is 128,128; radius ~30px).
+    let halo_off = region_mean(&off_img, W, 166, 128, 4);
+    let halo_on = region_mean(&on_img, W, 166, 128, 4);
+    assert!(halo_on > halo_off + 12.0, "bloom must brighten the halo outside the emissive mesh: off {halo_off:.1} -> on {halo_on:.1}");
+}
+
+#[test]
+fn procedural_skybox_ibl_fog_spot_light_and_new_primitives_render() {
+    let desc = r#"{
+        "camera": { "fovY": 55, "position": [0, 1.8, 6.0], "lookAt": [0, 1.4, 0] },
+        "environment": "sunset",
+        "shadows": { "enabled": true, "mapSize": 1024, "radius": 1.8 },
+        "fog": { "mode": "exp2", "color": [0.92, 0.5, 0.28], "density": 0.025 },
+        "post": { "toneMapping": "agx", "exposure": 1.05, "msaa": 4, "bloom": { "enabled": true, "threshold": 1.0, "intensity": 0.4 }, "vignette": 0.2 },
+        "lights": [
+            { "kind": "dir", "dir": [-0.5, -0.7, -0.5], "color": [1.0, 0.8, 0.6], "intensity": 1.8 },
+            { "kind": "spot", "pos": [0, 4, 2], "dir": [0, -1, -0.5], "color": [0.4, 0.8, 1.0], "intensity": 3.0, "range": 14, "innerConeDeg": 15, "outerConeDeg": 32 }
+        ],
+        "meshes": [
+            { "geo": { "kind": "plane" }, "material": { "color": [0.5, 0.52, 0.56, 1], "rough": 0.7 },
+              "transform": { "rotEulerDeg": [-90, 0, 0], "scale": [18, 18, 1] } },
+            { "geo": { "kind": "torus" }, "material": { "color": [1.0, 0.82, 0.42, 1], "metal": 1.0, "rough": 0.14 },
+              "transform": { "pos": [-1.4, 0.8, 0], "rotEulerDeg": [35, 20, 0] } },
+            { "geo": { "kind": "capsule" }, "material": { "color": [0.85, 0.12, 0.15, 1], "clearcoat": 1.0, "clearcoatRoughness": 0.05, "rough": 0.25 },
+              "transform": { "pos": [0, 0.8, 0] } },
+            { "geo": { "kind": "cylinder" }, "material": { "color": [0.9, 0.92, 0.96, 1], "metal": 1.0, "rough": 0.08 },
+              "transform": { "pos": [1.5, 0.5, 0] } },
+            { "geo": { "kind": "cone" }, "material": { "color": [0.2, 0.75, 0.55, 1], "rough": 0.3 },
+              "transform": { "pos": [0, 0.5, -2.0] } }
+        ]
+    }"#;
+    let Some((img, draws, insts)) = render(desc, W, H) else { return };
+    assert_eq!(draws, 5);
+    assert_eq!(insts, 5);
+    // Sunset sky transitions smoothly from cooler dusk upper sky to warm golden-orange horizon.
+    let sky_top = px(&img, W, 128, 12);
+    let horizon = px(&img, W, 20, 118);
+    assert_eq!(sky_top[3], 255);
+    assert!(horizon[0] > horizon[2] + 20, "sunset horizon should be warm orange: {horizon:?}");
+    assert!(
+        (horizon[0] as i32 - horizon[2] as i32) > (sky_top[0] as i32 - sky_top[2] as i32) + 15,
+        "sunset sky must cool from horizon {horizon:?} toward zenith {sky_top:?}"
+    );
+}
+
+#[test]
+fn normal_map_perturbs_surface_shading() {
+    let ctx = match GpuContext::headless() {
+        Ok(c) => c,
+        Err(_) => return,
+    };
+    let mut r = Renderer::new(ctx.device, ctx.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let mut text = TextSystem::new();
+    // Create a slanted normal map pointing right (+X -> R=245, G=128, B=180) vs flat (128,128,255).
+    let tilted = vec![245u8, 128, 180, 255].repeat(16);
+    let render_with = |r: &mut Renderer, text: &mut TextSystem, use_normal: bool| {
+        let mut list = DisplayList::new(128.0, 128.0, Color::BLACK);
+        list.scenes_mut().set_scene_texture(5, tilted.clone(), 4, 4).unwrap();
+        let nm = if use_normal { r#","normalMap":5,"normalScale":1.5"# } else { "" };
+        list.scenes_mut().upsert_json(
+            1,
+            &format!(
+                r#"{{
+                "camera": {{ "position": [0, 0, 2.5], "lookAt": [0, 0, 0] }},
+                "lights": [
+                    {{ "kind": "dir", "dir": [-1, 0, -0.2], "color": [1, 1, 1], "intensity": 1.2 }},
+                    {{ "kind": "ambient", "color": [0.05, 0.05, 0.05], "intensity": 1.0 }}
+                ],
+                "meshes": [{{ "geo": {{ "kind": "plane" }},
+                              "material": {{ "color": [0.8, 0.8, 0.8, 1], "rough": 0.9 {nm} }},
+                              "transform": {{ "scale": [3, 3, 1] }} }}]
+            }}"#
+            ),
+        ).unwrap();
+        list.push(Item::Scene3D(Scene3DItem { scene_id: 1, rect: [0.0, 0.0, 128.0, 128.0] }));
+        r.render_to_rgba(&list, text, (128, 128), 1.0)
+    };
+    let flat = render_with(&mut r, &mut text, false);
+    let mapped = render_with(&mut r, &mut text, true);
+    let l_flat = luma(px(&flat, 128, 64, 64));
+    let l_map = luma(px(&mapped, 128, 64, 64));
+    assert!(l_map > l_flat + 20.0, "tilted normal facing light must brighten plane: flat {l_flat:.1} -> mapped {l_map:.1}");
+}

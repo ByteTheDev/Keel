@@ -15,12 +15,13 @@
 //!   remote URIs are rejected with a message naming the gap.
 //! * Images may be `data:` URIs or buffer views; PNG and JPEG decode through the `image` crate.
 //!   Other extensions (Draco, KTX2, meshopt) are rejected rather than half-loaded.
-//! * Materials: `baseColorFactor`, `metallicFactor`, `roughnessFactor`, `emissiveFactor`,
-//!   `alphaMode` (BLEND lowers the base colour's alpha; MASK is treated as BLEND) and
-//!   `doubleSided` (false → back-face culling).
-//!
-//! The camera, lights and shadow settings come from the scene description passed alongside the
-//! file; glTF cameras and `KHR_lights_punctual` are ignored.
+//! * Materials: `baseColorFactor`, `baseColorTexture`, `metallicFactor`, `roughnessFactor`,
+//!   `metallicRoughnessTexture`, `normalTexture` (`scale`), `occlusionTexture` (`strength`),
+//!   `emissiveFactor`, `emissiveTexture`, `KHR_materials_emissive_strength`,
+//!   `KHR_materials_clearcoat`, `alphaMode` (`OPAQUE`/`MASK` with `alphaCutoff`/`BLEND`), and
+//!   `doubleSided`.
+//! * Lights: `KHR_lights_punctual` directional/point/spot lights are imported when the scene
+//!   description does not supply explicit lights. Node names propagate to mesh names.
 
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -58,10 +59,11 @@ pub fn load(bytes: &[u8], desc_json: &str) -> Result<Loaded, String> {
 
     struct Prep {
         meshes: Vec<serde_json::Value>,
+        lights: Vec<serde_json::Value>,
         textures: Vec<StagedTexture>,
         triangles: usize,
     }
-    let mut prep = Prep { meshes: Vec::new(), textures: Vec::new(), triangles: 0 };
+    let mut prep = Prep { meshes: Vec::new(), lights: Vec::new(), textures: Vec::new(), triangles: 0 };
     let mut staged: HashMap<usize, u32> = HashMap::new();
     let mut tex_json: HashMap<usize, u32> = HashMap::new();
     let _ = &tex_json;
@@ -74,6 +76,12 @@ pub fn load(bytes: &[u8], desc_json: &str) -> Result<Loaded, String> {
             (0..file.nodes.len()).filter(|i| !referenced.contains(i)).collect()
         }
     };
+    let punctual_lights = file
+        .extensions
+        .as_ref()
+        .and_then(|e| e.khr_lights_punctual.as_ref())
+        .map(|k| k.lights.as_slice())
+        .unwrap_or(&[]);
     let mut stack: Vec<(usize, glam::Mat4)> = roots.into_iter().map(|i| (i, glam::Mat4::IDENTITY)).collect();
     let mut guard = 0usize;
     while let Some((index, parent)) = stack.pop() {
@@ -93,7 +101,36 @@ pub fn load(bytes: &[u8], desc_json: &str) -> Result<Loaded, String> {
                 prep.triangles += obj.1;
                 let mut mesh_json = obj.0;
                 mesh_json["transform"] = serde_json::json!({ "matrix": world.to_cols_array() });
+                if let Some(name) = node.name.as_deref().or(mesh.name.as_deref()) {
+                    mesh_json["name"] = serde_json::json!(name);
+                }
                 prep.meshes.push(mesh_json);
+            }
+        }
+        if let Some(li) = node.extensions.as_ref().and_then(|e| e.khr_lights_punctual.as_ref()).map(|l| l.light) {
+            if let Some(pl) = punctual_lights.get(li) {
+                let pos = world.transform_point3(glam::Vec3::ZERO);
+                let dir = world.transform_vector3(glam::Vec3::NEG_Z).normalize_or_zero();
+                let color = pl.color.unwrap_or([1.0, 1.0, 1.0]);
+                let intensity = pl.intensity.unwrap_or(1.0);
+                match pl.kind.as_str() {
+                    "directional" => prep.lights.push(serde_json::json!({
+                        "kind": "dir", "dir": dir.to_array(), "color": color, "intensity": intensity
+                    })),
+                    "point" => prep.lights.push(serde_json::json!({
+                        "kind": "point", "pos": pos.to_array(), "color": color, "intensity": intensity, "range": pl.range.unwrap_or(0.0)
+                    })),
+                    "spot" => {
+                        let inner = pl.spot.as_ref().and_then(|s| s.inner_cone_angle).unwrap_or(0.0).to_degrees();
+                        let outer = pl.spot.as_ref().and_then(|s| s.outer_cone_angle).unwrap_or(std::f32::consts::FRAC_PI_4).to_degrees();
+                        prep.lights.push(serde_json::json!({
+                            "kind": "spot", "pos": pos.to_array(), "dir": dir.to_array(),
+                            "color": color, "intensity": intensity, "range": pl.range.unwrap_or(0.0),
+                            "innerConeDeg": inner, "outerConeDeg": outer
+                        }));
+                    }
+                    _ => {}
+                }
             }
         }
         for child in node.children.iter().rev() {
@@ -110,6 +147,9 @@ pub fn load(bytes: &[u8], desc_json: &str) -> Result<Loaded, String> {
         serde_json::from_str(desc_json).map_err(|e| format!("glTF: the scene description is not valid JSON: {e}"))?
     };
     desc["meshes"] = serde_json::Value::Array(prep.meshes);
+    if !prep.lights.is_empty() && desc.get("lights").is_none() {
+        desc["lights"] = serde_json::Value::Array(prep.lights);
+    }
     let scene_json = serde_json::to_string(&desc).map_err(|e| e.to_string())?;
     // Parse the merged description now so a malformed result fails at load, not on the frame.
     crate::scene3d::Scene::from_json(&scene_json).map_err(|e| format!("glTF: {e}"))?;
@@ -176,6 +216,42 @@ struct File {
     buffer_views: Vec<BufferView>,
     #[serde(default)]
     buffers: Vec<BufferN>,
+    #[serde(default)]
+    extensions: Option<RootExtensions>,
+}
+
+#[derive(Deserialize, Default)]
+struct RootExtensions {
+    #[serde(default, rename = "KHR_lights_punctual")]
+    khr_lights_punctual: Option<KhrLightsPunctual>,
+}
+
+#[derive(Deserialize, Default)]
+struct KhrLightsPunctual {
+    #[serde(default)]
+    lights: Vec<PunctualLight>,
+}
+
+#[derive(Deserialize)]
+struct PunctualLight {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    color: Option<[f32; 3]>,
+    #[serde(default)]
+    intensity: Option<f32>,
+    #[serde(default)]
+    range: Option<f32>,
+    #[serde(default)]
+    spot: Option<PunctualSpot>,
+}
+
+#[derive(Deserialize)]
+struct PunctualSpot {
+    #[serde(default, rename = "innerConeAngle")]
+    inner_cone_angle: Option<f32>,
+    #[serde(default, rename = "outerConeAngle")]
+    outer_cone_angle: Option<f32>,
 }
 
 #[derive(Deserialize)]
@@ -193,6 +269,8 @@ struct SceneN {
 #[derive(Deserialize, Default)]
 struct Node {
     #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
     children: Vec<usize>,
     #[serde(default)]
     mesh: Option<usize>,
@@ -204,10 +282,25 @@ struct Node {
     rotation: Option<[f32; 4]>,
     #[serde(default)]
     scale: Option<[f32; 3]>,
+    #[serde(default)]
+    extensions: Option<NodeExtensions>,
+}
+
+#[derive(Deserialize, Default)]
+struct NodeExtensions {
+    #[serde(default, rename = "KHR_lights_punctual")]
+    khr_lights_punctual: Option<NodeLightRef>,
+}
+
+#[derive(Deserialize)]
+struct NodeLightRef {
+    light: usize,
 }
 
 #[derive(Deserialize)]
 struct MeshN {
+    #[serde(default)]
+    name: Option<String>,
     #[serde(default)]
     primitives: Vec<Primitive>,
 }
@@ -228,12 +321,44 @@ struct Primitive {
 struct MaterialN {
     #[serde(default, rename = "pbrMetallicRoughness")]
     pbr: Pbr,
+    #[serde(default, rename = "normalTexture")]
+    normal_texture: Option<NormalTextureRef>,
+    #[serde(default, rename = "occlusionTexture")]
+    occlusion_texture: Option<OcclusionTextureRef>,
+    #[serde(default, rename = "emissiveTexture")]
+    emissive_texture: Option<TextureRef>,
     #[serde(default, rename = "emissiveFactor")]
     emissive: Option<[f32; 3]>,
     #[serde(default, rename = "alphaMode")]
     alpha_mode: Option<String>,
+    #[serde(default, rename = "alphaCutoff")]
+    alpha_cutoff: Option<f32>,
     #[serde(default, rename = "doubleSided")]
     double_sided: bool,
+    #[serde(default)]
+    extensions: Option<MaterialExtensions>,
+}
+
+#[derive(Deserialize, Default)]
+struct MaterialExtensions {
+    #[serde(default, rename = "KHR_materials_emissive_strength")]
+    emissive_strength: Option<EmissiveStrengthExt>,
+    #[serde(default, rename = "KHR_materials_clearcoat")]
+    clearcoat: Option<ClearcoatExt>,
+}
+
+#[derive(Deserialize, Default)]
+struct EmissiveStrengthExt {
+    #[serde(default, rename = "emissiveStrength")]
+    emissive_strength: Option<f32>,
+}
+
+#[derive(Deserialize, Default)]
+struct ClearcoatExt {
+    #[serde(default, rename = "clearcoatFactor")]
+    clearcoat_factor: Option<f32>,
+    #[serde(default, rename = "clearcoatRoughnessFactor")]
+    clearcoat_roughness_factor: Option<f32>,
 }
 
 #[derive(Deserialize, Default)]
@@ -246,11 +371,27 @@ struct Pbr {
     roughness: Option<f32>,
     #[serde(default, rename = "baseColorTexture")]
     base_color_texture: Option<TextureRef>,
+    #[serde(default, rename = "metallicRoughnessTexture")]
+    metallic_roughness_texture: Option<TextureRef>,
 }
 
 #[derive(Deserialize)]
 struct TextureRef {
     index: usize,
+}
+
+#[derive(Deserialize)]
+struct NormalTextureRef {
+    index: usize,
+    #[serde(default)]
+    scale: Option<f32>,
+}
+
+#[derive(Deserialize)]
+struct OcclusionTextureRef {
+    index: usize,
+    #[serde(default)]
+    strength: Option<f32>,
 }
 
 #[derive(Deserialize)]
@@ -278,6 +419,7 @@ struct Accessor {
     count: usize,
     #[serde(rename = "type")]
     kind: String,
+    #[allow(dead_code)]
     #[serde(default)]
     normalized: bool,
 }
@@ -520,8 +662,33 @@ fn primitive_json(
     let material = prim.material.and_then(|m| file.materials.get(m));
     let (mut color, mut metallic, mut roughness) = ([1.0f32, 1.0, 1.0, 1.0], 1.0f32, 1.0f32);
     let mut emissive = [0.0f32; 3];
+    let mut emissive_intensity = 1.0f32;
     let mut cull = "back";
+    let mut alpha_mode: Option<&str> = None;
+    let mut alpha_cutoff = 0.5f32;
     let mut texture_id = None;
+    let mut normal_texture_id = None;
+    let mut normal_scale = 1.0f32;
+    let mut metallic_roughness_texture_id = None;
+    let mut ao_texture_id = None;
+    let mut ao_intensity = 1.0f32;
+    let mut emissive_texture_id = None;
+    let mut clearcoat = 0.0f32;
+    let mut clearcoat_roughness = 0.1f32;
+
+    let mut stage_tex = |tex_index: usize| -> Option<u32> {
+        let tex = file.textures.get(tex_index)?;
+        let image_index = tex.source?;
+        let (width, height, rgba) = images.get(image_index)?.as_ref()?;
+        let id = *staged_by_image.entry(image_index).or_insert_with(|| {
+            let id = TEXTURE_ID_BASE + image_index as u32;
+            staged.push(StagedTexture { id, rgba: rgba.clone(), width: *width, height: *height });
+            id
+        });
+        tex_json.insert(tex_index, id);
+        Some(id)
+    };
+
     if let Some(mat) = material {
         if let Some(c) = mat.pbr.base_color {
             color = c;
@@ -531,25 +698,48 @@ fn primitive_json(
         if let Some(e) = mat.emissive {
             emissive = e;
         }
-        if mat.alpha_mode.as_deref() == Some("BLEND") {
-            color[3] = color[3].min(0.999);
+        match mat.alpha_mode.as_deref() {
+            Some("BLEND") => {
+                color[3] = color[3].min(0.999);
+                alpha_mode = Some("blend");
+            }
+            Some("MASK") => {
+                alpha_mode = Some("mask");
+                alpha_cutoff = mat.alpha_cutoff.unwrap_or(0.5);
+            }
+            _ => {}
         }
         if mat.double_sided {
             cull = "none";
         }
         if let Some(tr) = &mat.pbr.base_color_texture {
-            if let Some(tex) = file.textures.get(tr.index) {
-                if let Some(image_index) = tex.source {
-                    if let Some(Some((width, height, rgba))) = images.get(image_index) {
-                        let id = *staged_by_image.entry(image_index).or_insert_with(|| {
-                            let id = TEXTURE_ID_BASE + image_index as u32;
-                            staged.push(StagedTexture { id, rgba: rgba.clone(), width: *width, height: *height });
-                            id
-                        });
-                        tex_json.insert(tr.index, id);
-                        texture_id = Some(id);
-                    }
-                }
+            texture_id = stage_tex(tr.index);
+        }
+        if let Some(tr) = &mat.pbr.metallic_roughness_texture {
+            metallic_roughness_texture_id = stage_tex(tr.index);
+        }
+        if let Some(nr) = &mat.normal_texture {
+            normal_texture_id = stage_tex(nr.index);
+            if let Some(s) = nr.scale {
+                normal_scale = s;
+            }
+        }
+        if let Some(or) = &mat.occlusion_texture {
+            ao_texture_id = stage_tex(or.index);
+            if let Some(s) = or.strength {
+                ao_intensity = s;
+            }
+        }
+        if let Some(er) = &mat.emissive_texture {
+            emissive_texture_id = stage_tex(er.index);
+        }
+        if let Some(ext) = &mat.extensions {
+            if let Some(es) = &ext.emissive_strength {
+                emissive_intensity = es.emissive_strength.unwrap_or(1.0);
+            }
+            if let Some(cc) = &ext.clearcoat {
+                clearcoat = cc.clearcoat_factor.unwrap_or(0.0);
+                clearcoat_roughness = cc.clearcoat_roughness_factor.unwrap_or(0.1);
             }
         }
     }
@@ -569,10 +759,35 @@ fn primitive_json(
         "metal": metallic,
         "rough": roughness,
         "emissive": emissive,
+        "emissiveIntensity": emissive_intensity,
         "cull": cull,
     });
+    if let Some(mode) = alpha_mode {
+        material_json["alphaMode"] = serde_json::json!(mode);
+        if mode == "mask" {
+            material_json["alphaCutoff"] = serde_json::json!(alpha_cutoff);
+        }
+    }
     if let Some(id) = texture_id {
         material_json["textureId"] = serde_json::json!(id);
+    }
+    if let Some(id) = normal_texture_id {
+        material_json["normalTextureId"] = serde_json::json!(id);
+        material_json["normalScale"] = serde_json::json!(normal_scale);
+    }
+    if let Some(id) = metallic_roughness_texture_id {
+        material_json["metallicRoughnessTextureId"] = serde_json::json!(id);
+    }
+    if let Some(id) = ao_texture_id {
+        material_json["aoTextureId"] = serde_json::json!(id);
+        material_json["aoIntensity"] = serde_json::json!(ao_intensity);
+    }
+    if let Some(id) = emissive_texture_id {
+        material_json["emissiveTextureId"] = serde_json::json!(id);
+    }
+    if clearcoat > 0.0 {
+        material_json["clearcoat"] = serde_json::json!(clearcoat);
+        material_json["clearcoatRoughness"] = serde_json::json!(clearcoat_roughness);
     }
     Ok((serde_json::json!({ "geo": geo, "material": material_json }), indices.len() / 3))
 }
@@ -723,7 +938,7 @@ mod tests {
         assert_eq!(mesh.material.roughness, 0.25);
         assert!((mesh.material.base_color[0] - 0.8).abs() < 1e-6 && (mesh.material.base_color[1] - 0.2).abs() < 1e-6);
         assert_eq!(mesh.material.texture_id, Some(TEXTURE_ID_BASE));
-        let crate::scene3d::Geometry::Tris { verts, indices } = &mesh.geometry else { panic!("want tris") };
+        let crate::scene3d::Geometry::Tris { verts, indices, .. } = &mesh.geometry else { panic!("want tris") };
         assert_eq!((verts.len(), indices.len()), (4, 6));
         assert!((verts[1].pos[0] - 1.0).abs() < 1e-6);
         assert!((verts[2].uv[1] - 1.0).abs() < 1e-6);
