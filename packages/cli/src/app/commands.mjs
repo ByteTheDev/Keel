@@ -158,11 +158,15 @@ export async function pack(dir, opts = {}) {
     });
     stage(project, executable);
     const zipPath = path.join(path.dirname(appDir), `${project.name}-${version}-${target.key}.zip`);
-    // --keepParent semantics: notarytool expects the .app folder itself inside the zip.
-    await writeFile(zipPath, await zipDirectory(appDir, path.basename(appDir)));
+    const writeZip = async () => {
+      // --keepParent semantics: notarytool expects the .app folder itself inside the zip.
+      await writeFile(zipPath, await zipDirectory(appDir, path.basename(appDir)));
+    };
+    if (!opts.sign) await writeZip();
     ok(`packaged ${path.relative(process.cwd(), appDir)} (${(statSync(executable).size / 1048576).toFixed(1)} MB standalone binary, zipped for distribution)`);
     return finishPack({
       project, version, out: appDir, artifacts: [zipPath], signFiles: [appDir],
+      afterSign: writeZip,
       notarize: { app: appDir, zip: zipPath },
     }, opts);
   }
@@ -257,6 +261,7 @@ async function finishPack(pack, opts) {
       info(`signing ${path.basename(file)}`);
       await signArtifact(file, command);
     }
+    if (pack.afterSign) await pack.afterSign();
     if (pack.notarize && process.env.APPLE_ID) {
       await notarizeArtifact(pack.notarize.zip, { app: pack.notarize.app, zip: pack.notarize.zip });
     }

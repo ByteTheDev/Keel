@@ -108,6 +108,9 @@ const settleCanvas = () => {};
 const ImageData = _HeadlessDomDisabled;
 const reconcileStrong = () => {};
 const nodesFreed = () => {};
+const deliverScrollEvents = () => {};
+const Animation = _HeadlessDomDisabled;
+const KeyframeEffect = _HeadlessDomDisabled;
 "#;
 
 /// Initialization profile controlling which JavaScript preludes and subsystems are loaded.
@@ -136,6 +139,8 @@ pub struct JsRuntime {
     pub engine: Rc<RefCell<Engine>>,
     pub host: Rc<RefCell<DomHost>>,
     js: Box<dyn JsEngine>,
+    /// When the script-visible heap figures were last counted.
+    memory_stats_at: Option<f64>,
     /// Uncaught errors and diagnostics collected since the last `take_errors`.
     errors: Vec<String>,
     /// Wall-clock budget armed around every task (script eval, timer, rAF callback, microtask
@@ -231,7 +236,7 @@ impl JsRuntime {
             js.add_module("rendrix/jsx-dev-runtime", JSX_RUNTIME_JS.to_string());
         }
         crate::node_builtins::register_node_builtins(&mut *js);
-        Ok(JsRuntime { engine, host, js, errors: Vec::new(), task_budget, workers: WorkerRegistry::new() })
+        Ok(JsRuntime { engine, host, js, memory_stats_at: None, errors: Vec::new(), task_budget, workers: WorkerRegistry::new() })
     }
 
     /// Register a bundler-emitted source map for the module under `name`, so error stacks that
@@ -446,8 +451,12 @@ impl JsRuntime {
         if do_gc {
             self.js.collect_garbage();
         }
-        self.host.borrow_mut().cached_memory_stats = self.js.memory_stats_json();
         let now = self.host.borrow().now_ms();
+        // Counting walks the whole heap, so an app that ticks often reads figures up to a second old.
+        if do_gc || self.memory_stats_at.is_none_or(|at| now - at >= 1000.0) {
+            self.memory_stats_at = Some(now);
+            self.host.borrow_mut().cached_memory_stats = self.js.memory_stats_json();
+        }
         let due = self.host.borrow_mut().take_due_timers(now);
         for id in due {
             self.call("__rendrix_timer", vec![Val::Num(id as f64)]);
@@ -755,6 +764,12 @@ impl JsRuntime {
     /// idle frame costs one cheap call that early-returns when no observers exist.
     pub fn after_layout(&mut self) {
         self.call("__rendrix_checkObservers", vec![]);
+        self.finish_task();
+    }
+
+    /// Dispatch pending `scroll` events for containers whose scroll offset changed.
+    pub fn flush_scroll_events(&mut self) {
+        self.call("__rendrix_deliverScroll", vec![]);
         self.finish_task();
     }
 

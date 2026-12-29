@@ -1384,8 +1384,15 @@ impl<'a> Painter<'a> {
                 // The raster is cached by markup + size; DOM or layout changes re-rasterize.
                 if engine.doc.tag(tag) == Some("svg") {
                     if content_w > 0.0 && content_h > 0.0 {
-                        let html = engine.doc.outer_html(tag);
-                        let (tw, th) = (content_w.round().clamp(1.0, 2048.0) as u32, content_h.round().clamp(1.0, 2048.0) as u32);
+                        let mut html = engine.doc.outer_html(tag);
+                        // The rasterizer has no cascade: hand it the element's own colour.
+                        if html.contains("currentColor") {
+                            let c = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+                            let color = format!("#{:02x}{:02x}{:02x}{:02x}", c(style.color.r), c(style.color.g), c(style.color.b), c(style.color.a));
+                            html = html.replace("currentColor", &color);
+                        }
+                        let px = |v: f32| (v * engine.scale).round().clamp(1.0, 2048.0) as u32;
+                        let (tw, th) = (px(content_w), px(content_h));
                         if let Some(img) = engine.inline_svg_entry(tag, &html, tw, th) {
                             let radii = resolve_radii(style, b.width, b.height);
                             self.list.push(Item::Image(ImageItem { image: img.id, rect: [content_x, content_y, content_w, content_h], radii, uv: [0.0, 0.0, 1.0, 1.0] }));
@@ -1538,15 +1545,88 @@ impl<'a> Painter<'a> {
         }
 
         // Stacking: negative z, in-flow, positioned/z=0, positive z.
+        // Out-of-flow boxes are appended to their containing block's `children` by the box builder,
+        // so when any child is out of flow we break equal-(group, z) ties by DOM tree order
+        // (CSS 2.1 Appendix E) instead of the box-tree child index.
         let mut order: Vec<(i32, i32, usize)> = Vec::with_capacity(node.children.len());
+        let mut has_out_of_flow = false;
         for (i, c) in node.children.iter().enumerate() {
             let cs = &c.style;
+            if cs.is_out_of_flow() {
+                has_out_of_flow = true;
+            }
             let positioned = cs.position != rendrix_css::Position::Static || cs.creates_stacking_context() || (c.id & ANON == 0 && engine.effect(c.id as NodeId).is_some());
             let z = if positioned { cs.z_index.unwrap_or(0) } else { 0 };
             let group = if !positioned { 1 } else if z < 0 { 0 } else if z == 0 { 2 } else { 3 };
             order.push((group, if group == 0 || group == 3 { z } else { 0 }, i));
         }
-        order.sort();
+        if has_out_of_flow && order.len() > 1 {
+            let mut sibling_pos: std::collections::HashMap<NodeId, u32> = std::collections::HashMap::new();
+            let mut indexed_parents: std::collections::HashSet<NodeId> = std::collections::HashSet::new();
+            let doc = &engine.doc;
+            let origin_of = |box_id: u64| -> (NodeId, u8) {
+                if box_id & ANON == 0 {
+                    (box_id as NodeId, 1)
+                } else {
+                    let parent = ((box_id & !ANON) >> 8) as NodeId;
+                    let slot = (box_id & 0xff) as u8;
+                    let rank = if slot == 250 { 0 } else if slot == 251 { 2 } else { 1 };
+                    (parent, rank)
+                }
+            };
+            order.sort_by(|&(ga, za, ia), &(gb, zb, ib)| {
+                ga.cmp(&gb).then_with(|| za.cmp(&zb)).then_with(|| {
+                    let (na, ra) = origin_of(node.children[ia].id);
+                    let (nb, rb) = origin_of(node.children[ib].id);
+                    if na == nb {
+                        return ra.cmp(&rb).then_with(|| ia.cmp(&ib));
+                    }
+                    if !doc.is_alive(na) || !doc.is_alive(nb) {
+                        return ia.cmp(&ib);
+                    }
+                    let mut path_a = Vec::with_capacity(8);
+                    let mut cur = Some(na);
+                    while let Some(id) = cur {
+                        path_a.push(id);
+                        cur = doc.parent(id);
+                    }
+                    let mut path_b = Vec::with_capacity(8);
+                    let mut cur = Some(nb);
+                    while let Some(id) = cur {
+                        path_b.push(id);
+                        cur = doc.parent(id);
+                    }
+                    path_a.reverse();
+                    path_b.reverse();
+                    let mut common = 0;
+                    let limit = path_a.len().min(path_b.len());
+                    while common < limit && path_a[common] == path_b[common] {
+                        common += 1;
+                    }
+                    if common == 0 {
+                        return ia.cmp(&ib);
+                    }
+                    if common == path_a.len() {
+                        // `na` is an ancestor of `nb`: element / ::before precedes descendants, ::after follows.
+                        return if ra == 2 { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Less };
+                    }
+                    if common == path_b.len() {
+                        return if rb == 2 { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater };
+                    }
+                    let lca = path_a[common - 1];
+                    if indexed_parents.insert(lca) {
+                        for (pos, ch) in doc.children(lca).enumerate() {
+                            sibling_pos.insert(ch, pos as u32);
+                        }
+                    }
+                    let pa = sibling_pos.get(&path_a[common]).copied().unwrap_or(u32::MAX);
+                    let pb = sibling_pos.get(&path_b[common]).copied().unwrap_or(u32::MAX);
+                    pa.cmp(&pb).then_with(|| ia.cmp(&ib))
+                })
+            });
+        } else {
+            order.sort();
+        }
         let merges = rendrix_css::liquid_glass(&style.backdrop_filter).is_some_and(|g| g.merge.is_some());
         let outer = std::mem::replace(&mut self.in_glass, merges);
         for (_, _, i) in order {

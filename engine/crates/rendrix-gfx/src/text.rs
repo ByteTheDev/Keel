@@ -1333,8 +1333,13 @@ impl TextSystem {
         let idx = byte - p.line_starts[line];
         let Some(buffer) = p.buffer.as_ref() else { return (0.0, 0.0, fallback_h) };
         let mut best: Option<(f32, f32, f32)> = None;
+        // The empty line after a final newline has no run of its own: it is the one below the last.
+        let mut below = 0.0;
         for run in buffer.layout_runs() {
             if run.line_i != line {
+                if run.line_i < line {
+                    below = run.line_top + run.line_height;
+                }
                 continue;
             }
             let mut x = None;
@@ -1351,7 +1356,7 @@ impl TextSystem {
                 break;
             }
         }
-        best.unwrap_or((0.0, 0.0, fallback_h))
+        best.unwrap_or((0.0, below, fallback_h))
     }
 
     /// Byte offset nearest to a point inside the paragraph.
@@ -2081,6 +2086,23 @@ mod tests {
         let rects = t.selection_rects(&c, None, 1, 4);
         assert_eq!(rects.len(), 1);
         assert!(rects[0][0] > 0.0 && rects[0][2] > 0.0);
+    }
+
+    /// Return at the end of a text area: the caret goes down to the new line, though it has no glyphs.
+    #[test]
+    fn caret_after_a_final_newline_is_on_the_new_line() {
+        let mut t = TextSystem::new();
+        let mut c = content("ab\n", 20.0);
+        let mut style = (*c.container).clone();
+        style.white_space = rendrix_css::WhiteSpace::PreWrap;
+        let style = Arc::new(style);
+        c = InlineContent::new(vec![InlineRun { text: "ab\n".into(), style: style.clone(), node: 1, is_break: false }], style.clone());
+        let (_, y1, h) = t.caret(&c, Some(400.0), 1);
+        let (x, y2, _) = t.caret(&c, Some(400.0), 3);
+        assert!(x < 1.0 && (y2 - y1 - h).abs() < 1.0, "x {x}, first line {y1}, new line {y2}, height {h}");
+        let two = InlineContent::new(vec![InlineRun { text: "ab\n\ncd".into(), style: style.clone(), node: 1, is_break: false }], style);
+        let (_, y, _) = t.caret(&two, Some(400.0), 3);
+        assert!((y - y1 - h).abs() < 1.0, "an empty line in between: {y}");
     }
 
     #[test]
