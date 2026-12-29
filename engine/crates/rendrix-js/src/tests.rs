@@ -2028,6 +2028,71 @@ fn scene3d_gpu_host_preserves_full_pbr_incremental_updates_and_raycasting() {
     assert_eq!(s(&mut r, "hitAfter[0].name + ',' + hitAfter[1].name"), "hero,cap", "hits sorted front-to-back");
 }
 
+#[test]
+fn scene3d_hierarchy_animations_morphs_hdri_custom_shader_and_particles() {
+    let mut r = rt("<canvas id=c data-3d width=320 height=240></canvas>");
+    let canvas_id = r.engine.borrow().doc.get_element_by_id("c").unwrap() as u64;
+    run(
+        &mut r,
+        r##"
+        // Synthesize a tiny valid 4x2 Radiance RGBE .hdr buffer in JS.
+        const hdrHeader = "#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 2 +X 4\n";
+        const hdrBytes = new Uint8Array(hdrHeader.length + 4 * 2 * 4);
+        for (let i = 0; i < hdrHeader.length; i++) hdrBytes[i] = hdrHeader.charCodeAt(i);
+        for (let i = hdrHeader.length; i < hdrBytes.length; i += 4) {
+            hdrBytes[i] = 200; hdrBytes[i + 1] = 160; hdrBytes[i + 2] = 90; hdrBytes[i + 3] = 129;
+        }
+        RendrixScene.setHdri(3, hdrBytes);
+        RendrixScene.registerShader(7, "fn fs_custom(in: VSOut, front_facing: bool) -> vec4<f32> { return vec4<f32>(mesh.user_u[0].rgb, 1.0); }");
+
+        globalThis.sc = RendrixScene.createScene('c', {
+            camera: { fovY: 45, position: [0, 1, 6], lookAt: [0, 0, 0] },
+            environment: { hdriId: 3, intensity: 1.2, skybox: true, rotationDeg: 45 },
+            shadows: { enabled: true, cascades: 3, spot: true },
+            post: { toneMapping: 'aces', ssao: { enabled: true, radius: 0.5, intensity: 1.3 } },
+            meshes: [
+                { name: 'rig', geo: { kind: 'empty' }, transform: { pos: [0, 0, 0] } },
+                { name: 'glass', parent: 0, geo: { kind: 'sphere' },
+                  material: { color: [1, 1, 1, 1], transmission: 0.9, ior: 1.52, thickness: 0.8, attenuationColor: [0.8, 0.95, 1.0], shaderId: 7, shaderUniforms: [[0.2, 0.8, 1.0, 1.0]] },
+                  transform: { pos: [1, 0, 0] } }
+            ],
+            animations: [
+                { name: 'move_rig', channels: [{ targetMesh: 0, path: 'translation', times: [0, 1], values: [0, 0, 0, 2, 0, 0] }] }
+            ]
+        });
+        globalThis.groupIdx = sc.addGroup({ name: 'extra_group', pos: [0, 2, 0] });
+        sc.setMeshParent(1, 0);
+        sc.setTime(1.5);
+        globalThis.clips = sc.getAnimations();
+        sc.playAnimation('move_rig', { loop: true, speed: 1.0 });
+        globalThis.stepped = sc.stepAnimations(0.5);
+
+        globalThis.ps = Rendrix3D.createParticleSystem(sc, { origin: [0, 0, 0], rate: 50, maxCount: 40, prewarm: 0.5 });
+        ps.burst(5);
+        ps.update(0.05);
+        "##,
+    );
+    let e = r.engine.borrow();
+    let store = e.display_list().scenes.as_ref().unwrap();
+    assert!(store.has_hdri(3), "HDRI cubemap must be staged in SceneStore");
+    let scene = store.get(canvas_id).expect("GPU scene stored");
+    assert_eq!(scene.environment.hdri_id, Some(3));
+    assert_eq!(scene.shadows.cascades, 3);
+    assert!(scene.shadows.spot);
+    assert!(scene.post.ssao_enabled);
+    assert!((scene.time - 2.0).abs() < 1e-4, "setTime(1.5) + stepAnimations(0.5) should advance scene.time to 2.0, got {}", scene.time);
+    assert_eq!(scene.meshes[1].parent, Some(0));
+    assert!((scene.meshes[1].material.transmission - 0.9).abs() < 1e-4);
+    assert_eq!(scene.meshes[1].material.shader_id, Some(7));
+    // After stepping 0.5s of [0 -> 2], rig pos.x should be ~1.0!
+    assert!((scene.meshes[0].local_pos.x - 1.0).abs() < 1e-3, "animation should have moved rig to x=1.0, got {}", scene.meshes[0].local_pos.x);
+    drop(e);
+    assert_eq!(s(&mut r, "clips.length"), "1");
+    assert_eq!(s(&mut r, "clips[0].name"), "move_rig");
+    assert_eq!(s(&mut r, "stepped"), "true");
+    assert_eq!(s(&mut r, "ps.count > 0"), "true", "particle system should emit live particles");
+}
+
 // ----- notifications, global shortcuts, tray -----------------------------------------------------
 
 use crate::desktop::{DesktopEvent, NotificationEventKind};

@@ -29,6 +29,25 @@ RendrixScene.setTexture(4, metalTex.albedo, metalTex.width, metalTex.height);
 RendrixScene.setTexture(5, metalTex.normal, metalTex.width, metalTex.height);
 RendrixScene.setTexture(6, metalTex.metallicRoughness, metalTex.width, metalTex.height);
 
+// Register a custom WGSL holographic shader for the floating energy core.
+RendrixScene.registerShader(
+  1,
+  `
+fn fs_custom(in: VSOut, front_facing: bool) -> vec4<f32> {
+    var n = normalize(in.normal);
+    if (!front_facing) { n = -n; }
+    let v = normalize(frame.cam_pos.xyz - in.world);
+    let fresnel = pow(1.0 - max(dot(n, v), 0.0), 2.4);
+    let t = frame.cam_pos.w;
+    let band = 0.5 + 0.5 * sin(in.world.y * 14.0 - t * 4.0);
+    let base = mesh.user_u[0].rgb;
+    let rim = mesh.user_u[1].rgb;
+    let col = mix(base * (0.45 + 0.55 * band), rim * 2.4, fresnel);
+    return vec4<f32>(apply_fog(col, in.world), 1.0);
+}
+`,
+);
+
 // Build 32 instanced floating satellites drawn in a single GPU draw call.
 const ORBIT_COUNT = 32;
 function makeSatellites(time: number): RendrixSceneTransform[] {
@@ -49,13 +68,14 @@ function makeSatellites(time: number): RendrixSceneTransform[] {
 const desc: RendrixSceneDesc = {
   camera: { fovY: 42, near: 0.1, far: 160, position: [4.6, 2.7, 6.2], lookAt: [0, 1.0, 0] },
   environment: "daylight",
-  shadows: { enabled: true, mapSize: 2048, bias: 0.0012, radius: 1.8, point: true },
+  shadows: { enabled: true, cascades: 3, mapSize: 2048, bias: 0.0012, radius: 1.8, point: true, spot: true },
   fog: { mode: "exp2", color: [0.68, 0.82, 0.96], density: 0.013 },
   post: {
     toneMapping: "aces",
     exposure: 0.94,
     msaa: 4,
     bloom: { enabled: true, threshold: 1.25, intensity: 0.36, radius: 1.15 },
+    ssao: { enabled: true, radius: 0.48, intensity: 1.1, bias: 0.025 },
     vignette: 0.24,
     saturation: 1.08,
     contrast: 1.04,
@@ -89,7 +109,13 @@ const desc: RendrixSceneDesc = {
       transform: { pos: [0, 0.18, 0] },
     },
     {
+      name: "Centerpiece Rig",
+      geo: { kind: "empty" },
+      transform: { pos: [0, 1.45, 0] },
+    },
+    {
       name: "Brushed Gold Torus",
+      parent: 2,
       geo: { kind: "torus", radius: 0.92, tube: 0.22, rings: 32, segments: 64 },
       material: {
         color: [1.0, 0.86, 0.55, 1],
@@ -101,20 +127,22 @@ const desc: RendrixSceneDesc = {
         rough: 0.24,
         cull: "back",
       },
-      transform: { pos: [0, 1.45, 0], rotEulerDeg: [28, 0, 15] },
+      transform: { pos: [0, 0, 0], rotEulerDeg: [28, 0, 15] },
     },
     {
-      name: "Energy Core Crystal",
-      geo: { kind: "icosphere", subdivisions: 1 },
+      name: "Holographic Energy Core",
+      parent: 2,
+      geo: { kind: "icosphere", subdivisions: 2 },
       material: {
         color: [0.45, 0.9, 1.0, 1],
-        metal: 0.2,
-        rough: 0.12,
-        emissive: [0.35, 1.45, 2.8],
-        emissiveIntensity: 1.2,
+        shaderId: 1,
+        shaderUniforms: [
+          [0.14, 0.55, 1.15, 1.0],
+          [0.45, 1.35, 2.2, 1.0],
+        ],
         cull: "back",
       },
-      transform: { pos: [0, 1.45, 0], scale: 0.68 },
+      transform: { pos: [0, 0, 0], scale: 0.62 },
     },
     {
       name: "Clearcoat Crimson Sphere",
@@ -134,6 +162,23 @@ const desc: RendrixSceneDesc = {
       geo: { kind: "capsule", radius: 0.36, length: 0.9, segments: 36 },
       material: { color: [0.92, 0.94, 0.98, 1], metal: 1.0, rough: 0.06, cull: "back" },
       transform: { pos: [2.25, 0.82, -0.55], rotEulerDeg: [0, 0, -10] },
+    },
+    {
+      name: "Refractive Crystal Orb",
+      geo: { kind: "sphere" },
+      material: {
+        color: [0.92, 0.98, 1.0, 1],
+        metal: 0.0,
+        rough: 0.05,
+        transmission: 0.92,
+        ior: 1.52,
+        thickness: 1.15,
+        attenuationColor: [0.72, 0.94, 1.0],
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.03,
+        cull: "back",
+      },
+      transform: { pos: [1.65, 0.64, 1.75], scale: 1.28 },
     },
     {
       name: "Emerald Glass Cone",
@@ -165,6 +210,23 @@ fit();
 addEventListener("resize", fit);
 
 const scene = RendrixScene.createScene(canvas, desc);
+const sparks = Rendrix3D.createParticleSystem(scene, {
+  name: "Core Sparks",
+  origin: [0, 1.35, 0],
+  velocity: [0, 0.85, 0],
+  gravity: [0, -0.18, 0],
+  spread: 0.42,
+  spawnRadius: 0.55,
+  rate: 22,
+  maxCount: 72,
+  size: 0.055,
+  lifeMin: 1.2,
+  lifeMax: 2.6,
+  color: [0.65, 0.95, 1.0, 1.0],
+  emissive: [0.45, 1.35, 2.4],
+  emissiveIntensity: 1.5,
+  prewarm: 1.6,
+});
 const orbit = Rendrix3D.createOrbitController(scene, canvas, {
   target: [0, 1.05, 0],
   autoRotateSpeed: (14 * Math.PI) / 180,
@@ -198,7 +260,7 @@ speedInput.addEventListener("input", () => {
 bloomInput.addEventListener("change", () => {
   scene.setPost({
     ...(desc.post as object),
-    bloom: { enabled: bloomInput.checked, threshold: 1.0, intensity: 0.48, radius: 1.15 },
+    bloom: { enabled: bloomInput.checked, threshold: 1.25, intensity: 0.36, radius: 1.15 },
   });
 });
 
@@ -224,9 +286,12 @@ function frame(now: number): void {
 
   // Ultra-fast incremental GPU updates (zero geometry rebuild or buffer re-upload).
   orbit.update(dt);
-  scene.setMeshTransform(2, { pos: [0, 1.45 + Math.sin(t * 1.4) * 0.08, 0], rotEulerDeg: [28 + Math.sin(t) * 10, t * 34, 15] });
-  scene.setMeshTransform(3, { pos: [0, 1.45 + Math.cos(t * 1.8) * 0.1, 0], rotEulerDeg: [t * 25, -t * 50, t * 18], scale: 0.68 });
-  scene.setInstances(7, makeSatellites(t));
+  scene.setTime(t);
+  scene.setMeshTransform(2, { pos: [0, 1.45 + Math.sin(t * 1.4) * 0.08, 0] });
+  scene.setMeshTransform(3, { pos: [0, 0, 0], rotEulerDeg: [28 + Math.sin(t) * 10, t * 34, 15] });
+  scene.setMeshTransform(4, { pos: [0, 0, 0], rotEulerDeg: [t * 25, -t * 50, t * 18], scale: 0.62 });
+  scene.setInstances(9, makeSatellites(t));
+  sparks.update(dt);
 
   requestAnimationFrame(frame);
 }

@@ -586,11 +586,14 @@ export interface RendrixSceneCamera {
 }
 
 export interface RendrixSceneGeo {
-  kind: "box" | "cube" | "plane" | "quad" | "sphere" | "ball" | "cylinder" | "cone" | "torus" | "capsule" | "icosphere" | "tris" | "triangles";
+  kind: "empty" | "group" | "box" | "cube" | "plane" | "quad" | "sphere" | "ball" | "cylinder" | "cone" | "torus" | "capsule" | "icosphere" | "tris" | "triangles";
   size?: number | [number] | [number, number] | [number, number, number];
   verts?: number[] | [number, number, number][];
   normals?: number[];
   uvs?: number[];
+  joints?: number[];
+  weights?: number[];
+  morphTargets?: { deltaPos: number[]; deltaNormal?: number[] }[];
   indices?: number[];
   segments?: number;
   rings?: number;
@@ -635,6 +638,18 @@ export interface RendrixSceneMaterial {
   castShadow?: boolean;
   receiveShadow?: boolean;
   unlit?: boolean;
+  /** Physical glass transmission factor (0..1). */
+  transmission?: number;
+  /** Index of refraction for physical glass (default 1.5). */
+  ior?: number;
+  /** Volume thickness for refraction offset & Beer-Lambert absorption. */
+  thickness?: number;
+  /** Volume attenuation/absorption tint color. */
+  attenuationColor?: [number, number, number] | string;
+  /** Custom WGSL shader ID registered via `RendrixScene.registerShader`. */
+  shaderId?: number;
+  /** Up to 4 custom `vec4<f32>` uniforms exposed as `mesh.user_u[0..3]` in WGSL. */
+  shaderUniforms?: [number, number, number, number][];
 }
 
 export interface RendrixSceneTransform {
@@ -650,9 +665,38 @@ export interface RendrixSceneMesh {
   name?: string;
   geo: RendrixSceneGeo;
   material?: RendrixSceneMaterial;
+  parent?: number;
+  skin?: number;
+  morphWeights?: number[];
   transform?: RendrixSceneTransform;
   instances?: RendrixSceneTransform[];
   visible?: boolean;
+}
+
+export interface RendrixSceneSkin {
+  joints: number[];
+  inverseBindMatrices?: number[][];
+}
+
+export interface RendrixSceneAnimChannel {
+  targetMesh: number;
+  path: "translation" | "rotation" | "scale" | "weights";
+  interpolation?: "linear" | "step" | "cubicspline";
+  times: number[];
+  values: number[];
+}
+
+export interface RendrixSceneAnimationClip {
+  name?: string;
+  duration?: number;
+  channels: RendrixSceneAnimChannel[];
+}
+
+export interface RendrixSceneAnimationInfo {
+  index: number;
+  name: string;
+  duration: number;
+  channels: number;
 }
 
 export interface RendrixSceneLight {
@@ -682,6 +726,10 @@ export interface RendrixSceneEnvironmentConfig {
   sunColor?: [number, number, number] | string;
   sunIntensity?: number;
   skybox?: boolean;
+  /** PMREM HDRI cubemap ID loaded via `RendrixScene.setHdri`. */
+  hdriId?: number;
+  /** Environment Y-axis rotation in degrees. */
+  rotationDeg?: number;
 }
 
 export interface RendrixSceneShadowsConfig {
@@ -689,7 +737,10 @@ export interface RendrixSceneShadowsConfig {
   mapSize?: number;
   bias?: number;
   radius?: number;
+  /** Number of directional shadow map cascades (1..=3). */
+  cascades?: 1 | 2 | 3;
   point?: boolean;
+  spot?: boolean;
 }
 
 export interface RendrixSceneFogConfig {
@@ -707,12 +758,20 @@ export interface RendrixSceneBloomConfig {
   radius?: number;
 }
 
+export interface RendrixSceneSsaoConfig {
+  enabled?: boolean;
+  radius?: number;
+  intensity?: number;
+  bias?: number;
+}
+
 export interface RendrixScenePostConfig {
   toneMapping?: "none" | "aces" | "agx" | "reinhard";
   exposure?: number;
   msaa?: 1 | 4;
   srgb?: boolean;
   bloom?: boolean | RendrixSceneBloomConfig;
+  ssao?: boolean | RendrixSceneSsaoConfig;
   vignette?: number;
   saturation?: number;
   contrast?: number;
@@ -722,6 +781,8 @@ export interface RendrixSceneDesc {
   camera?: RendrixSceneCamera;
   meshes?: RendrixSceneMesh[];
   lights?: RendrixSceneLight[];
+  skins?: RendrixSceneSkin[];
+  animations?: RendrixSceneAnimationClip[];
   background?: [number, number, number, number] | string;
   shadows?: boolean | RendrixSceneShadowsConfig;
   environment?: boolean | RendrixSceneEnvironmentPreset | RendrixSceneEnvironmentConfig;
@@ -743,8 +804,15 @@ export interface RendrixBoxOptions {
   emissiveMap?: number;
   clearcoat?: number;
   clearcoatRoughness?: number;
+  transmission?: number;
+  ior?: number;
+  thickness?: number;
+  attenuationColor?: [number, number, number] | string;
+  shaderId?: number;
+  shaderUniforms?: [number, number, number, number][];
   uvScale?: number | [number, number];
   material?: RendrixSceneMaterial;
+  parent?: number;
   pos?: [number, number, number];
   position?: [number, number, number];
   rot?: [number, number, number];
@@ -787,6 +855,7 @@ export interface RendrixSceneHandle {
   setPost(post: boolean | RendrixScenePostConfig): this;
   setFog(fog: false | RendrixSceneFogConfig): this;
   addMesh(mesh: RendrixSceneMesh): number;
+  addGroup(opts?: RendrixBoxOptions): number;
   addBox(opts?: RendrixBoxOptions): number;
   addPlane(opts?: RendrixBoxOptions): number;
   addSphere(opts?: RendrixBoxOptions): number;
@@ -796,6 +865,13 @@ export interface RendrixSceneHandle {
   addCapsule(opts?: RendrixBoxOptions): number;
   addIcosphere(opts?: RendrixBoxOptions): number;
   addGltf(src: string, transform?: RendrixSceneTransform): number[];
+  setMeshParent(index: number, parent: number | null): this;
+  setMorphWeights(index: number, weights: number[]): this;
+  playAnimation(clip: string | number, opts?: { loop?: boolean; looping?: boolean; speed?: number }): number;
+  stopAnimation(clipIndex?: number | null): this;
+  stepAnimations(dt: number): boolean;
+  getAnimations(): RendrixSceneAnimationInfo[];
+  setTime(seconds: number): this;
   raycast(origin: [number, number, number], dir: [number, number, number]): RendrixRaycastHit[];
   raycastScreen(x: number, y: number, isClientCoords?: boolean): RendrixRaycastHit[];
   remove(): void;
@@ -851,11 +927,50 @@ export interface RendrixProceduralTextureOptions {
   bumpStrength?: number;
 }
 
+export interface RendrixParticleSystemOptions {
+  name?: string;
+  maxCount?: number;
+  origin?: [number, number, number];
+  pos?: [number, number, number];
+  velocity?: [number, number, number];
+  gravity?: [number, number, number];
+  spread?: number;
+  rate?: number;
+  lifeMin?: number;
+  lifeMax?: number;
+  size?: number;
+  endScale?: number;
+  spin?: number;
+  spawnRadius?: number;
+  geo?: RendrixSceneGeo;
+  material?: RendrixSceneMaterial;
+  color?: RendrixSceneMaterial["color"];
+  emissive?: RendrixSceneMaterial["emissive"];
+  emissiveIntensity?: number;
+  unlit?: boolean;
+  seed?: number;
+  prewarm?: number;
+}
+
+export interface RendrixParticleSystem {
+  readonly meshIndex: number;
+  readonly count: number;
+  setOrigin(pos: [number, number, number]): void;
+  burst(count?: number): void;
+  update(dt?: number): void;
+  clear(): void;
+  dispose(): void;
+}
+
 declare global {
   const RendrixScene: {
     setTexture(id: number, data: Uint8Array | Uint8ClampedArray | number[] | string, width: number, height: number): void;
     setTextureFromCanvas(id: number, canvas: HTMLCanvasElement | string): void;
     deleteTexture(id: number): void;
+    setHdri(id: number, srcOrBytes: string | Uint8Array): void;
+    deleteHdri(id: number): void;
+    registerShader(id: number, wgsl: string): void;
+    deleteShader(id: number): void;
     createScene(target: HTMLCanvasElement | Element | string, desc?: RendrixSceneDesc): RendrixSceneHandle;
     getScene(target: HTMLCanvasElement | Element | string): RendrixSceneDesc | null;
     loadGltf(target: HTMLCanvasElement | Element | string, src: string, desc?: RendrixSceneDesc): RendrixSceneHandle;
@@ -864,6 +979,7 @@ declare global {
     createBoxScene(opts?: RendrixBoxSceneOptions): RendrixSceneDesc;
     createOrbitController(scene: RendrixSceneHandle, canvas: HTMLElement, opts?: RendrixOrbitOptions): RendrixOrbitController;
     createProceduralTexture(kind: "checker" | "tiles" | "grid" | "brick" | "brushedMetal" | "noise", opts?: RendrixProceduralTextureOptions): RendrixProceduralTextureSet;
+    createParticleSystem(scene: RendrixSceneHandle, opts?: RendrixParticleSystemOptions): RendrixParticleSystem;
   };
   interface RendrixWebGLContext {
     readonly canvas: HTMLCanvasElement | null;
