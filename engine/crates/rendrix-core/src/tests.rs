@@ -1424,3 +1424,64 @@ fn a_button_label_is_centred_in_a_taller_button() {
     assert!(near(ys[0], 30.0), "{ys:?}");
     assert!(near(ys[1], 80.0), "a flex button places its label itself: {ys:?}");
 }
+
+/// A fixed overlay's box hangs from the root, not from its DOM parent. Removing it must also remove
+/// that box, and the overlay must stop being painted and hit.
+#[test]
+fn a_removed_fixed_overlay_leaves_no_box_behind() {
+    let mut e = engine(r#"<div id="page">page</div>"#, "body{margin:0;overflow:hidden} #page{height:400px} .over{position:fixed;inset:0;background:red}", 800.0, 600.0);
+    let page = by_id(&e, "page");
+    let body = e.doc.parent(page).unwrap();
+    for t in 1..4 {
+        let over = e.doc.create_element("div");
+        e.doc.set_attr(over, "class", "over");
+        e.doc.append_child(body, over).unwrap();
+        e.update(t as f64);
+        assert_eq!(e.hit_test(100.0, 100.0), Some(over));
+        e.doc.remove(over);
+        e.update(t as f64 + 0.5);
+        assert_eq!(e.hit_test(100.0, 100.0), Some(page), "round {t}");
+    }
+}
+
+/// An earlier `position: absolute` box with the same z-index must paint behind a later
+/// `position: relative` sibling (CSS 2.1 Appendix E tree order).
+#[test]
+fn absolute_box_paints_behind_later_relative_sibling_at_same_z_index() {
+    let mut e = engine(
+        r#"<div id="wrap"><div id="abs"></div><div id="rel"></div></div>"#,
+        "body{margin:0} #wrap{position:relative;width:200px;height:100px}
+         #abs{position:absolute;inset:0;background:red}
+         #rel{position:relative;height:100px;background:blue}",
+        400.0,
+        200.0,
+    );
+    let abs = by_id(&e, "abs");
+    let rel = by_id(&e, "rel");
+    assert_eq!(e.hit_test(50.0, 50.0), Some(rel), "later relative sibling must win at equal z-index");
+
+    // Explicit equal z-index behaves the same way, while a higher z-index on #abs still wins.
+    e.doc.set_attr(abs, "style", "z-index: 2");
+    e.doc.set_attr(rel, "style", "z-index: 2");
+    e.update(1.0);
+    assert_eq!(e.hit_test(50.0, 50.0), Some(rel), "equal positive z-index follows tree order");
+
+    e.doc.set_attr(abs, "style", "z-index: 3");
+    e.update(2.0);
+    assert_eq!(e.hit_test(50.0, 50.0), Some(abs), "higher z-index wins over tree order");
+}
+
+#[test]
+fn inline_svg_substitutes_current_color_and_rasterizes_at_display_scale() {
+    let html = r#"<svg id="ic" width="20" height="20" viewBox="0 0 20 20"><rect x="0" y="0" width="20" height="20" fill="currentColor"/></svg>"#;
+    let mut e = Engine::with_document(
+        Document::parse(&format!("<html><head><style>body{{margin:0}} #ic{{color:rgb(20, 180, 90)}}</style></head><body>{html}</body></html>")),
+        Box::new(MapAssets::default()),
+    );
+    e.set_viewport(200.0, 200.0, 2.0);
+    e.update(0.0);
+    let img = e.take_image_uploads().into_iter().next().expect("inline svg uploaded");
+    assert_eq!((img.width, img.height), (40, 40), "20x20 CSS px at 2x scale rasterizes at 40x40");
+    let i = ((20 * 40 + 20) * 4) as usize;
+    assert_eq!(&img.rgba[i..i + 4], &[20, 180, 90, 255], "currentColor resolves to computed element color");
+}

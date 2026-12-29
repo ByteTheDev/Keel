@@ -178,6 +178,10 @@ pub struct Document {
     pub inline_viewport_units: bool,
     /// Set once any `style` attribute uses a container query unit (`cqw`, ...).
     pub inline_container_units: bool,
+    /// Roots of subtrees unlinked from a parent since the last JS reconciliation, so the
+    /// script layer only reclassifies wrappers in newly detached subtrees instead of scanning
+    /// every live wrapper in the document.
+    newly_detached: Vec<NodeId>,
     /// Bumped whenever a node leaves its parent (lets wrapper caches know to re-check connectivity).
     pub detach_epoch: u64,
     /// Bumped for attribute, text and child-list mutations — the changes that can alter the shape
@@ -276,6 +280,7 @@ impl Document {
             sheets_dirty: true,
             inline_viewport_units: false,
             inline_container_units: false,
+            newly_detached: Vec::new(),
             detach_epoch: 0,
             tree_epoch: 0,
             focus_modality_keyboard: true,
@@ -568,6 +573,7 @@ impl Document {
     /// Detach `id` from its parent without recording a mutation or marking dirty.
     fn unlink(&mut self, id: NodeId) {
         self.detach_epoch += 1;
+        self.newly_detached.push(id);
         self.dirty.detached.push(id);
         let (parent, prev, next) = {
             let n = self.node(id);
@@ -1169,6 +1175,38 @@ impl Document {
     }
 
     // ----- memory management -----
+
+    /// Root of the tree containing `id` (`self.root` when connected, or the detached subtree root).
+    pub fn root_of(&self, mut id: NodeId) -> NodeId {
+        while let Some(p) = self.nodes.get(id as usize).and_then(|n| n.parent) {
+            id = p;
+        }
+        id
+    }
+
+    /// Return flat `[node_id, tree_root_id, ...]` pairs for every JS-wrapped node inside a
+    /// subtree unlinked since the last call that is currently disconnected from the document.
+    pub fn take_detached_wrapped(&mut self) -> Vec<NodeId> {
+        if self.newly_detached.is_empty() {
+            return Vec::new();
+        }
+        let roots = std::mem::take(&mut self.newly_detached);
+        let mut seen: HashSet<NodeId> = HashSet::new();
+        let mut out = Vec::new();
+        for r in roots {
+            if !self.is_alive(r) || self.is_connected(r) {
+                continue;
+            }
+            let tree_root = self.root_of(r);
+            for n in self.walk(r) {
+                if self.nodes[n as usize].refs > 0 && seen.insert(n) {
+                    out.push(n);
+                    out.push(tree_root);
+                }
+            }
+        }
+        out
+    }
 
     /// A JS wrapper for `id` exists.
     pub fn retain(&mut self, id: NodeId) {

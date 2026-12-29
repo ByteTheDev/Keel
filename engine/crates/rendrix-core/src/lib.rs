@@ -196,6 +196,8 @@ pub struct Engine {
     scroll: RefCell<HashMap<NodeId, (f32, f32)>>,
     /// Smooth scrolls in flight: (from, to, start time).
     scroll_anim: HashMap<NodeId, ((f32, f32), (f32, f32), f64)>,
+    /// Scroll containers whose scroll offset changed since the last JS scroll-event flush.
+    scrolled_nodes: Vec<NodeId>,
     /// Snap containers a user scroll moved, with the time of the last input.
     snap_pending: HashMap<NodeId, f64>,
     /// The captured or running view transition.
@@ -333,6 +335,7 @@ impl Engine {
             rects_dirty: std::cell::Cell::new(false),
             scroll: RefCell::new(HashMap::new()),
             scroll_anim: HashMap::new(),
+            scrolled_nodes: Vec::new(),
             snap_pending: HashMap::new(),
             view_transition: None,
             vt_counter: 0,
@@ -637,9 +640,23 @@ impl Engine {
         (x.clamp(0.0, max_x), y.clamp(0.0, max_y))
     }
 
+    fn note_scrolled(&mut self, id: NodeId) {
+        if !self.scrolled_nodes.contains(&id) {
+            self.scrolled_nodes.push(id);
+        }
+    }
+
+    pub fn take_scrolled(&mut self) -> Vec<NodeId> {
+        std::mem::take(&mut self.scrolled_nodes)
+    }
+
     pub fn set_scroll(&mut self, id: NodeId, x: f32, y: f32) {
+        let prev = self.get_scroll(id);
         self.scroll_anim.remove(&id);
         self.scroll.borrow_mut().insert(id, (x.max(0.0), y.max(0.0)));
+        if self.get_scroll(id) != prev {
+            self.note_scrolled(id);
+        }
         self.force_repaint = true;
     }
 
@@ -676,14 +693,23 @@ impl Engine {
             return false;
         }
         let mut done = Vec::new();
+        let mut moved = Vec::new();
         for (id, (from, to, start)) in &self.scroll_anim {
             let t = ((now - start) / Self::SMOOTH_SCROLL).clamp(0.0, 1.0) as f32;
             // Ease-in-out cubic.
             let e = if t < 0.5 { 4.0 * t * t * t } else { 1.0 - (-2.0 * t + 2.0).powi(3) / 2.0 };
-            self.scroll.borrow_mut().insert(*id, (from.0 + (to.0 - from.0) * e, from.1 + (to.1 - from.1) * e));
+            let next = (from.0 + (to.0 - from.0) * e, from.1 + (to.1 - from.1) * e);
+            let prev = self.scroll.borrow().get(id).copied().unwrap_or((0.0, 0.0));
+            if next != prev {
+                self.scroll.borrow_mut().insert(*id, next);
+                moved.push(*id);
+            }
             if t >= 1.0 {
                 done.push(*id);
             }
+        }
+        for id in moved {
+            self.note_scrolled(id);
         }
         for id in done {
             self.scroll_anim.remove(&id);
@@ -956,6 +982,11 @@ impl Engine {
                         // The *box ids* of the rebuilt units — exact, even when a dirty DOM
                         // node has no box of its own (display:contents / pseudo / table parts).
                         dirty_boxes = units.into_iter().collect();
+                    }
+                    // An out-of-flow box hangs from its containing block, so rebuilding the DOM
+                    // parent of a removed one does not reach it. Rebuild whole when that happened.
+                    if patched && !dirty.detached.is_empty() && boxtree::has_detached_box(self, &tree) {
+                        patched = false;
                     }
                     if patched {
                         if vp_changed {
@@ -1503,6 +1534,7 @@ impl Engine {
                 self.scroll.borrow_mut().insert(s.node, (nx, ny));
                 self.force_repaint = true;
                 self.note_user_scroll(s.node);
+                self.note_scrolled(s.node);
                 return true;
             }
         }

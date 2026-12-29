@@ -103,40 +103,72 @@ fn fs_blit(v: VOut) -> @location(0) vec4<f32> {
     return textureSampleLevel(layer_tex, samp, v.uv, 0.0);
 }
 
-// Taps on each side of the pixel. Two texels apart, bilinear filtering makes every texel count;
-// a wide blur is capped, where the gaps are small next to sigma.
+// Pairs of adjacent texels on each side of the pixel. Each bilinear tap combines two
+// neighboring texels at their Gaussian-weighted midpoint (zero skipped texels, exact
+// discrete Gaussian up to +/-24 texels for sigma <= 7; wider sigmas downsample first).
 fn blur_taps(sigma: f32) -> i32 {
-    return clamp(i32(ceil(3.25 * sigma * 0.5)), 3, 12);
+    return clamp(i32(ceil(3.25 * sigma * 0.5)), 1, 12);
 }
 
-// Horizontal half of the separable Gaussian. `viewport.z` = sigma in source texels,
-// `viewport.w` = 0 to sample layer_tex, 1 to sample backdrop_tex. `layer_texel.xy`
-// carries the source texture's texel size. Explicit LOD keeps the discard-safe contract.
+// Horizontal/vertical Gaussian blur or 4-tap 2x downsample. `viewport.z` = sigma in source texels;
+// `viewport.w` selects the mode:
+//   0 = horizontal blur of layer_tex
+//   1 = horizontal blur of backdrop_tex
+//   2 = vertical blur of layer_tex
+//   3 = 4-tap 2x downsample of layer_tex (`backdrop_texel.xy` = source texel size)
+//   4 = 4-tap 2x downsample of backdrop_tex (`backdrop_texel.xy` = source texel size)
+// Explicit LOD keeps the discard-safe contract.
 @fragment
 fn fs_blur_h(v: VOut) -> @location(0) vec4<f32> {
+    let mode = i32(u.viewport.w + 0.5);
+    if (mode == 3 || mode == 4) {
+        let d = u.backdrop_texel.xy * 0.5;
+        var sum = vec4<f32>(0.0);
+        if (mode == 4) {
+            sum = sum + textureSampleLevel(backdrop_tex, samp, v.uv + vec2<f32>(-d.x, -d.y), 0.0);
+            sum = sum + textureSampleLevel(backdrop_tex, samp, v.uv + vec2<f32>( d.x, -d.y), 0.0);
+            sum = sum + textureSampleLevel(backdrop_tex, samp, v.uv + vec2<f32>(-d.x,  d.y), 0.0);
+            sum = sum + textureSampleLevel(backdrop_tex, samp, v.uv + vec2<f32>( d.x,  d.y), 0.0);
+        } else {
+            sum = sum + textureSampleLevel(layer_tex, samp, v.uv + vec2<f32>(-d.x, -d.y), 0.0);
+            sum = sum + textureSampleLevel(layer_tex, samp, v.uv + vec2<f32>( d.x, -d.y), 0.0);
+            sum = sum + textureSampleLevel(layer_tex, samp, v.uv + vec2<f32>(-d.x,  d.y), 0.0);
+            sum = sum + textureSampleLevel(layer_tex, samp, v.uv + vec2<f32>( d.x,  d.y), 0.0);
+        }
+        return sum * 0.25;
+    }
     let sigma = u.viewport.z;
+    if (mode == 2) {
+        return blur_v(layer_tex, v.uv, u.layer_texel.xy, sigma);
+    }
     if (sigma <= 0.05) {
-        if (u.viewport.w > 0.5) {
+        if (mode == 1) {
             return textureSampleLevel(backdrop_tex, samp, v.uv, 0.0);
         }
         return textureSampleLevel(layer_tex, samp, v.uv, 0.0);
     }
     let n = blur_taps(sigma);
-    let step = 3.25 * sigma / f32(n);
-    var sum = vec4<f32>(0.0);
-    var wsum = 0.0;
-    for (var x = -n; x < n; x = x + 1) {
-        let o = (f32(x) + 0.5) * step;
-        let w = exp(-o * o / (2.0 * sigma * sigma));
-        let uv = v.uv + vec2<f32>(o * u.layer_texel.x, 0.0);
-        var c: vec4<f32>;
-        if (u.viewport.w > 0.5) {
-            c = textureSampleLevel(backdrop_tex, samp, uv, 0.0);
+    let inv2s2 = 0.5 / (sigma * sigma);
+    var sum = select(
+        textureSampleLevel(layer_tex, samp, v.uv, 0.0),
+        textureSampleLevel(backdrop_tex, samp, v.uv, 0.0),
+        mode == 1,
+    );
+    var wsum = 1.0;
+    for (var i = 0; i < n; i = i + 1) {
+        let t0 = f32(i * 2 + 1);
+        let t1 = t0 + 1.0;
+        let w0 = exp(-t0 * t0 * inv2s2);
+        let w1 = exp(-t1 * t1 * inv2s2);
+        let w = w0 + w1;
+        let o = (t0 * w0 + t1 * w1) / max(w, 1e-8);
+        let d = vec2<f32>(o * u.layer_texel.x, 0.0);
+        if (mode == 1) {
+            sum = sum + (textureSampleLevel(backdrop_tex, samp, v.uv + d, 0.0) + textureSampleLevel(backdrop_tex, samp, v.uv - d, 0.0)) * w;
         } else {
-            c = textureSampleLevel(layer_tex, samp, uv, 0.0);
+            sum = sum + (textureSampleLevel(layer_tex, samp, v.uv + d, 0.0) + textureSampleLevel(layer_tex, samp, v.uv - d, 0.0)) * w;
         }
-        sum = sum + c * w;
-        wsum = wsum + w;
+        wsum = wsum + 2.0 * w;
     }
     return sum / wsum;
 }
@@ -148,14 +180,19 @@ fn blur_v(tex: texture_2d<f32>, uv: vec2<f32>, texel: vec2<f32>, sigma: f32) -> 
         return textureSampleLevel(tex, samp, uv, 0.0);
     }
     let n = blur_taps(sigma);
-    let step = 3.25 * sigma / f32(n);
-    var sum = vec4<f32>(0.0);
-    var wsum = 0.0;
-    for (var y = -n; y < n; y = y + 1) {
-        let o = (f32(y) + 0.5) * step;
-        let w = exp(-o * o / (2.0 * sigma * sigma));
-        sum = sum + textureSampleLevel(tex, samp, uv + vec2<f32>(0.0, o * texel.y), 0.0) * w;
-        wsum = wsum + w;
+    let inv2s2 = 0.5 / (sigma * sigma);
+    var sum = textureSampleLevel(tex, samp, uv, 0.0);
+    var wsum = 1.0;
+    for (var i = 0; i < n; i = i + 1) {
+        let t0 = f32(i * 2 + 1);
+        let t1 = t0 + 1.0;
+        let w0 = exp(-t0 * t0 * inv2s2);
+        let w1 = exp(-t1 * t1 * inv2s2);
+        let w = w0 + w1;
+        let o = (t0 * w0 + t1 * w1) / max(w, 1e-8);
+        let d = vec2<f32>(0.0, o * texel.y);
+        sum = sum + (textureSampleLevel(tex, samp, uv + d, 0.0) + textureSampleLevel(tex, samp, uv - d, 0.0)) * w;
+        wsum = wsum + 2.0 * w;
     }
     return sum / wsum;
 }
@@ -203,6 +240,13 @@ fn fs_main(v: VOut) -> @location(0) vec4<f32> {
         let dst = textureSampleLevel(raw_backdrop_tex, samp, v.pos.xy / u.viewport.xy, 0.0);
         let src = out * u.params.x * coverage(v) * mask_alpha(v);
         return blend_pixels(src, dst, u32(u.fx2.z + 0.5));
+    }
+
+    // Seeded-backdrop ancestor layer: `out` already carries the backdrop with nested glass
+    // children composited over it, so cross-fade smoothly between raw and `out`.
+    if (u.fx.z > 1.5) {
+        let raw = textureSampleLevel(raw_backdrop_tex, samp, v.pos.xy / u.viewport.xy, 0.0);
+        return mix(raw, out, u.params.x * mask_alpha(v));
     }
 
     if (u.fx.z > 0.5) {

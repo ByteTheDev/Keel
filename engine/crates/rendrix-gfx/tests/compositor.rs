@@ -449,3 +449,34 @@ fn the_clip_of_a_backdrop_ends_with_it() {
         }
     }
 }
+
+/// A page with a glass layer still does partial redraws for small edits in the flat background,
+/// matching a fresh render pixel-for-pixel.
+#[test]
+fn partial_redraw_works_on_a_page_with_glass() {
+    let Some(mut p) = pair() else { return };
+    let mut partial = 0;
+    for frame in 0..10 {
+        let mut l = list();
+        for i in 0..20 {
+            l.push(rect((i % 5) as f32 * 40.0, (i / 5) as f32 * 40.0, 36.0, 36.0, Color::rgba(0.1, 0.2, 0.6, 1.0)));
+        }
+        // Small animated caret/badge in the bottom-right, away from the top-left glass pill.
+        l.push(rect(160.0, 120.0, 12.0, 12.0, Color::rgba(frame as f32 / 10.0, 0.0, 0.0, 1.0)));
+        l.push(Item::PushLayer(LayerInfo {
+            rect: [8.0, 8.0, 60.0, 24.0],
+            opacity: 1.0,
+            radii: [8.0; 4],
+            backdrop: vec![FilterOp::Blur(8.0)],
+            ..Default::default()
+        }));
+        l.push(rect(8.0, 8.0, 60.0, 24.0, Color::rgba(1.0, 1.0, 1.0, 0.2)));
+        l.push(Item::PopLayer);
+        p.draw(&l);
+        let s = p.reusing.frame_stats();
+        if s.damaged_pixels < s.pixels / 2 {
+            partial += 1;
+        }
+    }
+    assert!(partial >= 5, "expected partial redraws on a page with glass, got only {partial}/10");
+}

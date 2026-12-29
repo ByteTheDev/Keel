@@ -5,7 +5,7 @@ import os from 'node:os';
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { resolveTarget, isCrossTarget, currentTarget, supportedTargets } from '../src/app/target.mjs';
 import { crc32, zipStore, tarGz, tarHeader } from '../src/app/archive.mjs';
-import { xmlEscape, macosPlist, desktopFile, bundleId, packExecutable, writeMacApp, writeLinuxRoot, MAGIC } from '../src/app/packaging.mjs';
+import { xmlEscape, macosPlist, desktopFile, bundleId, packExecutable, writeMacApp, writeLinuxRoot, MAGIC, BUNDLE_FILE } from '../src/app/packaging.mjs';
 import { encodePng, defaultPng, defaultIcns, pngSize, icnsFromIcon, pngFromIcon } from '../src/app/icon.mjs';
 import { splitCommand, signtoolRoots, signtoolCandidates } from '../src/signing.mjs';
 
@@ -255,7 +255,9 @@ test('macOS and Linux layouts are assembled with metadata and icons', async () =
     assert.ok(await readFile(path.join(appDir, 'Contents', 'Info.plist'), 'utf8').then(s => s.includes('CFBundleIconFile')));
     assert.equal((await readFile(path.join(appDir, 'Contents', 'PkgInfo'), 'utf8')).trim(), 'APPLRNDX');
     assert.equal((await readFile(path.join(appDir, 'Contents', 'Resources', 'demo.icns'))).subarray(0, 4).toString(), 'icns');
-    assert.ok((await readFile(path.join(appDir, 'Contents', 'MacOS', 'demo'))).subarray(-8).equals(MAGIC));
+    // macOS .app keeps the Mach-O executable untouched (no trailer) and stores the bundle in Contents/Resources/app.rdxapp.
+    assert.deepEqual(await readFile(path.join(appDir, 'Contents', 'MacOS', 'demo')), Buffer.from('fake-runtime'));
+    assert.deepEqual(JSON.parse(await readFile(path.join(appDir, 'Contents', 'Resources', BUNDLE_FILE), 'utf8')), bundle);
     const zip = await import('../src/app/packaging.mjs').then(m => m.zipDirectory(appDir));
     assert.equal(zip.readUInt32LE(0), 0x04034b50);
 
@@ -268,5 +270,23 @@ test('macOS and Linux layouts are assembled with metadata and icons', async () =
     assert.equal((await readFile(path.join(root, 'share', 'icons', 'hicolor', '256x256', 'apps', 'demo.png'))).subarray(1, 4).toString(), 'PNG');
     const tar = await import('../src/app/packaging.mjs').then(m => m.tarDirectory(root));
     assert.equal(tar[0], 0x1f);
+  } finally { await cleanup(dir); }
+});
+
+test('macOS .app passes strict codesign validation on darwin', { skip: process.platform !== 'darwin' }, async () => {
+  const { spawnSync } = await import('node:child_process');
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'rendrix-codesign-test-'));
+  try {
+    const appDir = path.join(dir, 'signed-demo.app');
+    const project = { name: 'signed-demo', title: 'Signed Demo', dir };
+    const bundle = { format: 'rendrix-app/1', name: 'signed-demo', html: '<p>ok</p>', modules: {} };
+    await writeMacApp({
+      appDir, project, version: '1.0.0', runtime: '/bin/echo', bundle,
+      target: resolveTarget('darwin-arm64'), icon: null, icns: defaultIcns(),
+    });
+    const sign = spawnSync('codesign', ['--force', '--deep', '--sign', '-', appDir], { encoding: 'utf8' });
+    assert.equal(sign.status, 0, `codesign failed: ${sign.stderr}`);
+    const verify = spawnSync('codesign', ['--verify', '--deep', '--strict', '--verbose=2', appDir], { encoding: 'utf8' });
+    assert.equal(verify.status, 0, `codesign strict verify failed: ${verify.stderr}`);
   } finally { await cleanup(dir); }
 });
