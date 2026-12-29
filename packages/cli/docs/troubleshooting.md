@@ -10,7 +10,7 @@ If the runtime is missing, check whether npm installed optional dependencies. Th
 
 ## Build and type errors
 
-Run `rendrix check` and fix the first diagnostic, then run `rendrix build`. Check the project's `tsconfig.json` and entry script path. Imports must be resolvable ES modules: Node built-ins, remote module imports and CommonJS are not supported by the build pipeline. An npm package that works in a browser bundler may still depend on an unavailable API. See [Build pipeline](pipeline.md) and [Compatibility](compatibility.md).
+Run `rendrix check` and fix the first diagnostic, then run `rendrix build`. Check the project's `tsconfig.json` and entry script path. Imports must be resolvable ES modules: Node built-ins, remote module imports and CommonJS are not supported by the project build pipeline (`rendrix run file.ts` handles npm, CommonJS and `node:` imports). An npm package that works in a browser bundler may still depend on an unavailable API. See [Build pipeline](pipeline.md) and [Compatibility](compatibility.md).
 
 `--no-typecheck` skips type checking for a build; it does not add missing runtime APIs or fix unresolved imports. Use it to isolate a type-checking issue, not as evidence the app works.
 

@@ -169,6 +169,20 @@ impl AppBundle {
         Self::from_directory_impl(dir, CliLookup::Auto)
     }
 
+    /// Compile a project directory natively in Rust using `rendrix-compile` (Oxc + content-addressed
+    /// disk cache, CJS interop, conditional package exports, and `node:*` built-in resolution)
+    /// without invoking Node.js.
+    #[cfg(all(feature = "compiler", not(target_arch = "wasm32")))]
+    pub fn from_directory_native(
+        dir: &Path,
+        opts: &rendrix_compile::BuildOptions,
+    ) -> Result<(AppBundle, rendrix_compile::BuildReport), String> {
+        let report = rendrix_compile::build_project(dir, opts)?;
+        let json = serde_json::to_string(&report.bundle).map_err(|e| e.to_string())?;
+        let bundle = AppBundle::from_json(&json)?;
+        Ok((bundle, report))
+    }
+
     fn from_directory_impl(dir: &Path, cli: CliLookup<'_>) -> Result<AppBundle, String> {
         let manifest = dir.join("rendrix.json");
         let has_manifest = manifest.is_file();
@@ -236,6 +250,12 @@ impl AppBundle {
         check_html_and_modules(dir, &entry, &html, &modules, &mut report);
         if report.needs_bundler() {
             report.sort();
+            #[cfg(all(feature = "compiler", not(target_arch = "wasm32")))]
+            if matches!(cli, CliLookup::Auto) {
+                let (bundle, _report) =
+                    Self::from_directory_native(dir, &rendrix_compile::BuildOptions::default())?;
+                return Ok(bundle);
+            }
             if has_manifest {
                 if let Some(bundle) = try_build_via_cli(dir, cli)? {
                     return Ok(bundle);

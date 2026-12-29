@@ -481,6 +481,7 @@ class GPU {
   requestAdapter(options) {
     const answer = () => {
       const raw = N('gpu_adapter');
+      if (raw === false) return null;
       if (!raw) return undefined;
       const info = JSON.parse(raw);
       return options && options.forceFallbackAdapter && !info.fallback ? null : new GPUAdapter(info);
