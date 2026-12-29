@@ -2868,7 +2868,7 @@ fn workers_can_format_with_intl() {
 
 #[test]
 fn overlapping_document_ids_do_not_share_draws_or_scene_lifetimes() {
-    let html = "<canvas id=c width=8 height=8></canvas><rendrix-scene id=s></rendrix-scene>";
+    let html = "<canvas id=c width=8 height=8></canvas><rendrix-scene id=s></rendrix-scene><canvas id=s2 width=8 height=8></canvas>";
     let mut a = rt(html);
     let mut b = rt(html);
     for (r, color) in [(&mut a, "red"), (&mut b, "blue")] {
@@ -2884,6 +2884,7 @@ fn overlapping_document_ids_do_not_share_draws_or_scene_lifetimes() {
             const desc = Rendrix3D.createBoxScene({{}});
             desc.meshes[0].material.textureId = 7;
             globalThis.scene = RendrixScene.createScene('s', desc);
+            globalThis.cpuScene = RendrixScene.createScene('s2', Rendrix3D.createBoxScene({{}}));
             RendrixScene.setTexture(7,new Uint8Array([1,2,3,255]),1,1);
         "#
             ),
@@ -2891,10 +2892,12 @@ fn overlapping_document_ids_do_not_share_draws_or_scene_lifetimes() {
         r.engine.borrow_mut().update(0.0);
     }
     let id = |r: &JsRuntime| r.engine.borrow().doc.get_element_by_id("s").unwrap() as u64;
+    let cpu_id = |r: &JsRuntime| r.engine.borrow().doc.get_element_by_id("s2").unwrap() as u32;
     assert_eq!(id(&a), id(&b));
+    assert_eq!(cpu_id(&a), cpu_id(&b));
     let left = crate::canvas_ops::take_canvas_uploads(&a.engine.borrow());
     assert_eq!(&left[0].rgba[..4], &[255, 0, 0, 255]);
-    run(&mut a, "scene.remove(); RendrixScene.deleteTexture(7);");
+    run(&mut a, "scene.remove(); cpuScene.remove(); RendrixScene.deleteTexture(7);");
     drop(a);
     let right = crate::canvas_ops::take_canvas_uploads(&b.engine.borrow());
     assert_eq!(left[0].node, right[0].node);
@@ -2906,7 +2909,8 @@ fn overlapping_document_ids_do_not_share_draws_or_scene_lifetimes() {
         Some(7)
     );
     assert!(store.has_scene_texture(7));
-    assert!(engine.canvas_scenes.contains_key(&(id(&b) as u32)));
+    assert!(!engine.canvas_scenes.contains_key(&(id(&b) as u32)), "<rendrix-scene> stays strictly on the GPU store");
+    assert!(engine.canvas_scenes.contains_key(&cpu_id(&b)), "plain <canvas> 3D scene keeps its CPU lifetime");
 }
 
 #[test]
