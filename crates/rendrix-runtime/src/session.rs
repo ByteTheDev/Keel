@@ -261,6 +261,30 @@ impl Session {
         Self::new_with_engine(bundle, clipboard, viewport, |host| app_engine(bundle, host))
     }
 
+    /// A session for a command-line script: no window, no GPU, no font scan and no data
+    /// directory. Each task may run as long as it needs unless the bundle sets a budget.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn new_script(bundle: &AppBundle) -> Result<Session, String> {
+        let doc = rendrix_dom::Document::parse(&bundle.html);
+        let engine = Rc::new(RefCell::new(Engine::with_document_deferred_fonts(doc, bundle.asset_provider())));
+        let mut js = JsRuntime::new_with_engine_in_memory(engine.clone(), &bundle.name, bundle.permissions(), |host| app_engine(bundle, host)).map_err(|e| e.to_string())?;
+        if bundle.permissions.max_execution_ms.is_none() {
+            js.set_task_budget(std::time::Duration::from_secs(100 * 365 * 24 * 3600));
+        }
+        for (path, src) in &bundle.modules {
+            js.add_module(path, src.clone());
+        }
+        for (path, map) in &bundle.source_maps {
+            js.add_source_map(path, &map.to_string());
+        }
+        let mut session = Session { engine, js, input: InputState::default(), clipboard: Box::new(MemoryClipboard::default()), last_cursor: None, title: bundle.window_title(), bundle_name: bundle.name.clone(), modal_scope: None, synced_tree_epoch: 0, measure_gpu: false, rendered: None };
+        session.js.set_worker_modules(bundle.modules.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
+        session.js.set_worker_network(bundle.permissions.network);
+        session.run_document_scripts(bundle)?;
+        session.js.boot();
+        Ok(session)
+    }
+
     /// Like [`Session::new`] with durable `localStorage` disabled (in-memory only), for scratch
     /// validation runs that must never touch the live app's SQLite database.
     #[cfg(not(target_arch = "wasm32"))]

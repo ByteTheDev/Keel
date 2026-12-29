@@ -1,7 +1,9 @@
 //! `rendrix-runtime`: run a Rendrix application.
 //!
 //! ```text
-//! rendrix-runtime [run] <dir | app.rdxapp> [--headless] [--screenshot out.png] [--script steps.json] [--size WxH] [--scale S] [--devtools] [--devtools-port P]
+//! rendrix-runtime [run] <dir | app.rdxapp> [--headless] [--screenshot out.png] [--script steps.json] [--size WxH] [--scale S] [--devtools] [--devtools-port P] [-- args…]
+//! rendrix-runtime script <dir | app.rdxapp> [-- args…]  (command-line program: no window, no GPU)
+//! rendrix-runtime --version
 //! rendrix-runtime soak <dir | app.rdxapp> [--seconds N] [--frame-ms MS] [--size WxH]  (memory soak driver)
 //! rendrix-runtime pack <dir | app.rdxapp> --out app.exe [--runtime path/to/rendrix-runtime.exe]
 //! rendrix-runtime                         (runs the bundle attached to this executable)
@@ -25,7 +27,7 @@ use std::time::Duration;
 #[cfg(not(target_arch = "wasm32"))]
 fn usage() -> ! {
     eprintln!(
-        "usage:\n  rendrix-runtime [run] <dir | app.rdxapp> [--headless] [--screenshot out.png] [--script steps.json] [--size WxH] [--scale S] [--devtools] [--devtools-port P] [--inspect out.json]\n  rendrix-runtime [run] <dir | app.rdxapp> --headless --pdf out.pdf [--size WxH]\n  rendrix-runtime [run] <dir | app.rdxapp> --headless --frame-dir dir [--frames N] [--frame-ms MS] [--size WxH]\n  rendrix-runtime soak <dir | app.rdxapp> [--seconds N] [--frame-ms MS] [--size WxH]\n  rendrix-runtime pack <dir | app.rdxapp> --out app[.exe] [--runtime path]\n  rendrix-runtime            (run the bundle attached to this executable)"
+        "usage:\n  rendrix-runtime script <dir | app.rdxapp> [-- args...]\n  rendrix-runtime --version\n  rendrix-runtime [run] <dir | app.rdxapp> [--headless] [--screenshot out.png] [--script steps.json] [--size WxH] [--scale S] [--devtools] [--devtools-port P] [--inspect out.json]\n  rendrix-runtime [run] <dir | app.rdxapp> --headless --pdf out.pdf [--size WxH]\n  rendrix-runtime [run] <dir | app.rdxapp> --headless --frame-dir dir [--frames N] [--frame-ms MS] [--size WxH]\n  rendrix-runtime soak <dir | app.rdxapp> [--seconds N] [--frame-ms MS] [--size WxH]\n  rendrix-runtime pack <dir | app.rdxapp> --out app[.exe] [--runtime path]\n  rendrix-runtime            (run the bundle attached to this executable)"
     );
     std::process::exit(2);
 }
@@ -49,19 +51,26 @@ struct Args {
     scale: f32,
     out: Option<PathBuf>,
     runtime: Option<PathBuf>,
+    /// Everything after `--`: the application's own arguments.
+    rest: Vec<String>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn parse() -> Args {
     let mut it = std::env::args().skip(1).peekable();
-    let mut a = Args { cmd: "run".into(), path: None, headless: false, screenshot: None, pdf: None, frame_dir: None, frames: 60, frame_ms: 50, seconds: 60, script: None, inspect: None, devtools: false, devtools_port: None, size: None, scale: 1.0, out: None, runtime: None };
+    let mut a = Args { cmd: "run".into(), path: None, headless: false, screenshot: None, pdf: None, frame_dir: None, frames: 60, frame_ms: 50, seconds: 60, script: None, inspect: None, devtools: false, devtools_port: None, size: None, scale: 1.0, out: None, runtime: None, rest: Vec::new() };
     if let Some(first) = it.peek() {
-        if first == "run" || first == "pack" || first == "doctor" || first == "bench" || first == "soak" {
+        if first == "run" || first == "pack" || first == "doctor" || first == "bench" || first == "soak" || first == "script" {
             a.cmd = it.next().unwrap();
         }
     }
     while let Some(arg) = it.next() {
         match arg.as_str() {
+            "--" => a.rest.extend(it.by_ref()),
+            "--version" => {
+                println!("rendrix-runtime {}", env!("CARGO_PKG_VERSION"));
+                std::process::exit(0);
+            }
             "--headless" => a.headless = true,
             "--screenshot" => a.screenshot = it.next().map(PathBuf::from),
             "--pdf" => a.pdf = it.next().map(PathBuf::from),
@@ -97,10 +106,29 @@ fn parse() -> Args {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn main() {
+    blocking_streams();
     let args = parse();
+    rendrix_js::process::configure(rendrix_js::process::Config { args: args.rest.clone(), script: args.cmd == "script", exit_process: true });
     if let Err(e) = real_main(args) {
         eprintln!("rendrix-runtime: {e}");
         std::process::exit(1);
+    }
+    std::process::exit(rendrix_js::process::exit_code());
+}
+
+/// The CLI replaces itself with this process, and Node may have left the standard streams
+/// non-blocking, where a large write fails instead of waiting for the reader.
+#[cfg(not(target_arch = "wasm32"))]
+fn blocking_streams() {
+    #[cfg(unix)]
+    for fd in 0..3 {
+        // SAFETY: flag reads and writes on the standard descriptors; a closed one just fails.
+        unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFL);
+            if flags != -1 && flags & libc::O_NONBLOCK != 0 {
+                libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK);
+            }
+        }
     }
 }
 
@@ -151,6 +179,9 @@ fn real_main(args: Args) -> Result<(), String> {
         return rendrix_runtime::bench::run(items, 30);
     }
     let bundle = AppBundle::load(args.path.as_deref())?;
+    if args.cmd == "script" {
+        return rendrix_runtime::script::run(&bundle);
+    }
     if args.cmd == "soak" {
         // Memory soak driver: run the app's frame loop (timers, rAF, style, layout, paint and
         // GPU submission) for a fixed wall-clock span, printing progress. RSS is sampled from
