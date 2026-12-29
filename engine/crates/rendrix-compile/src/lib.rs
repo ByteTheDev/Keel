@@ -395,6 +395,7 @@ impl GraphCompiler {
             &effective_jsx,
             &rel_source,
             pkg_is_cjs,
+            self.emit_source_maps,
             &source,
         );
 
@@ -478,12 +479,18 @@ impl GraphCompiler {
         }
 
         let final_js = if is_commonjs {
+            // Rewrite any dynamic `import(...)` specifiers inside CommonJS modules before wrapping.
+            let body = if esm_rewrites.is_empty() {
+                js_raw
+            } else {
+                rewrite_esm_specifiers(&js_raw, &esm_rewrites)?
+            };
             let dirname = Path::new(&rel_source)
                 .parent()
                 .map(to_posix)
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| ".".to_string());
-            wrap_commonjs_as_esm(&js_raw, &rel_source, &dirname, &cjs_deps, &cjs_named_exports)
+            wrap_commonjs_as_esm(&body, &rel_source, &dirname, &cjs_deps, &cjs_named_exports)
         } else {
             rewrite_esm_specifiers(&js_raw, &esm_rewrites)?
         };
@@ -508,7 +515,19 @@ fn module_key(project_dir: &Path, abs_file: &Path) -> String {
             format!("external/{stripped}")
         }
     };
-    for ext in [".tsx", ".ts", ".mts", ".cts", ".jsx", ".mjs", ".cjs"] {
+    // Preserve `.mjs`/`.cjs`/`.mts`/`.cts` distinctions so dual-format npm packages
+    // (`dist/index.mjs` + `dist/index.cjs` + `dist/index.js`) never overwrite each other.
+    for ext in [".mts", ".mjs"] {
+        if let Some(stem) = base.strip_suffix(ext) {
+            return format!("{stem}.mjs.js");
+        }
+    }
+    for ext in [".cts", ".cjs"] {
+        if let Some(stem) = base.strip_suffix(ext) {
+            return format!("{stem}.cjs.js");
+        }
+    }
+    for ext in [".tsx", ".ts", ".jsx"] {
         if let Some(stem) = base.strip_suffix(ext) {
             return format!("{stem}.js");
         }

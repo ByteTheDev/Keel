@@ -73,13 +73,32 @@ function changeNativeEvent(type, props) {
   return 'change';
 }
 
+const UNITLESS = new Set([
+  'animationIterationCount', 'aspectRatio', 'borderImageOutset', 'borderImageSlice',
+  'borderImageWidth', 'boxFlex', 'boxFlexGroup', 'boxOrdinalGroup', 'columnCount', 'columns',
+  'flex', 'flexGrow', 'flexPositive', 'flexShrink', 'flexNegative', 'flexOrder',
+  'gridArea', 'gridRow', 'gridRowEnd', 'gridRowSpan', 'gridRowStart',
+  'gridColumn', 'gridColumnEnd', 'gridColumnSpan', 'gridColumnStart',
+  'fontWeight', 'lineClamp', 'lineHeight', 'opacity', 'order', 'orphans',
+  'scale', 'tabSize', 'widows', 'zIndex', 'zoom',
+  'fillOpacity', 'floodOpacity', 'stopOpacity', 'strokeDasharray', 'strokeDashoffset',
+  'strokeMiterlimit', 'strokeOpacity', 'strokeWidth',
+]);
+
+function parseEventProp(prop) {
+  const capture = prop.endsWith('Capture') && prop !== 'onGotPointerCapture' && prop !== 'onLostPointerCapture';
+  const base = capture ? prop.slice(0, -7) : prop;
+  return { base, capture };
+}
+
 function nativesFor(type, prop, props) {
-  if (prop === 'onChange') return [changeNativeEvent(type, props)];
+  const { base, capture } = parseEventProp(prop);
+  if (base === 'onChange') return { natives: [changeNativeEvent(type, props)], capture };
   // Focus/blur do not bubble natively; focusin/focusout do, which is what React's
   // onFocus/onBlur semantics require (the handler still receives a FocusEvent).
-  if (prop === 'onFocus') return ['focusin'];
-  if (prop === 'onBlur') return ['focusout'];
-  return [nativeEventName(prop)];
+  if (base === 'onFocus') return { natives: ['focusin'], capture };
+  if (base === 'onBlur') return { natives: ['focusout'], capture };
+  return { natives: [nativeEventName(base)], capture };
 }
 
 function listenerMap(el) {
@@ -91,16 +110,16 @@ export function detachEvents(el, prop) {
   if (!m) return;
   const e = m.get(prop);
   if (!e) return;
-  for (const n of e.natives) el.removeEventListener(n, e.fn);
+  for (const n of e.natives) el.removeEventListener(n, e.fn, e.capture);
   m.delete(prop);
 }
 
 export function attachEvents(el, type, prop, props, fn) {
   detachEvents(el, prop);
-  const natives = nativesFor(type, prop, props);
+  const { natives, capture } = nativesFor(type, prop, props);
   const wrapped = withDiscretePriority(fn);
-  listenerMap(el).set(prop, { natives, fn: wrapped });
-  for (const n of natives) el.addEventListener(n, wrapped);
+  listenerMap(el).set(prop, { natives, fn: wrapped, capture });
+  for (const n of natives) el.addEventListener(n, wrapped, capture);
 }
 
 function applyStyle(el, value, prev) {
@@ -109,6 +128,7 @@ function applyStyle(el, value, prev) {
     else el.removeAttribute('style');
     return;
   }
+  if (typeof prev === 'string') el.removeAttribute('style');
   const next = value && typeof value === 'object' ? value : {};
   const old = prev && typeof prev === 'object' ? prev : {};
   for (const k of Object.keys(old)) {
@@ -125,7 +145,7 @@ function applyStyle(el, value, prev) {
       continue;
     }
     if (k.startsWith('--')) el.style.setProperty(k, String(v));
-    else el.style[k] = String(v);
+    else el.style[k] = typeof v === 'number' && v !== 0 && !UNITLESS.has(k) ? `${v}px` : String(v);
   }
 }
 
@@ -245,10 +265,16 @@ export function commitUpdate(instance, type, oldProps, newProps) {
     if (!(k in newProps)) removeProp(instance, k, oldProps[k]);
   }
   for (const k of Object.keys(newProps)) {
+    if (k === 'children' || k === 'key' || k === 'ref' || k === 'dangerouslySetInnerHTML') continue;
     if (oldProps[k] !== newProps[k]) {
-      if (k === 'children' || k === 'key' || k === 'ref') continue;
       if (k === 'style') applyStyle(instance, newProps[k], oldProps[k]);
       else setProp(instance, type, k, newProps[k], newProps);
+    } else if (k === 'value' && 'value' in instance) {
+      const expected = newProps[k] == null ? '' : String(newProps[k]);
+      if (instance.value !== expected) instance.value = expected;
+    } else if ((k === 'checked' || k === 'selected') && k in instance) {
+      const expected = !!newProps[k];
+      if (instance[k] !== expected) instance[k] = expected;
     }
   }
 }
@@ -282,7 +308,13 @@ export const hostConfig = {
   createInstance,
   createTextInstance: text => document.createTextNode(String(text)),
   appendInitialChild: (parent, child) => parent.appendChild(child),
-  finalizeInitialChildren: (el, type, props) => !!props.autoFocus,
+  finalizeInitialChildren: (el, type, props) => {
+    if (type === 'select' && (props.value !== undefined || props.defaultValue !== undefined)) {
+      const v = props.value !== undefined ? props.value : props.defaultValue;
+      el.value = v == null ? '' : String(v);
+    }
+    return !!props.autoFocus;
+  },
 
   // React 19 removed `prepareUpdate` from the host contract: the host diffs old/new
   // props itself inside `commitUpdate` (signature below is positional).

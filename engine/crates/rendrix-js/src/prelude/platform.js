@@ -139,8 +139,9 @@ class ReadableStream {
       try { return this._source.pull(this._controller); } catch (e) { this._error(e); }
     }).then(() => {
       this._pulling = false;
-      if (this._pullAgain) { this._pullAgain = false; this._maybePull(); }
-    }, e => { this._pulling = false; this._error(e); });
+      this._pullAgain = false;
+      this._maybePull();
+    }, e => { this._pulling = false; this._pullAgain = false; this._error(e); });
   }
   _close() {
     if (this._state !== 'readable') return;
@@ -231,7 +232,12 @@ class ReadableStream {
       if (!preventCancel) reader.cancel(err).catch(() => {});
     };
     if (signal) {
-      if (signal.aborted) { onAbort(); return Promise.reject(__streamAbortErr(signal.reason)); }
+      if (signal.aborted) {
+        onAbort();
+        try { reader.releaseLock(); } catch (_) {}
+        try { writer.releaseLock(); } catch (_) {}
+        return Promise.reject(__streamAbortErr(signal.reason));
+      }
       signal.addEventListener('abort', onAbort, { once: true });
     }
     const pump = () => {
@@ -561,7 +567,6 @@ class BroadcastChannel extends EventTarget {
     super();
     this.name = String(name);
     this._closed = false;
-    this.onmessage = null;
     this.onmessageerror = null;
     let set = __broadcastChannels.get(this.name);
     if (!set) { set = new Set(); __broadcastChannels.set(this.name, set); }
@@ -577,9 +582,6 @@ class BroadcastChannel extends EventTarget {
       queueMicrotask(() => {
         if (ch._closed) return;
         const ev = new MessageEvent('message', { data: structuredCloneImpl(payload), origin: locationObj.origin });
-        if (typeof ch.onmessage === 'function') {
-          try { ch.onmessage.call(ch, ev); } catch (e) { reportError(e); }
-        }
         ch.dispatchEvent(ev);
       });
     }
@@ -970,12 +972,7 @@ Object.assign(cryptoObj.subtle, {
 
 const __baseStructuredClone = structuredCloneImpl;
 function __enhancedStructuredClone(value, options) {
-  let cloned;
-  if (value instanceof DataView) cloned = new DataView(value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength));
-  else if (value instanceof Blob) cloned = value instanceof File ? new File([value._bytes], value.name, { type: value.type, lastModified: value.lastModified }) : new Blob([value._bytes], { type: value.type });
-  else if (value instanceof URL) cloned = new URL(value.href);
-  else if (value instanceof URLSearchParams) cloned = new URLSearchParams(value.toString());
-  else cloned = __baseStructuredClone(value);
+  const cloned = __baseStructuredClone(value);
   if (options && Array.isArray(options.transfer)) __detachTransferables(options.transfer);
   return cloned;
 }
@@ -990,7 +987,7 @@ class EventSource extends EventTarget {
     this.url = new URL(String(url), locationObj.href).href;
     this.withCredentials = !!init.withCredentials;
     this.readyState = 0;
-    this.onopen = null; this.onmessage = null; this.onerror = null;
+    this.onopen = null;
     this._lastEventId = '';
     this._retryMs = 3000;
     this._closed = false;
@@ -1021,7 +1018,6 @@ class EventSource extends EventTarget {
       if (this._closed) return;
       this.readyState = 0;
       const ev = new Event('error');
-      if (typeof this.onerror === 'function') this.onerror(ev);
       this.dispatchEvent(ev);
     });
   }
@@ -1031,7 +1027,6 @@ class EventSource extends EventTarget {
       if (!data.length) { eventName = 'message'; return; }
       this._lastEventId = id;
       const ev = new MessageEvent(eventName, { data: data.join('\n'), origin: new URL(this.url).origin, lastEventId: id });
-      if (eventName === 'message' && typeof this.onmessage === 'function') this.onmessage(ev);
       this.dispatchEvent(ev);
       data = []; eventName = 'message';
     };

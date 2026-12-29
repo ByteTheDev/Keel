@@ -441,12 +441,17 @@ fn point_shadow(world: vec3<f32>, n: vec3<f32>) -> f32 {
         return 1.0;
     }
     let delta = world - frame.point_shadow.xyz;
-    let dist = length(delta);
-    let bias = frame.shadow.w * 6.0;
-    let dir = delta / max(dist, 1e-5) + n * (bias * 2.0);
+    let ad = abs(delta);
+    // Perspective cube-map depth depends on the face-normal axis distance, not Euclidean length.
+    let z_face = max(ad.x, max(ad.y, ad.z));
+    if (z_face >= far) {
+        return 1.0;
+    }
+    let bias = frame.shadow.w * 4.0;
+    let dir = delta + n * (bias * z_face * 2.0);
     let near = far * 0.01;
-    let compare = far * (dist - near) / (dist * (far - near)) - bias;
-    return textureSampleCompareLevel(point_shadow_map, point_shadow_samp, dir, compare);
+    let compare = far * (z_face - near) / (max(z_face, near) * (far - near)) - bias;
+    return textureSampleCompareLevel(point_shadow_map, point_shadow_samp, dir, clamp(compare, 0.0, 1.0));
 }
 
 fn eval_direct_pbr(

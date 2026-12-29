@@ -166,9 +166,14 @@ pub fn compute_registered(rule: &PropertyRule, v: &str, cx: &LengthContext, curr
 fn close_paren(s: &str, open: usize) -> Option<usize> {
     let mut depth = 0i32;
     let mut quote: Option<char> = None;
+    let mut escaped = false;
     for (i, c) in s[open..].char_indices() {
         if let Some(q) = quote {
-            if c == q {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == q {
                 quote = None;
             }
             continue;

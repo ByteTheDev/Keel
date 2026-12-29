@@ -102,8 +102,14 @@ fn run(host: &DomHost, op: &str, args: &[Val]) -> Result<Val, String> {
         // Straight RGBA of a rectangle of a decoded image: url, x, y, w, h.
         "canvas_image_data" => {
             let e = host.engine.borrow().image_pixels(str_of(args, 0)).ok_or("InvalidStateError: the image has not loaded")?;
-            let [x, y, w, h] = [1, 2, 3, 4].map(|i| num(args, i) as usize);
-            if x + w > e.width as usize || y + h > e.height as usize {
+            let coords = [1, 2, 3, 4].map(|i| num(args, i));
+            if coords.iter().any(|v| !v.is_finite() || *v < 0.0 || (*v as f64) > (u32::MAX as f64)) {
+                return Err("OperationError: the rectangle is outside the image".to_string());
+            }
+            let [x, y, w, h] = coords.map(|v| v as usize);
+            let x_end = x.checked_add(w).ok_or("OperationError: the rectangle is outside the image")?;
+            let y_end = y.checked_add(h).ok_or("OperationError: the rectangle is outside the image")?;
+            if x_end > e.width as usize || y_end > e.height as usize {
                 return Err("OperationError: the rectangle is outside the image".to_string());
             }
             let row = |r: usize| ((y + r) * e.width as usize + x) * 4;
@@ -181,7 +187,7 @@ fn batch(host: &DomHost, words: &[f64], strings: &[Val]) {
                     }
                 }
             }
-            _ => {
+            1..35 => {
                 // Everything up to the next command that needs the engine runs on one borrow.
                 let Some(id) = n else {
                     at = end;
@@ -203,11 +209,14 @@ fn batch(host: &DomHost, words: &[f64], strings: &[Val]) {
                         if drawn && !touched.contains(&id) {
                             touched.push(id);
                         }
-                        at = next.max(at);
+                        at = next.max(end);
                     }
                     Err(_) => at = end,
                 }
                 continue;
+            }
+            _ => {
+                // Unknown opcode (e.g. 38..100): skip cleanly so `at` strictly advances.
             }
         }
         at = end;

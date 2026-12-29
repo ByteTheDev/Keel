@@ -1290,14 +1290,22 @@ impl Canvas2D {
                 let len = (b[0] - a[0]).hypot(b[1] - a[1]);
                 if len > 1e-3 && len.is_finite() {
                     let d = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
-                    let reach = if self.cap == LineCap::Square { half } else { 0.0 };
-                    let (n, back) = ([-d[1] * half, d[0] * half], reach + half);
-                    let o = [a[0] - d[0] * back - n[0], a[1] - d[1] * back - n[1]];
-                    let full = len + 2.0 * back;
-                    let quad = [o, [d[0] * full, d[1] * full], [n[0] * 2.0, n[1] * 2.0]];
+                    let n = [-d[1] * half, d[0] * half];
                     let alpha = self.alpha;
-                    let (mix, g) = self.recorder(false);
-                    g.fill_quad(gpu::CAPSULE, quad, [len + 2.0 * reach, half], &Ink { paint: &paint, alpha, inv, shadow: None }, &mix);
+                    if self.cap == LineCap::Round {
+                        let o = [a[0] - d[0] * half - n[0], a[1] - d[1] * half - n[1]];
+                        let full = len + 2.0 * half;
+                        let quad = [o, [d[0] * full, d[1] * full], [n[0] * 2.0, n[1] * 2.0]];
+                        let (mix, g) = self.recorder(false);
+                        g.fill_quad(gpu::CAPSULE, quad, [len, half], &Ink { paint: &paint, alpha, inv, shadow: None }, &mix);
+                    } else {
+                        let reach = if self.cap == LineCap::Square { half } else { 0.0 };
+                        let o = [a[0] - d[0] * reach - n[0], a[1] - d[1] * reach - n[1]];
+                        let full = len + 2.0 * reach;
+                        let quad = [o, [d[0] * full, d[1] * full], [n[0] * 2.0, n[1] * 2.0]];
+                        let (mix, g) = self.recorder(false);
+                        g.fill_quad(gpu::FILL, quad, [0.0, 0.0], &Ink { paint: &paint, alpha, inv, shadow: None }, &mix);
+                    }
                     return self.mark(self.limit());
                 }
             }
@@ -1307,16 +1315,23 @@ impl Canvas2D {
             if let Ok([a, b]) = <[[f32; 2]; 2]>::try_from(p.as_slice()) {
                 let len = (b[0] - a[0]).hypot(b[1] - a[1]);
                 if len > 1e-3 && len.is_finite() {
-                    // One segment: a capsule quad.
                     let d = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
-                    let reach = if self.cap == LineCap::Square { half } else { 0.0 };
-                    let (n, back) = ([-d[1] * half, d[0] * half], reach + half);
-                    let o = [a[0] - d[0] * back - n[0], a[1] - d[1] * back - n[1]];
-                    let full = len + 2.0 * back;
-                    let quad = [o, [d[0] * full, d[1] * full], [n[0] * 2.0, n[1] * 2.0]];
+                    let n = [-d[1] * half, d[0] * half];
                     let alpha = self.alpha;
-                    let (mix, g) = self.recorder(false);
-                    g.fill_quad(gpu::CAPSULE, quad, [len + 2.0 * reach, half], &Ink { paint: &paint, alpha, inv, shadow: None }, &mix);
+                    if self.cap == LineCap::Round {
+                        let o = [a[0] - d[0] * half - n[0], a[1] - d[1] * half - n[1]];
+                        let full = len + 2.0 * half;
+                        let quad = [o, [d[0] * full, d[1] * full], [n[0] * 2.0, n[1] * 2.0]];
+                        let (mix, g) = self.recorder(false);
+                        g.fill_quad(gpu::CAPSULE, quad, [len, half], &Ink { paint: &paint, alpha, inv, shadow: None }, &mix);
+                    } else {
+                        let reach = if self.cap == LineCap::Square { half } else { 0.0 };
+                        let o = [a[0] - d[0] * reach - n[0], a[1] - d[1] * reach - n[1]];
+                        let full = len + 2.0 * reach;
+                        let quad = [o, [d[0] * full, d[1] * full], [n[0] * 2.0, n[1] * 2.0]];
+                        let (mix, g) = self.recorder(false);
+                        g.fill_quad(gpu::FILL, quad, [0.0, 0.0], &Ink { paint: &paint, alpha, inv, shadow: None }, &mix);
+                    }
                     return self.mark(self.limit());
                 }
             }

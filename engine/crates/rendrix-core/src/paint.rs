@@ -71,6 +71,7 @@ pub struct ScrollInfo {
     pub clip: [f32; 4],
     pub max_x: f32,
     pub max_y: f32,
+    pub inv: Option<Matrix>,
 }
 
 pub(crate) struct Painter<'a> {
@@ -478,17 +479,21 @@ impl<'a> Painter<'a> {
         // child on its own would leave the glass behind.
         let mut moving = if self.engine.record_motion && is_real && !three_d && style.offset_path.is_none() && !self.in_glass { self.engine.moving(node.id as NodeId) } else { None };
         if let Some(m) = &mut moving {
-            m.motion.rect = [x, y, b.width, b.height];
+            m.motion.rect = rect;
         }
         if three_d {
             if style.has_transform() {
                 let own = transform_matrix4(&style.full_transform(), style.transform_origin, b.width, b.height);
-                f3 = mat4_mul(&mat4_mul(&mat4_translate(x, y, 0.0), &own), &mat4_translate(-x, -y, 0.0));
+                f3 = mat4_mul(&mat4_mul(&mat4_translate(rect[0], rect[1], 0.0), &own), &mat4_translate(-rect[0], -rect[1], 0.0));
             }
             if let Some(c) = ctx3d {
                 f3 = mat4_mul(&c, &f3);
             }
             if style.backface_visibility == rendrix_css::BackfaceVisibility::Hidden && mat4_backfacing(&f3) {
+                if vt_xf {
+                    self.list.push(Item::PopTransform);
+                    self.xf.pop();
+                }
                 return;
             }
             let flat = mat4_flatten(&f3);
@@ -502,7 +507,7 @@ impl<'a> Painter<'a> {
                 // paints (overflow, shadows, outline included) and composite it projected.
                 let reach = style.box_shadow.iter().map(|s| s.blur + s.spread.abs() + s.dx.abs().max(s.dy.abs())).fold(0.0f32, f32::max) + style.outline_width + style.outline_offset.abs() + 2.0;
                 let (ew, eh) = (b.width.max(b.content_width + b.border[3]), b.height.max(b.content_height + b.border[0]));
-                let ext = [x - reach, y - reach, ew + 2.0 * reach, eh + 2.0 * reach];
+                let ext = [rect[0] - reach, rect[1] - reach, ew + 2.0 * reach, eh + 2.0 * reach];
                 self.list.push(Item::PushLayer(LayerInfo { rect: ext, opacity: 1.0, projection: Some(mat4_homography(&f3)), ..Default::default() }));
                 pops.push(Item::PopLayer);
                 // Nothing inside is culled against the flat approximation.
@@ -514,7 +519,7 @@ impl<'a> Painter<'a> {
             self.xf.push(cum);
             popped_xf = true;
         } else if style.has_transform() || moving.as_ref().is_some_and(|m| m.transform) {
-            let full = crate::motion::box_transform(&style, [x, y, b.width, b.height]);
+            let full = crate::motion::box_transform(&style, rect);
             if let Some(m) = &mut moving {
                 m.motion.transform = Some(self.list.items.len());
             }
@@ -663,20 +668,25 @@ impl<'a> Painter<'a> {
         // Children paint inside this box's perspective; a `preserve-3d` box also hands them
         // its own matrix and closes its flat drawing first, so each child projects itself.
         let persp = style.perspective.map(|d| {
-            let po = (x + style.perspective_origin.0.resolve(b.width).unwrap_or(b.width / 2.0), y + style.perspective_origin.1.resolve(b.height).unwrap_or(b.height / 2.0));
+            let po = (rect[0] + style.perspective_origin.0.resolve(b.width).unwrap_or(b.width / 2.0), rect[1] + style.perspective_origin.1.resolve(b.height).unwrap_or(b.height / 2.0));
             mat4_mul(&mat4_mul(&mat4_translate(po.0, po.1, 0.0), &mat4_perspective(d)), &mat4_translate(-po.0, -po.1, 0.0))
         });
         let child_ctx = if preserve {
             let base = if three_d { f3 } else if style.has_transform() {
                 let own = transform_matrix4(&style.full_transform(), style.transform_origin, b.width, b.height);
-                mat4_mul(&mat4_mul(&mat4_translate(x, y, 0.0), &own), &mat4_translate(-x, -y, 0.0))
+                mat4_mul(&mat4_mul(&mat4_translate(rect[0], rect[1], 0.0), &own), &mat4_translate(-rect[0], -rect[1], 0.0))
             } else { IDENTITY4 };
             Some(persp.map_or(base, |p| mat4_mul(&base, &p)))
         } else {
             persp
         };
         if preserve && child_ctx.is_some_and(|m| m != IDENTITY4) {
-            self.paint_decorations(node, &style, &b, rect, x, y, visible, is_real);
+            self.paint_decorations(node, &style, &b, rect, visible, is_real);
+            if pushed_clip_path {
+                self.list.push(Item::PopClip);
+                self.clips.pop();
+                pushed_clip_path = false;
+            }
             for p in pops.drain(..).rev() {
                 self.list.push(p);
             }
@@ -695,15 +705,17 @@ impl<'a> Painter<'a> {
             self.ctx3d.push(child_ctx);
             self.paint_children(node, &style, &b, rect, origin);
             self.ctx3d.pop();
-            self.paint_decorations(node, &style, &b, rect, x, y, visible, is_real);
+            self.paint_decorations(node, &style, &b, rect, visible, is_real);
         }
 
-        for p in pops.into_iter().rev() {
-            self.list.push(p);
-        }
+        // `clip-path` was pushed inside any layer/transform, so it MUST pop before `pops`
+        // (LIFO), otherwise `PopClip` leaks outside `PopLayer` and pops an ancestor's clip.
         if pushed_clip_path {
             self.list.push(Item::PopClip);
             self.clips.pop();
+        }
+        for p in pops.into_iter().rev() {
+            self.list.push(p);
         }
         if popped_3d_clip {
             self.clips.pop();
@@ -722,7 +734,7 @@ impl<'a> Painter<'a> {
 
     /// The `resize` grip and the outline, painted over the box's content.
     #[allow(clippy::too_many_arguments)]
-    fn paint_decorations(&mut self, node: &LayoutNode, style: &ComputedStyle, b: &BoxLayout, rect: [f32; 4], x: f32, y: f32, visible: bool, is_real: bool) {
+    fn paint_decorations(&mut self, node: &LayoutNode, style: &ComputedStyle, b: &BoxLayout, rect: [f32; 4], visible: bool, is_real: bool) {
         let style = style.clone();
         let b = *b;
         // `resize` grip: three short diagonal rows of dots in the bottom-right corner.
@@ -742,9 +754,17 @@ impl<'a> Painter<'a> {
         }
 
         if visible && style.outline_width > 0.0 && !style.outline_color.is_transparent() && !matches!(style.outline_style, BorderStyle::None | BorderStyle::Hidden) {
-            let o = style.outline_offset + style.outline_width / 2.0;
-            let r = [x - o - style.outline_width / 2.0, y - o - style.outline_width / 2.0, b.width + 2.0 * o + style.outline_width, b.height + 2.0 * o + style.outline_width];
-            let radii = resolve_radii(&style, b.width, b.height).map(|v| v + o + style.outline_width / 2.0);
+            let outset = style.outline_offset + style.outline_width;
+            let r = [
+                rect[0] - outset,
+                rect[1] - outset,
+                (b.width + 2.0 * outset).max(0.0),
+                (b.height + 2.0 * outset).max(0.0),
+            ];
+            // CSS UI 4: sharp corners (border-radius: 0) stay sharp; non-zero corners expand
+            // by outline-offset + outline-width and clamp to >= 0.0.
+            let radii = resolve_radii(&style, b.width, b.height)
+                .map(|v| if v > 0.0 { (v + outset).max(0.0) } else { 0.0 });
             let s = [style.outline_style; 4];
             let border = Border { widths: [style.outline_width; 4], colors: shaded_border_colors(s, [style.outline_color; 4]), styles: s.map(border_style_code) };
             self.list.push(Item::Rect(RectItem { rect: r, radii, fill: Fill::None, border: Some(border) }));
@@ -1224,22 +1244,74 @@ impl<'a> Painter<'a> {
                 let is_real = node.id & ANON == 0;
                 let dom = if is_real { Some(node.id as NodeId) } else { None };
                 let control = dom.filter(|d| engine.doc.is_text_control(*d) || engine.doc.tag(*d) == Some("textarea"));
+                let is_input = control.is_some_and(|c| engine.doc.tag(c) == Some("input"));
+                let is_textarea = control.is_some_and(|c| engine.doc.tag(c) == Some("textarea"));
+                let is_password = is_input
+                    && control.is_some_and(|c| engine.doc.get_attr(c, "type").is_some_and(|t| t.eq_ignore_ascii_case("password")));
                 let mut tx = content_x;
+                let mut ty_scroll = 0.0f32;
+                let mut textarea_max_y = 0.0f32;
+                let mut textarea_para_h = 0.0f32;
                 let mut clipped = false;
                 if let Some(c) = control {
                     self.list.push(Item::PushClip { rect: [content_x, content_y, content_w, content_h], radius: 0.0 });
                     clipped = true;
                     let focused = engine.doc.element(c).is_some_and(|e| e.flags.focus);
-                    if focused && engine.doc.tag(c) == Some("input") {
-                        // Keep the caret inside the visible field.
-                        let sel = engine.doc.element(c).unwrap().form.selection_end;
-                        let (cx, _, _) = engine.caret_geometry(content, None, sel);
+                    if focused && is_input {
+                        // Keep the caret inside the visible field (mapping password char offsets to `•` bytes).
+                        let raw_sel = engine.doc.element(c).unwrap().form.selection_end;
+                        let val = engine.doc.value(c);
+                        let disp_sel = crate::value_byte_to_display_byte(&val, raw_sel, is_password);
+                        let (cx, _, _) = engine.caret_geometry(content, None, disp_sel);
                         tx -= engine.input_scroll(c, cx, content_w);
+                    } else if is_textarea {
+                        // Vertical scrolling for `<textarea>`: register as a scroll container and
+                        // keep the caret inside the viewport when focused.
+                        let (para_h, caret_y_h) = {
+                            let mut ts = engine.text_borrow();
+                            let para = ts.paragraph(content, Some(content_w));
+                            let ch = if focused {
+                                let sel = engine.doc.element(c).unwrap().form.selection_end;
+                                let fallback_h = content.container.line_height.resolve(content.container.font_size);
+                                let (_, cy, lh) = ts.caret_in(&para, sel, fallback_h);
+                                Some((cy, lh))
+                            } else {
+                                None
+                            };
+                            (para.height, ch)
+                        };
+                        textarea_para_h = para_h;
+                        textarea_max_y = (para_h - content_h).max(0.0);
+                        let (_, mut sy) = engine.scroll_offset(c, 0.0, textarea_max_y);
+                        if let Some((cy, lh)) = caret_y_h {
+                            let orig_sy = sy;
+                            if cy < sy {
+                                sy = cy;
+                            } else if cy + lh > sy + content_h {
+                                sy = (cy + lh - content_h).min(textarea_max_y);
+                            }
+                            sy = sy.clamp(0.0, textarea_max_y);
+                            if (sy - orig_sy).abs() > 0.01 {
+                                engine.scroll.borrow_mut().insert(c, (0.0, sy));
+                            }
+                        }
+                        ty_scroll = sy;
+                        let cur_xf = self.cur_xf();
+                        let inv = if cur_xf == IDENTITY { None } else { mat_invert(cur_xf) };
+                        self.scrolls.push(ScrollInfo {
+                            node: c,
+                            rect: [content_x, content_y, content_w, content_h],
+                            clip: self.cur_clip(),
+                            max_x: 0.0,
+                            max_y: textarea_max_y,
+                            inv,
+                        });
                     }
                 }
-                let content_y = content_y + text_dy;
+                let content_y_base = content_y;
+                let content_y = content_y + text_dy - ty_scroll;
                 let vertical = style.writing_mode.is_vertical();
-                let width = if control.is_some() && engine.doc.tag(control.unwrap()) == Some("input") {
+                let width = if is_input {
                     1.0e5
                 } else if vertical {
                     content_h
@@ -1311,8 +1383,11 @@ impl<'a> Painter<'a> {
                 if let (Some(c), true) = (control, visible) {
                     let el = engine.doc.element(c).unwrap();
                     if el.flags.focus {
-                        let (s, e) = (el.form.selection_start, el.form.selection_end);
-                        let w = if engine.doc.tag(c) == Some("input") { None } else { Some(content_w) };
+                        let (raw_s, raw_e) = (el.form.selection_start, el.form.selection_end);
+                        let val = engine.doc.value(c);
+                        let s = crate::value_byte_to_display_byte(&val, raw_s, is_password);
+                        let e = crate::value_byte_to_display_byte(&val, raw_e, is_password);
+                        let w = if is_input { None } else { Some(content_w) };
                         let show_caret = engine.caret_visible() && s == e;
                         if s != e || show_caret {
                             // One paragraph lookup serves selection geometry and the caret
@@ -1320,37 +1395,57 @@ impl<'a> Painter<'a> {
                             let mut ts = engine.text_borrow();
                             let para = ts.paragraph(content, w);
                             if s != e {
+                                let sel_col = style.accent_color.unwrap_or(rendrix_css::DEFAULT_ACCENT).with_alpha_mul(0.32);
                                 for r in ts.selection_rects_in(&para, s, e) {
-                                    self.list.push(Item::Rect(RectItem { rect: [tx + r[0], content_y + r[1], r[2], r[3]], radii: [0.0; 4], fill: Fill::Solid(Color::rgba(0.10, 0.45, 0.91, 0.30)), border: None }));
+                                    self.list.push(Item::Rect(RectItem { rect: [tx + r[0], content_y + r[1], r[2], r[3]], radii: [0.0; 4], fill: Fill::Solid(sel_col), border: None }));
                                 }
                             }
                             if show_caret {
                                 let fallback_h = content.container.line_height.resolve(content.container.font_size);
                                 let (cx, cy, ch) = ts.caret_in(&para, e, fallback_h);
                                 let col = style.caret_color.unwrap_or(style.color);
-                                self.list.push(Item::Rect(RectItem { rect: [tx + cx, content_y + cy, 1.0, ch], radii: [0.0; 4], fill: Fill::Solid(col), border: None }));
+                                let cw = (style.font_size / 12.0).clamp(1.25, 2.0);
+                                self.list.push(Item::Rect(RectItem { rect: [tx + cx, content_y + cy, cw, ch], radii: [cw * 0.5; 4], fill: Fill::Solid(col), border: None }));
                             }
                         }
                     }
+                }
+                if is_textarea && visible && textarea_max_y > 0.5 && style.scrollbar_width != rendrix_css::ScrollbarWidth::None {
+                    let track = (content_h - 4.0).max(1.0);
+                    let thumb = (content_h / textarea_para_h * track).clamp(20.0, track);
+                    let ty = content_y_base + 2.0 + (ty_scroll / textarea_max_y) * (track - thumb);
+                    let sw = if style.scrollbar_width == rendrix_css::ScrollbarWidth::Thin { 4.0 } else { 6.0 };
+                    let dark = style.color_scheme.is_dark(engine.dark);
+                    let default_thumb = if dark { Color::rgba(1.0, 1.0, 1.0, 0.36) } else { Color::rgba(0.0, 0.0, 0.0, 0.34) };
+                    let (thumb_c, track_c) = style.scrollbar_color.unwrap_or((default_thumb, Color::TRANSPARENT));
+                    let sx = content_x + content_w - sw - 2.0;
+                    if track_c.a > 0.0 {
+                        self.list.push(Item::Rect(RectItem { rect: [sx, content_y_base + 2.0, sw, track], radii: [sw / 2.0; 4], fill: Fill::Solid(track_c), border: None }));
+                    }
+                    self.list.push(Item::Rect(RectItem { rect: [sx, ty, sw, thumb], radii: [sw / 2.0; 4], fill: Fill::Solid(thumb_c), border: None }));
                 }
                 if clipped {
                     self.list.push(Item::PopClip);
                 }
                 // Hit regions for inline elements nested in the paragraph.
-                let para = engine.text_borrow().paragraph(&display_content, Some(width));
-                let inline_len = if width > 0.0 && width < 1.0e4 { width } else { para.width };
-                for seg in &para.segments {
-                    let Some(run) = display_content.runs.get(seg.run) else { continue };
-                    if run.node != node.id && run.node & ANON == 0 {
-                        let r = match style.writing_mode {
-                            rendrix_css::WritingMode::HorizontalTb => [tx + seg.x, content_y + seg.line_top, seg.w, seg.line_height],
-                            rendrix_css::WritingMode::VerticalRl | rendrix_css::WritingMode::SidewaysRl => {
-                                [tx + para.height - (seg.line_top + seg.line_height), content_y + seg.x, seg.line_height, seg.w]
-                            }
-                            rendrix_css::WritingMode::VerticalLr => [tx + seg.line_top, content_y + seg.x, seg.line_height, seg.w],
-                            rendrix_css::WritingMode::SidewaysLr => [tx + seg.line_top, content_y + inline_len - (seg.x + seg.w), seg.line_height, seg.w],
-                        };
-                        self.add_hit(run.node as NodeId, r, &run.style);
+                // Guarded by an O(runs) check so plain text blocks (~95%) and `<input>` controls
+                // skip an unnecessary paragraph cache lookup (and `<input>` cache miss) every frame.
+                if display_content.runs.iter().any(|r| r.node != node.id && r.node & ANON == 0) {
+                    let para = engine.text_borrow().paragraph(&display_content, Some(width));
+                    let inline_len = if width > 0.0 && width < 1.0e4 { width } else { para.width };
+                    for seg in &para.segments {
+                        let Some(run) = display_content.runs.get(seg.run) else { continue };
+                        if run.node != node.id && run.node & ANON == 0 {
+                            let r = match style.writing_mode {
+                                rendrix_css::WritingMode::HorizontalTb => [tx + seg.x, content_y + seg.line_top, seg.w, seg.line_height],
+                                rendrix_css::WritingMode::VerticalRl | rendrix_css::WritingMode::SidewaysRl => {
+                                    [tx + para.height - (seg.line_top + seg.line_height), content_y + seg.x, seg.line_height, seg.w]
+                                }
+                                rendrix_css::WritingMode::VerticalLr => [tx + seg.line_top, content_y + seg.x, seg.line_height, seg.w],
+                                rendrix_css::WritingMode::SidewaysLr => [tx + seg.line_top, content_y + inline_len - (seg.x + seg.w), seg.line_height, seg.w],
+                            };
+                            self.add_hit(run.node as NodeId, r, &run.style);
+                        }
                     }
                 }
             }
@@ -1467,14 +1562,25 @@ impl<'a> Painter<'a> {
                     let accent = node.style.accent_color.unwrap_or(rendrix_css::DEFAULT_ACCENT);
                     let white = Fill::Solid(if accent.contrast(Color::WHITE) >= accent.contrast(Color::BLACK) { Color::WHITE } else { Color::BLACK });
                     if ty == "checkbox" {
-                        // A check built from two rotated bars.
+                        // A centred checkmark built from two rotated bars meeting cleanly at one shared vertex.
                         let (cx, cy, s) = (content_x + content_w / 2.0, content_y + content_h / 2.0, content_w.min(content_h));
-                        let bar = |angle: f32, ox: f32, oy: f32, len: f32| {
-                            let m = mat_mul([1.0, 0.0, 0.0, 1.0, cx + ox, cy + oy], transform_matrix(&[rendrix_css::TransformOp::Rotate(angle)], (Dim::Px(0.0), Dim::Px(0.0)), 0.0, 0.0));
+                        let thick = (s * 0.15).max(1.5);
+                        let (vx, vy) = (cx - s * 0.08, cy + s * 0.18);
+                        let short_len = s * 0.28 + thick * 0.5;
+                        let long_len = s * 0.50 + thick * 0.5;
+                        let bar = |angle: f32, x0: f32, y0: f32, len: f32| {
+                            let m = mat_mul([1.0, 0.0, 0.0, 1.0, x0, y0], transform_matrix(&[rendrix_css::TransformOp::Rotate(angle)], (Dim::Px(0.0), Dim::Px(0.0)), 0.0, 0.0));
                             (m, len)
                         };
-                        let thick = (s * 0.16).max(1.5);
-                        for (m, len) in [bar(0.785, -s * 0.12, s * 0.02, s * 0.26), bar(-0.785, s * 0.10, s * 0.08, s * 0.5)] {
+                        let d = std::f32::consts::FRAC_1_SQRT_2;
+                        let short_start_x = vx - (s * 0.28) * d;
+                        let short_start_y = vy - (s * 0.28) * d;
+                        let long_start_x = vx - (thick * 0.25) * d;
+                        let long_start_y = vy + (thick * 0.25) * d;
+                        for (m, len) in [
+                            bar(std::f32::consts::FRAC_PI_4, short_start_x, short_start_y, short_len),
+                            bar(-std::f32::consts::FRAC_PI_4, long_start_x, long_start_y, long_len),
+                        ] {
                             self.list.push(Item::PushTransform(m));
                             self.list.push(Item::Rect(RectItem { rect: [0.0, -thick / 2.0, len, thick], radii: [thick / 2.0; 4], fill: white.clone(), border: None }));
                             self.list.push(Item::PopTransform);
@@ -1521,27 +1627,34 @@ impl<'a> Painter<'a> {
         let is_root = node.id == self.root as u64;
         let mut child_origin = (rect[0], rect[1]);
         let mut pushed_clip = false;
+        let mut root_max_x = 0.0f32;
+        let mut root_max_y = 0.0f32;
         if clips && !is_root {
-            let inner = [rect[0] + b.border[3], rect[1] + b.border[0], rect[2] - b.border[1] - b.border[3], rect[3] - b.border[0] - b.border[2]];
+            let inner = [rect[0] + b.border[3], rect[1] + b.border[0], (rect[2] - b.border[1] - b.border[3]).max(0.0), (rect[3] - b.border[0] - b.border[2]).max(0.0)];
             let r = resolve_radii(style, b.width, b.height);
-            self.list.push(Item::PushClip { rect: inner, radius: r[0].max(0.0) });
+            let inner_r = (r[0] - b.border[0].max(b.border[3])).max(0.0);
+            self.list.push(Item::PushClip { rect: inner, radius: inner_r });
             let c = intersect(self.cur_clip(), aabb(self.cur_xf(), inner));
             self.clips.push(c);
             pushed_clip = true;
-            let scrollable = matches!(style.overflow_y, Overflow::Scroll | Overflow::Auto) || matches!(style.overflow_x, Overflow::Scroll | Overflow::Auto);
-            if scrollable {
-                let max_y = (b.content_height - inner[3]).max(0.0);
-                let max_x = (b.content_width - inner[2]).max(0.0);
+            let scrollable_x = matches!(style.overflow_x, Overflow::Scroll | Overflow::Auto);
+            let scrollable_y = matches!(style.overflow_y, Overflow::Scroll | Overflow::Auto);
+            if scrollable_x || scrollable_y {
+                let max_x = if scrollable_x { (b.content_width - inner[2]).max(0.0) } else { 0.0 };
+                let max_y = if scrollable_y { (b.content_height - inner[3]).max(0.0) } else { 0.0 };
                 let (sx, sy) = engine.scroll_offset(node.id as NodeId, max_x, max_y);
                 child_origin = (rect[0] - sx, rect[1] - sy);
-                self.scrolls.push(ScrollInfo { node: node.id as NodeId, rect: inner, clip: self.cur_clip(), max_x, max_y });
+                let cur_xf = self.cur_xf();
+                let inv = if cur_xf == IDENTITY { None } else { mat_invert(cur_xf) };
+                self.scrolls.push(ScrollInfo { node: node.id as NodeId, rect: inner, clip: self.cur_clip(), max_x, max_y, inv });
             }
         }
         if is_root {
-            let max_y = (b.content_height.max(b.height) - self.list.height).max(0.0);
-            let (sx, sy) = engine.scroll_offset(node.id as NodeId, 0.0, max_y);
+            root_max_x = if matches!(style.overflow_x, Overflow::Hidden | Overflow::Clip) { 0.0 } else { (b.content_width.max(b.width) - self.list.width).max(0.0) };
+            root_max_y = if matches!(style.overflow_y, Overflow::Hidden | Overflow::Clip) { 0.0 } else { (b.content_height.max(b.height) - self.list.height).max(0.0) };
+            let (sx, sy) = engine.scroll_offset(node.id as NodeId, root_max_x, root_max_y);
             child_origin = (rect[0] - sx, rect[1] - sy);
-            self.scrolls.push(ScrollInfo { node: node.id as NodeId, rect: [0.0, 0.0, self.list.width, self.list.height], clip: [0.0, 0.0, self.list.width, self.list.height], max_x: 0.0, max_y });
+            self.scrolls.push(ScrollInfo { node: node.id as NodeId, rect: [0.0, 0.0, self.list.width, self.list.height], clip: [0.0, 0.0, self.list.width, self.list.height], max_x: root_max_x, max_y: root_max_y, inv: None });
         }
 
         // Stacking: negative z, in-flow, positioned/z=0, positive z.
@@ -1561,43 +1674,38 @@ impl<'a> Painter<'a> {
             order.push((group, if group == 0 || group == 3 { z } else { 0 }, i));
         }
         if has_out_of_flow && order.len() > 1 {
+            // Precompute DOM ancestor paths once (O(N * depth)) instead of allocating two Vecs
+            // on every sort comparison (O(N log N * depth)).
             let mut sibling_pos: std::collections::HashMap<NodeId, u32> = std::collections::HashMap::new();
             let mut indexed_parents: std::collections::HashSet<NodeId> = std::collections::HashSet::new();
             let doc = &engine.doc;
-            let origin_of = |box_id: u64| -> (NodeId, u8) {
-                if box_id & ANON == 0 {
-                    (box_id as NodeId, 1)
-                } else {
-                    let parent = ((box_id & !ANON) >> 8) as NodeId;
-                    let slot = (box_id & 0xff) as u8;
-                    let rank = if slot == 250 { 0 } else if slot == 251 { 2 } else { 1 };
-                    (parent, rank)
-                }
-            };
+            let origins: Vec<(NodeId, u8, Vec<NodeId>)> = node
+                .children
+                .iter()
+                .map(|c| {
+                    let (nid, rank) = crate::boxtree::anon_origin(c.id);
+                    let mut path = Vec::new();
+                    if doc.is_alive(nid) {
+                        let mut cur = Some(nid);
+                        while let Some(id) = cur {
+                            path.push(id);
+                            cur = doc.parent(id);
+                        }
+                        path.reverse();
+                    }
+                    (nid, rank, path)
+                })
+                .collect();
             order.sort_by(|&(ga, za, ia), &(gb, zb, ib)| {
                 ga.cmp(&gb).then_with(|| za.cmp(&zb)).then_with(|| {
-                    let (na, ra) = origin_of(node.children[ia].id);
-                    let (nb, rb) = origin_of(node.children[ib].id);
+                    let (na, ra, ref path_a) = origins[ia];
+                    let (nb, rb, ref path_b) = origins[ib];
                     if na == nb {
                         return ra.cmp(&rb).then_with(|| ia.cmp(&ib));
                     }
-                    if !doc.is_alive(na) || !doc.is_alive(nb) {
+                    if path_a.is_empty() || path_b.is_empty() {
                         return ia.cmp(&ib);
                     }
-                    let mut path_a = Vec::with_capacity(8);
-                    let mut cur = Some(na);
-                    while let Some(id) = cur {
-                        path_a.push(id);
-                        cur = doc.parent(id);
-                    }
-                    let mut path_b = Vec::with_capacity(8);
-                    let mut cur = Some(nb);
-                    while let Some(id) = cur {
-                        path_b.push(id);
-                        cur = doc.parent(id);
-                    }
-                    path_a.reverse();
-                    path_b.reverse();
                     let mut common = 0;
                     let limit = path_a.len().min(path_b.len());
                     while common < limit && path_a[common] == path_b[common] {
@@ -1607,7 +1715,6 @@ impl<'a> Painter<'a> {
                         return ia.cmp(&ib);
                     }
                     if common == path_a.len() {
-                        // `na` is an ancestor of `nb`: element / ::before precedes descendants, ::after follows.
                         return if ra == 2 { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Less };
                     }
                     if common == path_b.len() {
@@ -1634,27 +1741,60 @@ impl<'a> Painter<'a> {
         }
         self.in_glass = outer;
 
-        if pushed_clip {
-            // Overlay scrollbar thumb.
-            let scrollable_y = matches!(style.overflow_y, Overflow::Scroll | Overflow::Auto);
-            if scrollable_y && style.scrollbar_width != rendrix_css::ScrollbarWidth::None {
-                let inner = [rect[0] + b.border[3], rect[1] + b.border[0], rect[2] - b.border[1] - b.border[3], rect[3] - b.border[0] - b.border[2]];
-                let max_y = (b.content_height - inner[3]).max(0.0);
-                if max_y > 0.5 {
-                    let (_, sy) = engine.scroll_offset(node.id as NodeId, 0.0, max_y);
-                    let track = inner[3] - 4.0;
-                    let thumb = (inner[3] / b.content_height * track).clamp(24.0, track);
-                    let ty = inner[1] + 2.0 + (sy / max_y) * (track - thumb);
-                    // `scrollbar-width: thin` narrows the bar; `scrollbar-color` sets thumb and track.
-                    let w = if style.scrollbar_width == rendrix_css::ScrollbarWidth::Thin { 4.0 } else { 6.0 };
-                    let (thumb_c, track_c) = style.scrollbar_color.unwrap_or((Color::rgba(0.5, 0.5, 0.5, 0.55), Color::TRANSPARENT));
-                    let x = inner[0] + inner[2] - w - 2.0;
+        if (pushed_clip || is_root) && style.scrollbar_width != rendrix_css::ScrollbarWidth::None {
+            let (inner, scrollable_x, scrollable_y, content_w, content_h, max_x, max_y) = if is_root {
+                (
+                    [0.0, 0.0, self.list.width, self.list.height],
+                    root_max_x > 0.5,
+                    root_max_y > 0.5,
+                    b.content_width.max(b.width),
+                    b.content_height.max(b.height),
+                    root_max_x,
+                    root_max_y,
+                )
+            } else {
+                let inner = [rect[0] + b.border[3], rect[1] + b.border[0], (rect[2] - b.border[1] - b.border[3]).max(0.0), (rect[3] - b.border[0] - b.border[2]).max(0.0)];
+                let sx = matches!(style.overflow_x, Overflow::Scroll | Overflow::Auto);
+                let sy = matches!(style.overflow_y, Overflow::Scroll | Overflow::Auto);
+                (
+                    inner,
+                    sx,
+                    sy,
+                    b.content_width,
+                    b.content_height,
+                    if sx { (b.content_width - inner[2]).max(0.0) } else { 0.0 },
+                    if sy { (b.content_height - inner[3]).max(0.0) } else { 0.0 },
+                )
+            };
+            let w = if style.scrollbar_width == rendrix_css::ScrollbarWidth::Thin { 4.0 } else { 6.0 };
+            let dark = style.color_scheme.is_dark(engine.dark);
+            let default_thumb = if dark { Color::rgba(1.0, 1.0, 1.0, 0.36) } else { Color::rgba(0.0, 0.0, 0.0, 0.34) };
+            let (thumb_c, track_c) = style.scrollbar_color.unwrap_or((default_thumb, Color::TRANSPARENT));
+            let (sx, sy) = engine.scroll_offset(node.id as NodeId, max_x, max_y);
+            if scrollable_y && max_y > 0.5 && inner[3] > 8.0 {
+                let track = inner[3] - 4.0;
+                let thumb = (inner[3] / content_h.max(1.0) * track).clamp(24.0, track);
+                let ty = inner[1] + 2.0 + (sy / max_y) * (track - thumb);
+                let x = inner[0] + inner[2] - w - 2.0;
+                if track_c.a > 0.0 {
+                    self.list.push(Item::Rect(RectItem { rect: [x, inner[1] + 2.0, w, track], radii: [w / 2.0; 4], fill: Fill::Solid(track_c), border: None }));
+                }
+                self.list.push(Item::Rect(RectItem { rect: [x, ty, w, thumb], radii: [w / 2.0; 4], fill: Fill::Solid(thumb_c), border: None }));
+            }
+            if scrollable_x && max_x > 0.5 && inner[2] > 8.0 {
+                let track = inner[2] - 4.0 - if scrollable_y && max_y > 0.5 { w + 4.0 } else { 0.0 };
+                if track > 8.0 {
+                    let thumb = (inner[2] / content_w.max(1.0) * track).clamp(24.0, track);
+                    let tx = inner[0] + 2.0 + (sx / max_x) * (track - thumb);
+                    let y = inner[1] + inner[3] - w - 2.0;
                     if track_c.a > 0.0 {
-                        self.list.push(Item::Rect(RectItem { rect: [x, inner[1] + 2.0, w, track], radii: [w / 2.0; 4], fill: Fill::Solid(track_c), border: None }));
+                        self.list.push(Item::Rect(RectItem { rect: [inner[0] + 2.0, y, track, w], radii: [w / 2.0; 4], fill: Fill::Solid(track_c), border: None }));
                     }
-                    self.list.push(Item::Rect(RectItem { rect: [x, ty, w, thumb], radii: [w / 2.0; 4], fill: Fill::Solid(thumb_c), border: None }));
+                    self.list.push(Item::Rect(RectItem { rect: [tx, y, thumb, w], radii: [w / 2.0; 4], fill: Fill::Solid(thumb_c), border: None }));
                 }
             }
+        }
+        if pushed_clip {
             self.list.push(Item::PopClip);
             self.clips.pop();
         }

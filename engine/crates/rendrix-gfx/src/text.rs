@@ -184,8 +184,10 @@ pub struct TextSystem {
     swash: SwashCache,
     // Integer keys hashed once per text measurement: a fast hasher (see `IdHasher`).
     cache: HashMap<ParaKey, CacheEntry, rendrix_layout::IdBuildHasher>,
+    cache_lru: std::collections::VecDeque<(u64, ParaKey)>,
     /// One fully shaped paragraph per content key (the rewrap clone source).
     templates: rendrix_layout::IdMap<TemplateEntry>,
+    template_lru: std::collections::VecDeque<(u64, u64)>,
     clock: u64,
     installed: HashSet<String>,
     /// Stats for tests/profiling.
@@ -320,7 +322,7 @@ impl TextSystem {
         FONT_DB_LOAD_NANOS.with(|c| c.set(start.elapsed().as_nanos() as u64));
         let fonts = FontSystem::new_with_locale_and_db("en-US".to_string(), db);
         let installed = build_installed(&fonts);
-        TextSystem { fonts, font_state: FontState::Loaded, swash: SwashCache::new(), cache: HashMap::default(), templates: rendrix_layout::IdMap::default(), clock: 0, installed, shape_count: 0, rewrap_count: 0, cache_hits: 0, shape_nanos: 0, rewrap_nanos: 0, font_revision: 1, given: ShapedText::default() }
+        TextSystem { fonts, font_state: FontState::Loaded, swash: SwashCache::new(), cache: HashMap::default(), cache_lru: std::collections::VecDeque::new(), templates: rendrix_layout::IdMap::default(), template_lru: std::collections::VecDeque::new(), clock: 0, installed, shape_count: 0, rewrap_count: 0, cache_hits: 0, shape_nanos: 0, rewrap_nanos: 0, font_revision: 1, given: ShapedText::default() }
     }
 
     /// Native: the font database loads on a background thread (disk cache hit or full
@@ -345,7 +347,9 @@ impl TextSystem {
             font_state: FontState::Deferred,
             swash: SwashCache::new(),
             cache: HashMap::default(),
+            cache_lru: std::collections::VecDeque::new(),
             templates: rendrix_layout::IdMap::default(),
+            template_lru: std::collections::VecDeque::new(),
             clock: 0,
             installed: HashSet::new(),
             shape_count: 0,
@@ -378,7 +382,7 @@ impl TextSystem {
         // A placeholder font system: cheap to build (empty database), replaced by
         // `ensure_loaded` before anything can consume it.
         let fonts = FontSystem::new_with_locale_and_db(sys_locale::get_locale().unwrap_or_else(|| "en-US".to_string()), fontdb::Database::new());
-        TextSystem { fonts, font_state: FontState::Loading(rx), swash: SwashCache::new(), cache: HashMap::default(), templates: rendrix_layout::IdMap::default(), clock: 0, installed: HashSet::new(), shape_count: 0, rewrap_count: 0, cache_hits: 0, shape_nanos: 0, rewrap_nanos: 0, font_revision: 1, given: ShapedText::default() }
+        TextSystem { fonts, font_state: FontState::Loading(rx), swash: SwashCache::new(), cache: HashMap::default(), cache_lru: std::collections::VecDeque::new(), templates: rendrix_layout::IdMap::default(), template_lru: std::collections::VecDeque::new(), clock: 0, installed: HashSet::new(), shape_count: 0, rewrap_count: 0, cache_hits: 0, shape_nanos: 0, rewrap_nanos: 0, font_revision: 1, given: ShapedText::default() }
     }
 
     /// Block until the background font-DB load (if any) finished and install the result.
@@ -432,14 +436,16 @@ impl TextSystem {
         self.fonts = FontSystem::new_with_locale_and_db(seed.locale, seed.db);
         self.installed = seed.installed;
         self.cache.clear();
+        self.cache_lru.clear();
         self.templates.clear();
+        self.template_lru.clear();
         self.font_revision += 1;
     }
 
     /// A system with the fonts of another one.
     pub fn from_seed(seed: FontSeed) -> TextSystem {
         let fonts = FontSystem::new_with_locale_and_db(seed.locale, seed.db);
-        TextSystem { fonts, font_state: FontState::Loaded, swash: SwashCache::new(), cache: HashMap::default(), templates: rendrix_layout::IdMap::default(), clock: 0, installed: seed.installed, shape_count: 0, rewrap_count: 0, cache_hits: 0, shape_nanos: 0, rewrap_nanos: 0, font_revision: 1, given: ShapedText::default() }
+        TextSystem { fonts, font_state: FontState::Loaded, swash: SwashCache::new(), cache: HashMap::default(), cache_lru: std::collections::VecDeque::new(), templates: rendrix_layout::IdMap::default(), template_lru: std::collections::VecDeque::new(), clock: 0, installed: seed.installed, shape_count: 0, rewrap_count: 0, cache_hits: 0, shape_nanos: 0, rewrap_nanos: 0, font_revision: 1, given: ShapedText::default() }
     }
 
     /// Everything `list` needs shaped, so that it can be drawn with another text system. Layout
@@ -506,7 +512,9 @@ impl TextSystem {
         }
         self.installed = build_installed(&self.fonts);
         self.cache.clear();
+        self.cache_lru.clear();
         self.templates.clear();
+        self.template_lru.clear();
         self.font_revision += 1;
     }
 
@@ -516,8 +524,10 @@ impl TextSystem {
         self.fonts.db_mut().load_font_data(crate::webfont::decode(data));
         self.installed = build_installed(&self.fonts);
         self.cache.clear();
+        self.cache_lru.clear();
         // New binary fonts can change every glyph: old templates are stale.
         self.templates.clear();
+        self.template_lru.clear();
         self.font_revision += 1;
     }
 }
@@ -681,26 +691,31 @@ fn float_lines(p: &Paragraph) -> Vec<FloatLine> {
     lines
 }
 
-/// The content from `offset` bytes into its text, without any float profile. Line boundaries are
-/// byte boundaries of the run text, so slicing runs there never splits a character.
-fn slice_content(content: &InlineContent, offset: usize) -> InlineContent {
+/// The content from `offset` bytes into its text, without any float profile, plus the number
+/// of leading runs skipped so callers can map sub-paragraph `run` indices back to `content.runs`.
+fn slice_content(content: &InlineContent, offset: usize) -> (InlineContent, usize) {
     let mut runs = Vec::new();
     let mut seen = 0usize;
+    let mut skipped_runs = 0usize;
     for r in &content.runs {
         let len = if r.is_break { 1 } else { r.text.len() };
         if seen + len <= offset {
             seen += len;
+            skipped_runs += 1;
             continue;
         }
         if seen >= offset {
             runs.push(r.clone());
         } else {
-            let cut = offset - seen;
+            let mut cut = (offset - seen).min(r.text.len());
+            while cut > 0 && !r.text.is_char_boundary(cut) {
+                cut -= 1;
+            }
             runs.push(InlineRun { text: r.text[cut..].to_string(), style: r.style.clone(), node: r.node, is_break: false });
         }
         seen += len;
     }
-    InlineContent::new(runs, content.container.clone())
+    (InlineContent::new(runs, content.container.clone()), skipped_runs)
 }
 
 /// Map a CSS font-family list onto a cosmic-text family, given the set of family names
@@ -862,6 +877,7 @@ fn finish_paragraph(buffer: Buffer, text: &str, width: Option<f32>) -> Paragraph
     let mut height = 0.0f32;
     let mut line_count = 0usize;
     for run in buffer.layout_runs() {
+        let line_base = line_starts.get(run.line_i).copied().unwrap_or(0);
         line_count += 1;
         max_w = max_w.max(run.line_w);
         height = height.max(run.line_top + run.line_height);
@@ -879,8 +895,12 @@ fn finish_paragraph(buffer: Buffer, text: &str, width: Option<f32>) -> Paragraph
                     cur = Some(Segment { run: seg_run, x: g.x, w: g.w, line_y: run.line_y, line_top: run.line_top, line_height: run.line_height });
                 }
             }
+            let mut glyph = g.clone();
+            // Store paragraph-global byte offsets (cosmic-text offsets are per-line).
+            glyph.start += line_base;
+            glyph.end += line_base;
             glyphs.push(GlyphInfo {
-                glyph: g.clone(),
+                glyph,
                 line_y: run.line_y,
                 line_top: run.line_top,
                 line_height: run.line_height,
@@ -893,6 +913,36 @@ fn finish_paragraph(buffer: Buffer, text: &str, width: Option<f32>) -> Paragraph
     }
     // Empty content has no height; an explicit trailing newline still occupies a line.
     Paragraph { width: max_w, height, line_count, glyphs, segments, text: text.to_string(), buffer: Some(buffer), float_wrapped: false, line_starts, wrap: width }
+}
+
+/// Evict the single least-recently-used entry in amortized O(1) using a lazy timestamp queue.
+fn evict_lru_one<K: Eq + std::hash::Hash + Copy, V, S: std::hash::BuildHasher>(
+    map: &mut HashMap<K, V, S>,
+    queue: &mut std::collections::VecDeque<(u64, K)>,
+    last_used: impl Fn(&V) -> u64,
+) {
+    while let Some((ts, k)) = queue.pop_front() {
+        if map.get(&k).is_some_and(|v| last_used(v) == ts) {
+            map.remove(&k);
+            return;
+        }
+    }
+    if let Some(victim) = map.iter().min_by_key(|(_, v)| last_used(v)).map(|(&k, _)| k) {
+        map.remove(&victim);
+    }
+}
+
+fn push_lru<K: Eq + std::hash::Hash + Copy, V, S: std::hash::BuildHasher>(
+    map: &HashMap<K, V, S>,
+    queue: &mut std::collections::VecDeque<(u64, K)>,
+    ts: u64,
+    key: K,
+    last_used: impl Fn(&V) -> u64,
+) {
+    queue.push_back((ts, key));
+    if queue.len() > PARA_CACHE_CAP * 4 {
+        queue.retain(|(t, k)| map.get(k).is_some_and(|v| last_used(v) == *t));
+    }
 }
 
 /// Width of the widest unbreakable piece of a paragraph: runs of glyphs between spaces, with
@@ -975,17 +1025,25 @@ impl TextSystem {
     fn build(&mut self, content: &InlineContent, width: Option<f32>) -> Arc<Paragraph> {
         self.ensure_loaded();
         if let (Some(width), Some(wrap)) = (width, content.float_wrap.as_deref()) {
-            // Byte offsets from shaping only map back onto the runs while no `text-transform`
-            // rewrites the text, so transformed text simply does not wrap around floats.
-            if !wrap.bands.is_empty() && content.runs.iter().all(|r| matches!(r.style.text_transform, TextTransform::None)) {
+            // Byte offsets from shaping only map 1:1 back onto the runs while neither
+            // `text-transform` nor `hyphens: none` (soft-hyphen stripping) rewrites run lengths.
+            if !wrap.bands.is_empty()
+                && content.runs.iter().all(|r| {
+                    matches!(r.style.text_transform, TextTransform::None)
+                        && !(matches!(r.style.hyphens, rendrix_css::Hyphens::None) && r.text.contains('\u{ad}'))
+                })
+            {
                 return self.build_wrapped(content, width, wrap);
             }
         }
         let key = content.key();
         if let Some(t) = self.templates.get_mut(&key) {
             self.clock = self.clock.wrapping_add(1);
-            t.last_used = self.clock;
-            if let Some(template) = t.para.buffer.as_ref() {
+            let ts = self.clock;
+            t.last_used = ts;
+            let buf = t.para.buffer.clone();
+            push_lru(&self.templates, &mut self.template_lru, ts, key, |e| e.last_used);
+            if let Some(template) = buf.as_ref() {
                 let t0 = std::time::Instant::now();
                 let para = Arc::new(rewrap_paragraph(template, &mut self.fonts, content, width));
                 self.rewrap_count += 1;
@@ -997,15 +1055,13 @@ impl TextSystem {
         let para = Arc::new(shape_paragraph(&mut self.fonts, &self.installed, content, width));
         self.shape_count += 1;
         self.shape_nanos += t0.elapsed().as_nanos() as u64;
-        // LRU-bounded: same cap as the paragraph cache, so the template set (which pins
-        // its paragraphs' shaped buffers) can never grow unbounded.
-        if self.templates.len() >= PARA_CACHE_CAP {
-            if let Some(victim) = self.templates.iter().min_by_key(|(_, e)| e.last_used).map(|(k, _)| *k) {
-                self.templates.remove(&victim);
-            }
+        if self.templates.len() >= PARA_CACHE_CAP && !self.templates.contains_key(&key) {
+            evict_lru_one(&mut self.templates, &mut self.template_lru, |e| e.last_used);
         }
         self.clock = self.clock.wrapping_add(1);
-        self.templates.insert(key, TemplateEntry { para: para.clone(), last_used: self.clock });
+        let ts = self.clock;
+        self.templates.insert(key, TemplateEntry { para: para.clone(), last_used: ts });
+        push_lru(&self.templates, &mut self.template_lru, ts, key, |e| e.last_used);
         para
     }
 
@@ -1099,23 +1155,22 @@ impl TextSystem {
             self.clock = self.clock.wrapping_add(1);
             self.insert_bounded(ParaKey { content: key, width_bits: width_bits(0.0) }, Arc::new(zero), self.clock);
         }
-        if self.templates.len() >= PARA_CACHE_CAP {
-            if let Some(victim) = self.templates.iter().min_by_key(|(_, e)| e.last_used).map(|(k, _)| *k) {
-                self.templates.remove(&victim);
-            }
+        if self.templates.len() >= PARA_CACHE_CAP && !self.templates.contains_key(&key) {
+            evict_lru_one(&mut self.templates, &mut self.template_lru, |e| e.last_used);
         }
         self.clock = self.clock.wrapping_add(1);
-        self.templates.insert(key, TemplateEntry { para: natural, last_used: self.clock });
+        let ts = self.clock;
+        self.templates.insert(key, TemplateEntry { para: natural, last_used: ts });
+        push_lru(&self.templates, &mut self.template_lru, ts, key, |e| e.last_used);
     }
 
-    /// Insert with the same LRU bound as `paragraph`'s miss path.
+    /// Insert with exact amortized O(1) LRU eviction.
     fn insert_bounded(&mut self, key: ParaKey, para: Arc<Paragraph>, last_used: u64) {
         if self.cache.len() >= PARA_CACHE_CAP && !self.cache.contains_key(&key) {
-            if let Some(victim) = self.cache.iter().min_by_key(|(_, e)| e.last_used).map(|(k, _)| *k) {
-                self.cache.remove(&victim);
-            }
+            evict_lru_one(&mut self.cache, &mut self.cache_lru, |e| e.last_used);
         }
         self.cache.insert(key, CacheEntry { para, last_used });
+        push_lru(&self.cache, &mut self.cache_lru, last_used, key, |e| e.last_used);
     }
 
     pub fn paragraph(&mut self, content: &InlineContent, width: Option<f32>) -> Arc<Paragraph> {
@@ -1142,11 +1197,24 @@ impl TextSystem {
         let key = ParaKey { content: content.key() ^ SALT, width_bits: width_bits(qw) };
         if let Some(e) = self.cache.get_mut(&key) {
             self.clock = self.clock.wrapping_add(1);
-            e.last_used = self.clock;
+            let ts = self.clock;
+            e.last_used = ts;
+            let para = e.para.clone();
             self.cache_hits += 1;
-            return e.para.clone();
+            push_lru(&self.cache, &mut self.cache_lru, ts, key, |e| e.last_used);
+            return para;
         }
         let base = self.paragraph_at(content, Some(qw));
+        // Probe candidate widths via the template buffer directly instead of inserting up to
+        // a dozen throwaway widths into `self.cache` (avoiding cache pollution & eviction churn).
+        let probe = |this: &mut Self, try_w: f32| -> Arc<Paragraph> {
+            let tkey = content.key();
+            if let Some(buf) = this.templates.get(&tkey).and_then(|t| t.para.buffer.clone()) {
+                Arc::new(rewrap_paragraph(&buf, &mut this.fonts, content, Some(quantize_width(try_w))))
+            } else {
+                this.paragraph_at(content, Some(try_w))
+            }
+        };
         let n = base.line_count;
         let chosen = if n < 2 {
             None
@@ -1155,7 +1223,7 @@ impl TextSystem {
                 let (mut lo, mut hi) = ((base.width / n as f32).floor(), qw);
                 while hi - lo > 1.0 {
                     let mid = (lo + hi) / 2.0;
-                    if self.paragraph_at(content, Some(mid)).line_count <= n { hi = mid } else { lo = mid }
+                    if probe(self, mid).line_count <= n { hi = mid } else { lo = mid }
                 }
                 hi
             })
@@ -1165,7 +1233,7 @@ impl TextSystem {
             let step = (qw * 0.02).max(2.0);
             let mut t = qw - step;
             while t >= qw * 0.75 {
-                let p = self.paragraph_at(content, Some(t));
+                let p = probe(self, t);
                 if p.line_count > n {
                     break;
                 }
@@ -1181,7 +1249,7 @@ impl TextSystem {
         };
         let para = match chosen {
             Some(narrow) if quantize_width(narrow) < qw => {
-                let p = self.paragraph_at(content, Some(narrow));
+                let p = probe(self, narrow);
                 let wq = quantize_width(narrow);
                 let shift = match content.container.text_align {
                     TextAlign::Center => (qw - wq) / 2.0,
@@ -1193,7 +1261,7 @@ impl TextSystem {
             _ => base,
         };
         self.clock = self.clock.wrapping_add(1);
-        self.cache.insert(key, CacheEntry { para: para.clone(), last_used: self.clock });
+        self.insert_bounded(key, para.clone(), self.clock);
         para
     }
 
@@ -1224,20 +1292,16 @@ impl TextSystem {
         let key = ParaKey { content: content.key(), width_bits: qw.map(width_bits).unwrap_or(0) };
         if let Some(e) = self.cache.get_mut(&key) {
             self.clock = self.clock.wrapping_add(1);
-            e.last_used = self.clock;
+            let ts = self.clock;
+            e.last_used = ts;
+            let para = e.para.clone();
             self.cache_hits += 1;
-            return e.para.clone();
-        }
-        if self.cache.len() >= PARA_CACHE_CAP {
-            // Least-recently-used eviction of a single entry: the hot set survives a
-            // shaping storm instead of being dropped by a full clear.
-            if let Some(victim) = self.cache.iter().min_by_key(|(_, e)| e.last_used).map(|(k, _)| *k) {
-                self.cache.remove(&victim);
-            }
+            push_lru(&self.cache, &mut self.cache_lru, ts, key, |e| e.last_used);
+            return para;
         }
         let p = self.build(content, qw);
         self.clock = self.clock.wrapping_add(1);
-        self.cache.insert(key, CacheEntry { para: p.clone(), last_used: self.clock });
+        self.insert_bounded(key, p.clone(), self.clock);
         p
     }
 
@@ -1259,7 +1323,7 @@ impl TextSystem {
         while offset < text.len() {
             let (left, right) = wrap.insets_at(y);
             let avail = (width - left - right).max(1.0);
-            let sub = slice_content(content, offset);
+            let (sub, run_offset) = slice_content(content, offset);
             if sub.runs.is_empty() {
                 break;
             }
@@ -1292,14 +1356,14 @@ impl TextSystem {
                     line_y: g.line_y + y,
                     line_top: g.line_top + y,
                     line_height: g.line_height,
-                    run: g.run,
+                    run: g.run + run_offset,
                 });
             }
             for s in &p.segments {
                 if s.line_y >= cut_baseline {
                     break;
                 }
-                segments.push(Segment { x: s.x + left, line_y: s.line_y + y, line_top: s.line_top + y, line_height: s.line_height, run: s.run, w: s.w });
+                segments.push(Segment { x: s.x + left, line_y: s.line_y + y, line_top: s.line_top + y, line_height: s.line_height, run: s.run + run_offset, w: s.w });
             }
             line_count += kept;
             y += cut_y;
@@ -1310,7 +1374,8 @@ impl TextSystem {
         }
         // The composite's buffer only carries the text for machinery that expects one; all
         // positional queries go through `chunks`.
-        let carrier = shape_paragraph(&mut self.fonts, &self.installed, &slice_content(content, 0), None);
+        let (full_sub, _) = slice_content(content, 0);
+        let carrier = shape_paragraph(&mut self.fonts, &self.installed, &full_sub, None);
         Arc::new(Paragraph { width: max_w, height: y, line_count, glyphs, segments, text, buffer: carrier.buffer, float_wrapped: true, line_starts: carrier.line_starts, wrap: Some(width) })
     }
 
