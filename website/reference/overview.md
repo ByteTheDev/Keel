@@ -31,6 +31,8 @@ project/                         rendrix CLI (Node)                 rendrix-runt
 | What can the `rendrix` module do? | [Native API](native-api.md) |
 | Every command and flag | [CLI reference](cli.md) |
 | How do I test or screenshot an app without a person? | [Headless testing](headless.md) |
+| How do I persist data or use a framework? | [Storage](storage.md), [Framework adapters](adapters.md) |
+| Something does not work | [Troubleshooting](troubleshooting.md) |
 | I am an AI agent | [Working with agents](agents.md) |
 
 ## Rules that surprise people
@@ -39,5 +41,4 @@ project/                         rendrix CLI (Node)                 rendrix-runt
    the DOM yourself.
 2. Only ES modules. `require`, CommonJS packages, `node:` imports and `http(s):` imports fail the build.
 3. Network, filesystem, notifications, global shortcuts and tray are denied unless `rendrix.json` grants them.
-4. Not every web API exists. `IndexedDB`, `<video>`, `<audio>`, `Intl` and `WebAssembly`
-   are missing.
+4. Web APIs and CSS support are incomplete and vary by target. Consult the [compatibility matrix](compatibility.md) before relying on a feature.

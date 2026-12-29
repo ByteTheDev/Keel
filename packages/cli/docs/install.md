@@ -15,8 +15,7 @@ irm https://rendrix.pages.dev/install.ps1 | iex
 ```
 
 Both install the CLI with npm (`npm install -g @renasine-studios/rendrix`, Node.js 18 or newer) and then ask:
-**Do you want to install the MCP server?** Nothing is configured unless you answer yes. The native runtime is
-built separately; see [Quickstart](quickstart.md).
+**Do you want to install the MCP server?** Nothing is configured unless you answer yes. The npm package also installs the matching optional native runtime on macOS arm64/x64, Linux arm64/x64, and Windows x64. If optional dependencies are omitted or your platform is not covered, provide a runtime separately; see [Quickstart](quickstart.md).
 
 ## MCP server
 
