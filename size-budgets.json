@@ -9,16 +9,16 @@
   ],
   "budgets": {
     "win32-x64": {
-      "bytes": 25979904,
-      "measured": 25470464,
+      "bytes": 31588352,
+      "measured": 30968640,
       "date": "2026-12-28",
-      "note": "PR #92 3D engine expansion (HDR PBR, 4x MSAA, Kawase bloom, SSAO, 3-cascade CSM + spot/point shadows, Radiance .hdr RGBE + PMREM IBL, glass refraction, glTF 2.0 skinning/morphs/animations, scene graph, custom WGSL shaders, raycasting). Measured on CI run 52434672902 + standard 2% headroom rounded up to KiB."
+      "note": "Combined PR #91 (30139392 B from native TypeScript compiler Oxc + WebAssembly wasmi) and PR #92 3D engine expansion (+829248 B measured on CI run 52434672902 for HDR PBR, CSM/spot/point shadows, SSAO, HDRI PMREM, glass refraction, glTF skinning/morphs/animations, custom WGSL shaders). Standard 2% headroom rounded up to KiB."
     },
     "android-arm64": {
-      "bytes": 19674112,
-      "measured": 19287648,
+      "bytes": 20924416,
+      "measured": 20513760,
       "date": "2026-12-28",
-      "note": "PR #92 3D engine expansion (HDR PBR, 4x MSAA, Kawase bloom, SSAO, 3-cascade CSM + spot/point shadows, Radiance .hdr RGBE + PMREM IBL, glass refraction, glTF 2.0 skinning/morphs/animations, scene graph, custom WGSL shaders, raycasting). Measured on CI run 52434672902 + standard 2% headroom rounded up to KiB."
+      "note": "Combined PR #91 (19832424 B with WebAssembly wasmi) and PR #92 3D engine expansion (+681336 B measured on CI run 52434672902 for HDR PBR, CSM/spot/point shadows, SSAO, HDRI PMREM, glass refraction, glTF skinning/morphs/animations, custom WGSL shaders). Standard 2% headroom rounded up to KiB."
     }
   }
 }

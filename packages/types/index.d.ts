@@ -2,6 +2,29 @@
 export const version: string;
 export function quit(): void;
 
+/** Arguments given to the program after its own name. */
+export const args: readonly string[];
+/** Standard input. It can be consumed once; needs no permission. */
+export const stdin: {
+  readonly isTTY: boolean;
+  /** The next chunk, or `null` at end of input. */
+  read(): Promise<Uint8Array | null>;
+  text(): Promise<string>;
+  lines(): AsyncIterableIterator<string>;
+  [Symbol.asyncIterator](): AsyncIterableIterator<Uint8Array>;
+};
+export interface RendrixOutputStream {
+  readonly isTTY: boolean;
+  /** Writes as is: no newline is added. */
+  write(data: string | ArrayBuffer | ArrayBufferView): void;
+}
+export const stdout: RendrixOutputStream;
+export const stderr: RendrixOutputStream;
+/** End the program with `code` (default: `rendrix.exitCode`). */
+export function exit(code?: number): void;
+/** Listen for a signal instead of being ended by it. Returns a function that stops listening. */
+export function onSignal(name: "SIGINT" | "SIGTERM" | "SIGHUP", handler: (name: string) => void): () => void;
+
 export interface RendrixWindowState {
   width: number;
   height: number;
@@ -539,6 +562,14 @@ declare const rendrix: {
   version: string;
   engine: "rendrix";
   quit: typeof quit;
+  args: typeof args;
+  stdin: typeof stdin;
+  stdout: typeof stdout;
+  stderr: typeof stderr;
+  exit: typeof exit;
+  /** Exit status used when the program finishes without calling `exit`. */
+  exitCode: number;
+  onSignal: typeof onSignal;
   window: typeof window;
   clipboard: typeof clipboard;
   store: typeof store;

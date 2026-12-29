@@ -163,9 +163,6 @@ impl QuickJsEngine {
         {
             let r = rejections.clone();
             rt.set_host_promise_rejection_tracker(Some(Box::new(move |ctx, _promise, reason, handled| {
-                if handled {
-                    return;
-                }
                 let text = if let Some(ex) = reason.as_exception() {
                     format!("{}\n{}", ex.message().unwrap_or_default(), ex.stack().unwrap_or_default())
                 } else if let Some(s) = reason.as_string() {
@@ -174,7 +171,14 @@ impl QuickJsEngine {
                     let _ = ctx;
                     format!("{:?}", reason.type_of())
                 };
-                r.borrow_mut().push(text);
+                // A handler attached before the queue is drained (`await` in a `try`) takes
+                // the rejection back.
+                let mut pending = r.borrow_mut();
+                if !handled {
+                    pending.push(text);
+                } else if let Some(at) = pending.iter().rposition(|t| *t == text) {
+                    pending.remove(at);
+                }
             })));
         }
         let ctx = rquickjs::Context::full(&rt).map_err(|e| JsError { message: e.to_string(), stack: None })?;
