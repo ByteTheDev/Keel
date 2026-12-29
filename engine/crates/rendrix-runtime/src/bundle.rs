@@ -275,10 +275,16 @@ impl AppBundle {
         Ok(AppBundle { format: FORMAT.into(), name, title, width, height, html, modules, source_maps: BTreeMap::new(), assets, permissions: perms, rendering })
     }
 
-    /// Load from a `.rdxapp` file, a directory, or the trailer of the running executable.
+    /// Load from a `.rdxapp` file, a `.app` bundle, a directory, or the running executable.
     pub fn load(path: Option<&Path>) -> Result<AppBundle, String> {
         match path {
-            Some(p) if p.is_dir() => AppBundle::from_directory(p),
+            Some(p) if p.is_dir() => {
+                let mac_resource = p.join("Contents").join("Resources").join(BUNDLE_FILE);
+                if mac_resource.is_file() {
+                    return AppBundle::load(Some(&mac_resource));
+                }
+                AppBundle::from_directory(p)
+            }
             Some(p) => {
                 let bytes = std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
                 // A packaged executable passed explicitly, or a bare JSON bundle.
@@ -290,17 +296,29 @@ impl AppBundle {
             }
             None => {
                 let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-                // iOS: appending to a Mach-O breaks code signing, so the bundle ships as a file
-                // inside the .app, next to the executable.
-                if cfg!(target_os = "ios") {
-                    let sidecar = exe.with_file_name(BUNDLE_FILE);
-                    return AppBundle::load(Some(&sidecar));
-                }
-                let bytes = std::fs::read(&exe).map_err(|e| e.to_string())?;
-                let json = trailer(&bytes).ok_or("no application bundle is attached to this executable")?;
-                AppBundle::from_json(std::str::from_utf8(json).map_err(|e| e.to_string())?)
+                AppBundle::load_for_executable(&exe)
             }
         }
+    }
+
+    /// Resolve a packaged bundle for an executable path:
+    /// 1. iOS `.app`: `<exe-dir>/app.rdxapp`
+    /// 2. macOS `.app`: `<exe-dir>/../Resources/app.rdxapp` (keeps the Mach-O clean for `codesign`)
+    /// 3. Standalone executable with appended `RENDRAPP` trailer.
+    pub fn load_for_executable(exe: &Path) -> Result<AppBundle, String> {
+        if cfg!(target_os = "ios") {
+            let sidecar = exe.with_file_name(BUNDLE_FILE);
+            return AppBundle::load(Some(&sidecar));
+        }
+        if let Some(contents_dir) = exe.parent().and_then(Path::parent) {
+            let mac_resource = contents_dir.join("Resources").join(BUNDLE_FILE);
+            if mac_resource.is_file() {
+                return AppBundle::load(Some(&mac_resource));
+            }
+        }
+        let bytes = std::fs::read(exe).map_err(|e| e.to_string())?;
+        let json = trailer(&bytes).ok_or("no application bundle is attached to this executable")?;
+        AppBundle::from_json(std::str::from_utf8(json).map_err(|e| e.to_string())?)
     }
 
     /// Append this bundle to a copy of `runtime_exe`, producing a standalone executable.
@@ -1156,6 +1174,28 @@ mod tests {
         assert!(bundle.modules.contains_key("node_modules/greeter/index.js"), "dependency bundled");
         assert!(bundle.modules.contains_key("src/style.css.js"), "CSS import bundled");
         assert!(bundle.source_maps.contains_key("src/main.js"), "sourceMaps deserialized: {:?}", bundle.source_maps.keys().collect::<Vec<_>>());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn macos_app_bundle_loads_from_resources_without_modifying_executable() {
+        let dir = temp_dir("mac-app");
+        let app = dir.join("Demo.app");
+        let macos = app.join("Contents").join("MacOS");
+        let resources = app.join("Contents").join("Resources");
+        std::fs::create_dir_all(&macos).unwrap();
+        std::fs::create_dir_all(&resources).unwrap();
+        let exe = macos.join("Demo");
+        std::fs::write(&exe, b"clean-macho-binary-no-trailer").unwrap();
+        let json = r#"{"format":"rendrix-app/1","name":"Demo","html":"<p>ok</p>"}"#;
+        std::fs::write(resources.join(BUNDLE_FILE), json).unwrap();
+
+        let from_exe = AppBundle::load_for_executable(&exe).expect("loads from Contents/Resources/app.rdxapp");
+        assert_eq!(from_exe.name, "Demo");
+        assert_eq!(from_exe.html, "<p>ok</p>");
+
+        let from_dir = AppBundle::load(Some(&app)).expect("loads .app directory directly");
+        assert_eq!(from_dir.name, "Demo");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

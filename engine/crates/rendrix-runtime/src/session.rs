@@ -652,8 +652,20 @@ impl Session {
             self.engine.borrow_mut().doc.set_active_chain(Some(t));
             self.input.pressed = Some(t);
         }
-        let ok_p = !emit_pointer || self.dispatch("pointerdown", Some(t), json!({ "button": button }));
-        let ok_m = self.dispatch("mousedown", Some(t), json!({ "button": button }));
+        // Click counting for `event.detail` on mousedown/mouseup/click and double/triple-click selection.
+        let count = if button == 0 {
+            let now = Instant::now();
+            let count = match &self.input.last_click {
+                Some(c) if now.duration_since(c.time).as_millis() < 450 && (c.pos.0 - x).abs() < 5.0 && (c.pos.1 - y).abs() < 5.0 => c.count + 1,
+                _ => 1,
+            };
+            self.input.last_click = Some(ClickState { time: now, pos: (x, y), count });
+            count
+        } else {
+            1
+        };
+        let ok_p = !emit_pointer || self.dispatch("pointerdown", Some(t), json!({ "button": button, "detail": count }));
+        let ok_m = self.dispatch("mousedown", Some(t), json!({ "button": button, "detail": count }));
         if !(ok_p && ok_m) || button != 0 {
             return;
         }
@@ -666,13 +678,6 @@ impl Session {
                 return;
             }
         }
-        // Click counting for double/triple click selection.
-        let now = Instant::now();
-        let count = match &self.input.last_click {
-            Some(c) if now.duration_since(c.time).as_millis() < 450 && (c.pos.0 - x).abs() < 5.0 && (c.pos.1 - y).abs() < 5.0 => c.count + 1,
-            _ => 1,
-        };
-        self.input.last_click = Some(ClickState { time: now, pos: (x, y), count });
         // Pointer focus suppresses :focus-visible (keyboard focus shows it).
         self.engine.borrow_mut().doc.focus_modality_keyboard = false;
         let f = self.focus_target(t);
@@ -718,10 +723,11 @@ impl Session {
             self.input.resize_drag = None;
         }
         if let Some(t) = target {
+            let up_count = if button == 0 { self.input.last_click.as_ref().map(|c| c.count).unwrap_or(1) } else { 1 };
             if emit_pointer {
-                self.dispatch("pointerup", Some(t), json!({ "button": button }));
+                self.dispatch("pointerup", Some(t), json!({ "button": button, "detail": up_count }));
             }
-            self.dispatch("mouseup", Some(t), json!({ "button": button }));
+            self.dispatch("mouseup", Some(t), json!({ "button": button, "detail": up_count }));
         }
         if button == 0 {
             if let Some((id, start)) = self.input.range_drag.take() {
@@ -763,6 +769,7 @@ impl Session {
         if allowed {
             let scrolled = self.engine.borrow_mut().scroll_by(x, y, dx, dy);
             if scrolled {
+                self.js.flush_scroll_events();
                 let t = self.engine.borrow().hit_test(x, y);
                 if let Some(t) = t {
                     // Scroll changed what is under the pointer.
@@ -916,7 +923,9 @@ impl Session {
                 let dx = if pan_mask & 1 != 0 { prev.0 - x } else { 0.0 };
                 let dy = if pan_mask & 2 != 0 { prev.1 - y } else { 0.0 };
                 if dx != 0.0 || dy != 0.0 {
-                    self.engine.borrow_mut().scroll_by(x, y, dx, dy);
+                    if self.engine.borrow_mut().scroll_by(x, y, dx, dy) {
+                        self.js.flush_scroll_events();
+                    }
                 }
             }
         }
@@ -999,6 +1008,9 @@ impl Session {
         f.vel = (f.vel.0 * decay, f.vel.1 * decay);
         let (pos, slow) = (f.pos, (f.vel.0 * f.vel.0 + f.vel.1 * f.vel.1).sqrt() < 20.0);
         let moved = self.engine.borrow_mut().scroll_by(pos.0, pos.1, dx, dy);
+        if moved {
+            self.js.flush_scroll_events();
+        }
         if !moved || slow {
             self.input.fling = None;
             return false;
@@ -1382,7 +1394,9 @@ impl Session {
             _ => None,
         };
         if let Some(dy) = step {
-            self.engine.borrow_mut().scroll_by(vw / 2.0, vh / 2.0, 0.0, dy);
+            if self.engine.borrow_mut().scroll_by(vw / 2.0, vh / 2.0, 0.0, dy) {
+                self.js.flush_scroll_events();
+            }
         }
     }
 

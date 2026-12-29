@@ -3,19 +3,23 @@ const ID_SYMBOL = Symbol('rendrix.id');
 // Events: Event hierarchy, EventTarget, dispatch with capture/bubble phases.
 // ---------------------------------------------------------------------------------------------
 
-// Listener state is keyed by node id (not by the JS wrapper): wrappers are cached weakly, so state
-// stored on a wrapper could vanish with it. Non-node targets (window, AbortSignal...) key by object.
-const NODE_STATE = new Map();     // id -> { listeners: Map, handlers: Map }
-const OBJ_STATE = new WeakMap();  // object -> { listeners: Map, handlers: Map }
+// Listener state lives directly on each EventTarget instance (via a non-enumerable Symbol) so a
+// listener closing over its own node forms a collectable JS cycle once the node's tree is detached
+// and unreachable from script. Non-extensible targets fall back to a WeakMap.
+const EVENT_STATE = Symbol('rendrix.events');
+const OBJ_STATE = new WeakMap();  // non-extensible object -> { listeners: Map, handlers: Map }
+const _hasOwn = Object.prototype.hasOwnProperty;
 function stateOf(target, create) {
-  const id = target[ID_SYMBOL];
-  const store = id === undefined ? OBJ_STATE : NODE_STATE;
-  const key = id === undefined ? target : id;
-  let st = store.get(key);
-  if (!st && create) { st = { listeners: new Map(), handlers: new Map() }; store.set(key, st); }
+  if (target == null) return undefined;
+  let st = _hasOwn.call(target, EVENT_STATE) ? target[EVENT_STATE] : OBJ_STATE.get(target);
+  if (!st && create) {
+    st = { listeners: new Map(), handlers: new Map() };
+    if (Object.isExtensible(target)) Object.defineProperty(target, EVENT_STATE, { value: st });
+    else OBJ_STATE.set(target, st);
+  }
   return st;
 }
-const forgetListeners = id => NODE_STATE.delete(id);
+const forgetListeners = () => {};
 
 class DOMException extends Error {
   constructor(message = '', name = 'Error') {
@@ -154,7 +158,12 @@ class EventTarget {
     list.push(l);
     if (opts.signal) {
       if (opts.signal.aborted) { this.removeEventListener(type, callback, { capture }); return; }
-      opts.signal.addEventListener('abort', () => this.removeEventListener(type, callback, { capture }), { once: true });
+      const selfRef = typeof WeakRef === 'function' ? new WeakRef(this) : null;
+      const target = selfRef ? null : this;
+      opts.signal.addEventListener('abort', () => {
+        const t = selfRef ? selfRef.deref() : target;
+        if (t) t.removeEventListener(type, callback, { capture });
+      }, { once: true });
     }
   }
   removeEventListener(type, callback, options) {

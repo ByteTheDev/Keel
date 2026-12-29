@@ -149,6 +149,10 @@ impl TaffyEngine {
     fn remove_cached_subtree(&mut self, root: u64, out: &mut LayoutResult) {
         let mut stack = vec![root];
         while let Some(id) = stack.pop() {
+            // A descendant visited this layout has moved to another parent: it is not stale.
+            if self.nodes.get(&id).is_some_and(|c| c.seen_epoch == self.epoch) {
+                continue;
+            }
             if let Some(c) = self.nodes.remove(&id) {
                 let _ = self.tree.remove(c.node);
                 out.boxes.remove(&id);
@@ -289,7 +293,13 @@ impl TaffyEngine {
         } else {
             let node = match ctx {
                 Some(ctx) => self.tree.new_leaf_with_context(style.clone(), ctx).unwrap(),
-                None => self.tree.new_with_children(style.clone(), &tmp[base..]).unwrap(),
+                // Not `new_with_children`: only `set_children` detaches a moved child from its old
+                // parent, which would otherwise clear the child's new parent link when it goes.
+                None => {
+                    let node = self.tree.new_leaf(style.clone()).unwrap();
+                    self.tree.set_children(node, &tmp[base..]).unwrap();
+                    node
+                }
             };
             self.nodes.insert(
                 n.id,
@@ -661,16 +671,17 @@ fn compute_with_measure(tree: &mut TaffyTree<Ctx>, root_node: NodeId, avail: Siz
             Size { width, height: known.height.unwrap_or(inline) }
         }
         Some(Ctx::Text(content)) => {
-            let max_w = match known.width {
-                Some(w) => Some(w),
-                None => match available.width {
-                    AvailableSpace::Definite(w) => Some(w),
-                    AvailableSpace::MinContent => Some(0.0),
-                    AvailableSpace::MaxContent => None,
-                },
+            // `available.width` is already the content-box constraint (Taffy subtracts this leaf's
+            // own padding, border and scrollbar gutter before invoking the measure function;
+            // `known.width` is the border-box size, so using it here would measure padded wrapping
+            // text too wide and therefore too short).
+            let max_w = match available.width {
+                AvailableSpace::Definite(w) => Some(w.max(0.0)),
+                AvailableSpace::MinContent => Some(0.0),
+                AvailableSpace::MaxContent => None,
             };
             let (w, h) = measurer.measure(content, max_w);
-            Size { width: known.width.unwrap_or(w), height: known.height.unwrap_or(h) }
+            Size { width: w, height: h }
         }
     })
     .unwrap();
@@ -1339,6 +1350,36 @@ mod tests {
         assert_eq!(r.boxes[&2].width, 40.0, "30px of text plus 2x5px content-box padding");
     }
 
+    #[test]
+    fn padded_wrapping_text_measures_against_content_width() {
+        // 16 characters at 10px each = 160px unwrapped. Inside a 200px container with 40px
+        // horizontal padding (border-box), only 120px is available for text -> 2 lines (40px
+        // text height) + 20px vertical padding = 60px total height. Previously `known.width`
+        // (200px) was passed to the measurer, fitting all 160px on 1 line (40px total height).
+        let text_str = "0123456789abcdef";
+        let root = node(
+            1,
+            &[("width", "200px"), ("display", "flex"), ("flex-direction", "column")],
+            vec![text(
+                2,
+                &[("box-sizing", "border-box"), ("padding", "10px 40px")],
+                text_str,
+            )],
+        );
+        let r = TaffyEngine::new().layout(&root, (400.0, 400.0), &mut FixedText);
+        assert_eq!(r.boxes[&2].width, 200.0);
+        assert_eq!(r.boxes[&2].height, 60.0, "padded text must wrap at 120px content width (2 lines + 20px padding), got {:?}", r.boxes[&2]);
+
+        // Also check a block child with horizontal padding inside a 200px parent.
+        let block = node(
+            1,
+            &[("width", "200px")],
+            vec![text(2, &[("padding", "10px 40px")], text_str)],
+        );
+        let rb = TaffyEngine::new().layout(&block, (400.0, 400.0), &mut FixedText);
+        assert_eq!(rb.boxes[&2].height, 60.0, "block padded text must also wrap at 120px content width, got {:?}", rb.boxes[&2]);
+    }
+
     /// 10px of vertical advance per character, 20px per column: a measurer that really does
     /// vertical text (the shape `rendrix-gfx` is expected to provide).
     struct VerticalText;
@@ -1771,6 +1812,75 @@ mod tests {
         assert_eq!(r.boxes[&4].y, 10.0, "container 4 sits below container 2");
         assert_eq!(r.boxes[&3].y, 0.0, "moved node is laid out at the top of its new parent");
         assert_eq!(r.boxes[&1].height, 20.0, "root holds both containers");
+    }
+
+    #[test]
+    fn a_node_moved_into_a_new_wrapper_still_relayouts() {
+        // Child 3 moves from 1 into a brand-new box 5 under the same parent. Later changes to 3
+        // must still reach its ancestors.
+        let mut e = TaffyEngine::new();
+        let size = (800.0, 600.0);
+        e.layout(&node(1, &[("width", "100px")], vec![node(3, &[("height", "10px")], vec![])]), size, &mut FixedText);
+        let wrapped = |h: &str| node(1, &[("width", "100px")], vec![node(5, &[], vec![node(3, &[("height", h)], vec![])])]);
+        let r = e.layout_with_dirty(&wrapped("10px"), size, &mut FixedText, &HashSet::from([1u64]));
+        assert_eq!(r.boxes[&1].height, 10.0);
+        let r = e.layout_with_dirty(&wrapped("30px"), size, &mut FixedText, &HashSet::from([3u64]));
+        assert_eq!(r.boxes[&5].height, 30.0, "the new parent follows its child");
+        assert_eq!(r.boxes[&1].height, 30.0);
+    }
+
+    #[test]
+    fn a_node_moved_out_of_a_removed_box_survives() {
+        // Child 3 leaves box 2, which is removed in the same frame, for box 5.
+        let mut e = TaffyEngine::new();
+        let size = (800.0, 600.0);
+        let build = |outer: u64, h: &str| node(1, &[("width", "100px")], vec![node(outer, &[], vec![node(3, &[("height", h)], vec![])])]);
+        e.layout(&build(2, "10px"), size, &mut FixedText);
+        e.layout_with_dirty(&build(5, "10px"), size, &mut FixedText, &HashSet::from([1u64]));
+        assert!(e.nodes.contains_key(&3) && !e.nodes.contains_key(&2));
+        let r = e.layout_with_dirty(&build(5, "30px"), size, &mut FixedText, &HashSet::from([3u64]));
+        assert_eq!(r.boxes[&1].height, 30.0);
+    }
+
+    #[test]
+    fn incremental_layout_of_an_application_frame_equals_a_fresh_one() {
+        // An application frame (bar, sidebar, page) under a series of small edits. Every
+        // incremental layout must equal the layout a fresh engine computes, box by box.
+        let words = ["one", "several words that wrap when they are narrow", "a somewhat longer line"];
+        let build = |k: &[usize; 5]| {
+            let group = |id: u64, w: usize| node(id, &[("margin-bottom", "16px")], vec![node(id + 1, &[("display", "flex"), ("padding", "4px 8px")], vec![text(id + 2, &[("flex", "1"), ("min-width", "0")], words[w])]), text(id + 3, &[("padding", "2px 8px")], words[1])]);
+            let list = node(10, &[("flex", "1"), ("min-height", "0"), ("overflow-y", "auto"), ("padding", "10px 8px")], vec![group(20, k[0]), group(30, k[1])]);
+            let side = node(11, &[("width", "236px"), ("flex-shrink", "0"), ("display", "flex"), ("flex-direction", "column"), ("min-height", "0")], vec![list, node(12, &[("padding", "6px")], vec![text(13, &[], words[k[2]])])]);
+            let page = node(14, &[("display", "flex"), ("flex-direction", "column"), ("flex", "1"), ("min-width", "0"), ("min-height", "0")], vec![
+                node(15, &[("flex", "1"), ("min-height", "0"), ("overflow-y", "auto")], vec![text(16, &[("margin-left", "calc(92px + 20px)")], words[k[3]]), node(19, &[("position", "relative"), ("height", "300px")], vec![node(42, &[("position", "absolute"), ("left", "0"), ("right", "0"), ("display", "flex")], vec![text(43, &[("flex", "1")], words[k[3]])])])]),
+                node(17, &[("display", "flex")], vec![text(18, &[("flex", "1")], words[k[3]])]),
+            ]);
+            let bar = node(40, &[("display", "flex"), ("height", "40px"), ("flex-shrink", "0")], vec![text(41, &[], words[k[4]])]);
+            let frame = node(2, &[("display", "flex"), ("flex", "1"), ("min-height", "0")], if k[2] == 2 { vec![side, page, node(50, &[("width", "268px"), ("flex-shrink", "0")], vec![])] } else { vec![side, page] });
+            let mut parts = vec![bar, frame];
+            if k[4] == 1 {
+                parts.push(node(51, &[("position", "absolute"), ("left", "0"), ("top", "0"), ("right", "0"), ("bottom", "0"), ("display", "flex")], vec![text(52, &[], words[1])]));
+            }
+            let body = node(3, &[("display", "flex"), ("flex-direction", "column"), ("height", "100%")], parts);
+            node(1, &[("height", "100%")], vec![node(4, &[("height", "100%")], vec![body])])
+        };
+        let ids: [&[u64]; 5] = [&[22], &[32], &[13, 2], &[16, 18, 43], &[41, 3]];
+        let mut k = [0usize; 5];
+        let mut e = TaffyEngine::new();
+        let mut kept = e.layout(&build(&k), (800.0, 600.0), &mut FixedText);
+        let mut seed = 7u32;
+        for step in 0..200 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let at = (seed >> 16) as usize % 5;
+            k[at] = (k[at] + 1) % words.len();
+            let tree = build(&k);
+            let dirty: HashSet<u64> = ids[at].iter().copied().collect();
+            e.layout_incremental_in_place(&tree, (800.0, 600.0), &mut FixedText, &mut kept, Some(&dirty));
+            let fresh = TaffyEngine::new().layout(&tree, (800.0, 600.0), &mut FixedText);
+            for (id, b) in &fresh.boxes {
+                assert_eq!(kept.boxes[id], *b, "box {id} after step {step}");
+            }
+        }
     }
 
     #[test]

@@ -1146,6 +1146,12 @@ pub(crate) fn patch_tree(engine: &Engine, old_root: &mut LayoutNode, dirty_ids: 
     patch_tree_with_units(engine, old_root, dirty_ids).0
 }
 
+/// Whether the tree still holds the box of a node that left the document.
+pub(crate) fn has_detached_box(engine: &Engine, n: &LayoutNode) -> bool {
+    let id = n.id as NodeId;
+    (n.id & ANON == 0 && (!engine.doc.is_alive(id) || !engine.doc.is_connected(id))) || n.children.iter().any(|c| has_detached_box(engine, c))
+}
+
 /// Same as [`patch_tree`], but also returns the *box ids* of the units that were actually
 /// rebuilt. The layout engine uses these as its dirty set so it can limit Taffy sync to exactly
 /// the changed subtrees (a dirty DOM node may be `display: contents` / pseudo / table internal

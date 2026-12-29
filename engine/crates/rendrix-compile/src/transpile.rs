@@ -151,7 +151,7 @@ pub fn transpile_module(
 
     // Run Oxc TypeScript + JSX transformation when TS or JSX syntax is present.
     if is_ts || is_jsx {
-        let semantic_ret = SemanticBuilder::new().build(&program);
+        let semantic_ret = SemanticBuilder::new().with_enum_eval(true).build(&program);
         if !semantic_ret.diagnostics.is_empty() {
             let msgs: Vec<String> = semantic_ret.diagnostics.iter().map(|e| describe(&opts.source_map_source, source, e)).collect();
             return Err(format!("Semantic errors:\n{}", msgs.join("\n")));
