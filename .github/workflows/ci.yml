@@ -118,11 +118,41 @@ jobs:
         run: |
           export RENDRIX_RUNTIME="$PWD/engine/target/release/rendrix-runtime.exe"
           node --test packages/cli/test/*.test.mjs
+      # Install the packed npm packages on a PATH with no Rust toolchain and use them.
+      - name: Clean install test
+        run: node scripts/smoke-install.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: rendrix-runtime-win32-x64
           path: engine/target/release/rendrix-runtime.exe
           if-no-files-found: error
+
+  # The same install test on the other two systems; release.yml runs it for every package.
+  install:
+    name: clean install (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: mozilla-actions/sccache-action@v0.0.9
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: engine -> target
+          key: ${{ matrix.os }}-release
+      - name: Linux system libraries (build and software Vulkan)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libx11-dev libxkbcommon-dev libwayland-dev libxcb1-dev mesa-vulkan-drivers libudev-dev libasound2-dev
+      - name: Build the release runtime
+        run: cargo build --release -p rendrix-runtime --manifest-path engine/Cargo.toml
+      - name: Clean install test
+        run: node scripts/smoke-install.mjs
 
   # Framework adapters and the example apps that prove them, run against the runtime the job above
   # built. A broken adapter (React, Solid, Vue) fails this job instead of reaching main unnoticed.

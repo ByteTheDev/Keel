@@ -17,6 +17,7 @@ pub mod media;
 pub mod mobile;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod net;
+pub mod process;
 pub mod video_pipeline;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod quickjs;

@@ -47,6 +47,25 @@ custom elements (minimal), timers, `requestAnimationFrame`, promises, `fetch` wi
 Missing: `IndexedDB`, Service Workers, `<video>`, `<audio>`, `Intl`, `WebAssembly`, Node and Bun APIs.
 See [Compatibility](compatibility.md) for the partial ones.
 
+## Command-line programs
+
+Available as `rendrix.*` or as imports from `rendrix`:
+
+| API | Notes |
+|---|---|
+| `args` | Arguments after the file name |
+| `stdin.text()`, `stdin.lines()`, `stdin.read()`, `for await (const chunk of stdin)` | Consumed once |
+| `stdout.write(data)`, `stderr.write(data)`, `stdout.isTTY` | Strings or bytes, no newline added |
+| `exit(code)`, `rendrix.exitCode` | |
+| `onSignal("SIGINT" \| "SIGTERM" \| "SIGHUP", handler)` | Returns a function that stops listening |
+| `env.get(name)` | Needs `--allow-env` |
+
+```ts
+import { args, stdin } from "rendrix";
+
+for await (const line of stdin.lines()) if (line.includes(args[0])) console.log(line);
+```
+
 ## Permissions at run time
 
 `fetch` to `http(s)` rejects with a `TypeError` unless `permissions.network` is true. Loopback WebSockets are

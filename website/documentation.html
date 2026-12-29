@@ -106,23 +106,67 @@ project/                         rendrix CLI (Node)                 rendrix-runt
 <script type="text/markdown" data-id="install" data-title="Install" data-group="Start">
 # Install
 
-## One command
+```sh
+npm install -g @renasine-studios/rendrix
+```
 
-macOS and Linux:
+Node.js 18 or newer is the only requirement. npm also installs the prebuilt native runtime for your system,
+so Rust, Cargo, a C++ compiler and manual downloads are not needed.
 
 ```sh
-curl -fsSL https://rendrix.pages.dev/install.sh | sh
+echo 'console.log("hello", rendrix.args)' > hello.js
+rendrix run hello.js world      # one file, no project
+rendrix init my-app             # a project with a window
+cd my-app && rendrix dev
 ```
 
-Windows PowerShell:
+Other package managers:
 
-```powershell
-irm https://rendrix.pages.dev/install.ps1 | iex
+```sh
+npx @renasine-studios/rendrix run app.ts          # without installing
+pnpm add -g @renasine-studios/rendrix
+yarn global add @renasine-studios/rendrix          # Yarn 1
+bun add -g @renasine-studios/rendrix
 ```
 
-Both install the CLI with npm (`npm install -g @renasine-studios/rendrix`, Node.js 18 or newer) and then ask:
-**Do you want to install the MCP server?** Nothing is configured unless you answer yes. The native runtime is
-built separately; see [Quickstart](quickstart.md).
+Keep optional dependencies on (the default): the runtime is one. `--omit=optional` and `--no-optional` leave it out.
+
+## Install script
+
+```sh
+curl -fsSL https://rendrix.pages.dev/install.sh | sh      # macOS and Linux
+irm https://rendrix.pages.dev/install.ps1 | iex           # Windows PowerShell
+```
+
+Both run the npm command above and then ask: **Do you want to install the MCP server?** Nothing is configured
+unless you answer yes.
+
+## Platforms
+
+| Platform | Needs | How it is tested |
+|---|---|---|
+| macOS arm64 | macOS 11 or newer | Release CI, and by hand on an Apple M6 |
+| macOS x64 | macOS 11 or newer | Release CI only |
+| Linux x64, arm64 | glibc 2.35 or newer (Ubuntu 22.04, Debian 12), `libasound2`, `libudev1`, `libstdc++6` | Release CI only |
+| Windows x64 | Windows 10 or newer | Release CI only |
+
+Rendering also needs a GPU driver for Metal, DirectX 12 or Vulkan (on Linux without one, Mesa's software
+driver `mesa-vulkan-drivers` works). Scripts that draw nothing do not.
+
+Not supported by the prebuilt packages: Alpine and other musl systems, Windows on ARM, 32-bit and other
+architectures. There, build the runtime from the repository and point `RENDRIX_RUNTIME` at it.
+
+## If something is wrong
+
+`rendrix doctor` checks the installed runtime against its recorded SHA-256, the GPU and the system.
+
+| Message | Fix |
+|---|---|
+| The optional dependency `…rendrix-runtime-<platform>` is not installed | Reinstall without `--omit=optional`. A `node_modules` copied from another system has the wrong one |
+| The runtime needs `libasound.so.2` | `sudo apt-get install libasound2` (`libasound2t64` on newer releases) |
+| The runtime is damaged, or its version differs from the CLI's | Reinstall the package |
+
+Yarn 2+ can hold back packages published in the last day (`npmMinimalAgeGate`), which includes a new runtime.
 
 ## MCP server
 
@@ -151,10 +195,25 @@ The response contains every documentation page as Markdown. Use `-L`: the host r
 ## Requirements
 
 * Node.js 18 or newer.
-* Rust (stable) and a C/C++ toolchain, to build the runtime from the repository.
-* A GPU driver for Vulkan, Metal or DirectX 12.
+* A GPU driver for Vulkan, Metal or DirectX 12, to draw.
 
-## Build the runtime (from a repository checkout)
+```sh
+npm install -g @renasine-studios/rendrix
+rendrix doctor
+```
+
+That includes the native runtime; see [Install](install.md) for supported platforms.
+
+## Run a file
+
+```sh
+echo 'console.log("hello", ...rendrix.args)' > hello.js
+rendrix run hello.js world
+```
+
+## Work on Rendrix itself (from a repository checkout)
+
+This needs Rust (stable) and a C/C++ toolchain.
 
 ```sh
 git clone https://github.com/ByteTheDev/Rendrix
@@ -164,8 +223,8 @@ npm run runtime                                  # cargo build --release -p rend
 node packages/cli/bin/rendrix.mjs doctor
 ```
 
-The CLI looks for the runtime in `RENDRIX_RUNTIME`, then `engine/target/{release,debug}`, then
-`$RENDRIX_HOME/runtime/<platform>-<arch>/`.
+The CLI looks for the runtime in `RENDRIX_RUNTIME`, then (in a checkout) `engine/target/{release,debug}`, then
+the installed platform package, then `$RENDRIX_HOME/runtime/<platform>-<arch>/`.
 
 ## Create an app
 
@@ -814,6 +873,25 @@ custom elements (minimal), timers, `requestAnimationFrame`, promises, `fetch` wi
 Missing: `IndexedDB`, Service Workers, `<video>`, `<audio>`, `Intl`, `WebAssembly`, Node and Bun APIs.
 See [Compatibility](compatibility.md) for the partial ones.
 
+## Command-line programs
+
+Available as `rendrix.*` or as imports from `rendrix`:
+
+| API | Notes |
+|---|---|
+| `args` | Arguments after the file name |
+| `stdin.text()`, `stdin.lines()`, `stdin.read()`, `for await (const chunk of stdin)` | Consumed once |
+| `stdout.write(data)`, `stderr.write(data)`, `stdout.isTTY` | Strings or bytes, no newline added |
+| `exit(code)`, `rendrix.exitCode` | |
+| `onSignal("SIGINT" \| "SIGTERM" \| "SIGHUP", handler)` | Returns a function that stops listening |
+| `env.get(name)` | Needs `--allow-env` |
+
+```ts
+import { args, stdin } from "rendrix";
+
+for await (const line of stdin.lines()) if (line.includes(args[0])) console.log(line);
+```
+
 ## Permissions at run time
 
 `fetch` to `http(s)` rejects with a `TypeError` unless `permissions.network` is true. Loopback WebSockets are
@@ -1172,6 +1250,7 @@ adapts the text colour to it.
 | `rendrix ui themes [--json]` | List the design kit's themes. |
 | `rendrix ui add [dir] --theme X` | Copy the design kit (tokens, components, theme, its fonts) into `ui/` and link it from `index.html`. |
 | `rendrix ui theme <name> [dir]` | Switch the project's theme. |
+| `rendrix run <file> [options] [args]` | Run one `.ts`, `.tsx`, `.js` or `.html` file. See [below](#running-a-single-file). |
 | `rendrix run [dir] [--headless] [--screenshot png] [--script json] [--size WxH] [--scale S] [--devtools] [--devtools-port P] [--inspect json]` | Build and run once. |
 | `rendrix render <page.html\|dir> -o out.png\|out.pdf\|frames/` | Headless render of a page. Also `--size`, `--scale`, `--frames`, `--frame-ms`, `--script`. Default size 1280x720. No type-check. |
 | `rendrix package [dir]` | Standalone app. Options: `--out`, `--runtime`, `--target`, `--icon`, `--installer none\|nsis\|zip\|tarball`, `--sign`, `--manifest`, `--manifest-key`, `--publish-url`, `--app-version`. |
@@ -1183,6 +1262,43 @@ adapts the text colour to it.
 | `rendrix mcp install [--client claude\|cursor] [--yes]` | The same; `--client` installs into that one without asking. |
 | `rendrix version`, `rendrix help` | |
 
+## Running a single file
+
+```sh
+rendrix run script.ts one two          # also .js, .mjs, .mts
+rendrix run app.tsx                    # opens a window
+rendrix run index.html --headless --screenshot shot.png
+```
+
+No `rendrix.json`, `tsconfig.json` or `node_modules` is needed, and nothing is written beside the file.
+
+A script runs without a window, a GPU or font loading. A window is used for `.html`, `.tsx`, `.jsx` and code that
+refers to `document`, `window` or the UI parts of `rendrix`. `--headless` and `--window` override this.
+
+Everything after the file name belongs to the program, except the options below. Put `--` before an argument
+that Rendrix would otherwise take.
+
+| Option | Effect |
+|---|---|
+| `--headless`, `--window` | Force either |
+| `--typecheck` | Type-check first. Off by default, as types are not needed to run |
+| `--allow-read[=paths]`, `--allow-write[=paths]` | Files. Without a list: the working directory |
+| `--allow-net[=hosts]`, `--allow-env[=names]`, `--allow-run[=programs]` | Network, environment variables, processes |
+| `-A`, `--allow-all` | All of the above |
+| `--screenshot png`, `--script json`, `--size WxH`, `--scale S` | As for a project |
+| `--no-cache` | Compile again |
+
+**Nothing is allowed by default.** Standard input, output, arguments and the exit code need no permission.
+`localStorage` lasts only as long as a script runs.
+
+The program ends when it has nothing left to wait for. It exits with `rendrix.exitCode` (default 0), the value
+given to `rendrix.exit()`, or 1 after an error nothing caught. `SIGINT`, `SIGTERM` and `SIGHUP` end it unless it
+listens with `rendrix.onSignal`. On macOS and Linux with Node 22.15 or newer the runtime replaces the Node
+process, so only one process is left.
+
+A project takes its permissions from `rendrix.json`, so `--allow-*` is refused there. It receives arguments
+after `--`: `rendrix run my-app -- --verbose`.
+
 ## Targets
 
 `win32-x64`, `win32-arm64`, `win32-x86`, `darwin-x64`, `darwin-arm64`, `linux-x64`, `linux-x86`,
@@ -1193,7 +1309,8 @@ hardware.
 
 ## Exit codes
 
-`0` success. `1` build, type or runtime error, printed to stderr. `2` unknown command.
+`0` success. `1` build, type or runtime error, printed to stderr. `2` unknown command. A single file exits with
+its own code.
 
 ## Environment variables
 
@@ -1202,6 +1319,8 @@ hardware.
 | `RENDRIX_RUNTIME` | Path to the runtime executable |
 | `RENDRIX_CLI` | Path to `rendrix` / `rendrix.mjs` used when `rendrix-runtime <dir>` delegates TS/JSX/bare-specifier directories to `rendrix build` |
 | `RENDRIX_HOME` | Directory holding `runtime/<platform>-<arch>/` |
+| `RENDRIX_CACHE_DIR` | Where compiled single files are kept |
+| `RENDRIX_NO_EXEC=1` | Start the runtime as a child process instead of replacing Node with it |
 | `RENDRIX_DUMP_FRAME=file.png` | Write the frame the window presents |
 | `RENDRIX_TRACE_EVENTS=1` | Log window events |
 | `RENDRIX_REDUCED_MOTION=1`, `RENDRIX_CONTRAST_MORE=1`, `RENDRIX_REDUCED_TRANSPARENCY=1` | Answer those media queries |
@@ -1347,6 +1466,16 @@ The same applies to the non-x64/arm64 Linux keys: `linux-x86` (`i686-unknown-lin
 `linux-riscv64` (`riscv64gc-unknown-linux-gnu`, alias `riscv64`) are **packaging targets** — the CLI resolves
 and cross-packages them (target resolution is test-covered), and CI compile-checks the runtime for each
 triple, but no Linux build of any architecture has been manually run with GPU-visible output here.
+
+### Prebuilt runtimes
+
+| Platform | Status |
+| --- | --- |
+| macOS arm64 (11+) | ✅ Release CI, and packed packages installed and run by hand on an Apple M6 |
+| macOS x64 (11+) | 🟡 Release CI only |
+| Linux x64 and arm64 (glibc 2.35+) | 🟡 Release CI only, including a Debian 12 container |
+| Windows x64 (10+) | 🟡 Release CI only |
+| Linux musl, Windows arm64 and x86, other Linux architectures | ❌ No prebuilt package; supply a runtime |
 
 ## JavaScript and modules
 

@@ -1191,7 +1191,17 @@ pub fn gpu_op(host: &DomHost, op: &str, args: &[Val]) -> Result<Val, String> {
     let owner = h(0);
     match op {
         // The adapter, or null while the platform has no device yet.
-        "gpu_adapter" => return Ok(ctx().map_or(Val::Null, |c| Val::Str(adapter_info(&c).to_string()))),
+        "gpu_adapter" => {
+            // A command-line script starts without a GPU; asking for one creates it. `false`
+            // says there will never be one, so the request can settle.
+            if ctx().is_none() && crate::process::is_script() {
+                let Ok(created) = rendrix_gfx::GpuContext::headless() else { return Ok(Val::Bool(false)) };
+                let mut engine = host.engine.borrow_mut();
+                engine.canvases.attach_gpu(created.clone());
+                engine.gpu = Some(created);
+            }
+            return Ok(ctx().map_or(Val::Null, |c| Val::Str(adapter_info(&c).to_string())));
+        }
         "gpu_device" => {
             let ctx = ctx().ok_or("OperationError: no GPU device is available")?;
             let wanted = desc(0)?;

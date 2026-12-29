@@ -315,29 +315,18 @@ button {
       <section id="quick-start" class="section band-ice">
         <div class="wrap">
           <header class="section-head">
-            <h2>From clone to window in four steps.</h2>
-            <p class="section-lede">You need Node.js 18 or newer, stable Rust with a C/C++ toolchain, and a GPU driver for Metal, Vulkan or DirectX 12.</p>
+            <h2>From install to window in three steps.</h2>
+            <p class="section-lede">You need Node.js 18 or newer and a GPU driver for Metal, Vulkan or DirectX 12. No Rust or compiler.</p>
           </header>
           <ol class="steps">
             <li>
-              <h3>Build the engine</h3>
+              <h3>Install</h3>
               <div class="codeblock">
-                <pre><code>git clone https://github.com/ByteTheDev/Rendrix
-cd Rendrix
-npm install
-npm run runtime</code></pre>
-                <button type="button" class="copy" aria-label="Copy the build commands">Copy</button>
-              </div>
-              <p>You do this once. Compiling the engine is the only step that needs Rust.</p>
-            </li>
-            <li>
-              <h3>Add the command</h3>
-              <div class="codeblock">
-                <pre><code>npm install -g ./packages/cli
+                <pre><code>npm install -g @renasine-studios/rendrix
 rendrix doctor</code></pre>
                 <button type="button" class="copy" aria-label="Copy the install commands">Copy</button>
               </div>
-              <p><code>doctor</code> checks your tools and GPU and tells you how to fix what is missing.</p>
+              <p>The native runtime comes with it. <code>doctor</code> checks your GPU and tells you how to fix what is missing.</p>
             </li>
             <li>
               <h3>Make an app</h3>

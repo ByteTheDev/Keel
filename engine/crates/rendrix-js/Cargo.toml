@@ -55,8 +55,10 @@ memmap2 = "0.9"
 rendrix-media = { workspace = true, features = ["device", "h264"] }
 
 # File dialogs: desktop only (rfd has no Android/iOS backend).
+# `signal-hook` backs `rendrix.onSignal`, on the same desktop targets.
 [target.'cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))'.dependencies]
 rfd = "0.18"
+signal-hook = "0.3"
 
 # `rendrix.sys` reads the system's numbers directly (see `src/sys_macos.rs`).
 [target.'cfg(target_os = "macos")'.dependencies]

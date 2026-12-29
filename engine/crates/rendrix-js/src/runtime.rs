@@ -78,8 +78,6 @@ pub struct JsRuntime {
     /// Wall-clock budget armed around every task (script eval, timer, rAF callback, microtask
     /// drain). Expiry preempts the script via the engine interrupt handler (L4 runaway guard).
     task_budget: Duration,
-    /// Bundler-emitted source maps by module key, for remapping error stacks to original sources.
-    maps: HashMap<String, SourceMap>,
     /// Dedicated workers (A4): per-worker threads + the event channel into the frame pump.
     workers: WorkerRegistry,
 }
@@ -118,6 +116,16 @@ impl JsRuntime {
         Self::new_with_engine_durable(engine, app_name, permissions, true, make_engine)
     }
 
+    /// [`JsRuntime::new_with_engine`] without durable storage.
+    pub fn new_with_engine_in_memory(
+        engine: Rc<RefCell<Engine>>,
+        app_name: &str,
+        permissions: Permissions,
+        make_engine: impl FnOnce(Rc<RefCell<DomHost>>) -> Result<Box<dyn JsEngine>, JsError>,
+    ) -> Result<JsRuntime, JsError> {
+        Self::new_with_engine_durable(engine, app_name, permissions, false, make_engine)
+    }
+
     fn new_with_engine_durable(
         engine: Rc<RefCell<Engine>>,
         app_name: &str,
@@ -137,10 +145,10 @@ impl JsRuntime {
         }
         let prelude = format!("(function(global){{'use strict';\nconst N = global.__native;\ndelete global.__native;\n{EVENTS_JS}\n{DOM_JS}\n{WEB_JS}\n{PLATFORM_JS}\n{NATIVE_JS}\n{LOCALE_DATA_JS}\n{INTL_JS}\n{GPU_BOOT_JS}\n}})(globalThis);");
         js.eval_script("rendrix:prelude", &prelude)?;
-        js.add_module("rendrix", "export default globalThis.rendrix; export const { version, quit, window, fs, clipboard, store, dialog, shell, update, globalShortcut, tray, sys, env, process, ipc, app, db, kv, preferences, credentials, net, http, ws, mobile, security, permissions, runtime, features, gfx, glass } = globalThis.rendrix;".to_string());
+        js.add_module("rendrix", "export default globalThis.rendrix; export const { args, stdin, stdout, stderr, exit, onSignal, version, quit, window, fs, clipboard, store, dialog, shell, update, globalShortcut, tray, sys, env, process, ipc, app, db, kv, preferences, credentials, net, http, ws, mobile, security, permissions, runtime, features, gfx, glass } = globalThis.rendrix;".to_string());
         js.add_module("rendrix/jsx-runtime", JSX_RUNTIME_JS.to_string());
         js.add_module("rendrix/jsx-dev-runtime", JSX_RUNTIME_JS.to_string());
-        Ok(JsRuntime { engine, host, js, errors: Vec::new(), task_budget, maps: HashMap::new(), workers: WorkerRegistry::new() })
+        Ok(JsRuntime { engine, host, js, errors: Vec::new(), task_budget, workers: WorkerRegistry::new() })
     }
 
     /// Register a bundler-emitted source map for the module under `name`, so error stacks that
@@ -148,14 +156,14 @@ impl JsRuntime {
     /// remapping must never break error reporting.
     pub fn add_source_map(&mut self, name: &str, json: &str) {
         if let Ok(map) = SourceMap::parse(json) {
-            self.maps.insert(name.to_string(), map);
+            self.host.borrow_mut().source_maps.insert(name.to_string(), map);
         }
     }
 
     /// Remap an error's stack frames through the registered bundle source maps.
     fn remap_error(&self, mut e: JsError) -> JsError {
         if let Some(stack) = e.stack.take() {
-            e.stack = Some(remap_stack(&self.maps, &stack));
+            e.stack = Some(remap_stack(&self.host.borrow().source_maps, &stack));
         }
         e
     }
@@ -226,6 +234,7 @@ impl JsRuntime {
             self.record("microtask", e);
         }
         for r in self.js.take_rejections() {
+            let r = remap_stack(&self.host.borrow().source_maps, &r);
             if let Err(e) = self.js.call_global("__rendrix_unhandledRejection", vec![Val::Str(r.clone())]) {
                 self.record("unhandledrejection", e);
             }
@@ -246,6 +255,10 @@ impl JsRuntime {
     pub fn run_module(&mut self, name: &str) -> Result<(), JsError> {
         self.arm_budget();
         let r = self.js.eval_module(name);
+        if r.is_err() {
+            // The failed module's own rejection: it is reported once, as this error.
+            let _ = self.js.take_rejections();
+        }
         self.finish_task();
         r.map_err(|e| self.remap_error(e))
     }
@@ -397,6 +410,15 @@ impl JsRuntime {
             self.call("__rendrix_desktopEvent", vec![Val::Str(kind.into()), Val::Num(id as f64), Val::Str(detail)]);
             self.finish_task();
         }
+        let events = self.host.borrow_mut().process.take_events();
+        for event in events {
+            let args = match event {
+                crate::process::Event::Signal(name) => vec![Val::Str("signal".into()), Val::Str(name.into())],
+                crate::process::Event::Stdin(chunk) => vec![Val::Str("stdin".into()), chunk.map_or(Val::Null, Val::Bytes)],
+            };
+            self.call("__rendrix_process", args);
+            self.finish_task();
+        }
         self.poll_gpu();
         self.tick_info()
     }
@@ -460,17 +482,44 @@ impl JsRuntime {
         false
     }
 
+    /// Whether anything can still happen without outside input: a command-line script ends when
+    /// this turns false. A signal handler alone does not keep a program running.
+    pub fn keeps_alive(&self) -> bool {
+        let h = self.host.borrow();
+        !h.timers.is_empty()
+            || h.raf_requested
+            || h.pending_fetches > 0
+            || !h.immediate_fetches.is_empty()
+            || !h.ws_overflow.is_empty()
+            || h.desktop_events_queued()
+            || h.process.reading()
+            || h.media.is_active()
+            || self.gpu_busy()
+            || self.workers.alive()
+            || self.workers.pending_delivery()
+    }
+
+    /// Runtime-clock milliseconds, the clock [`TickInfo::next_timer_ms`] is on.
+    pub fn now_ms(&self) -> f64 {
+        self.host.borrow().now_ms()
+    }
+
+    /// Errors nothing caught since the last call.
+    pub fn take_uncaught(&mut self) -> u32 {
+        self.host.borrow_mut().process.take_uncaught()
+    }
+
     pub fn tick_info(&self) -> TickInfo {
         let h = self.host.borrow();
         let mut next_timer_ms = h.next_timer_ms();
-        if h.desktop_needs_poll() {
+        if h.desktop_needs_poll() || h.process.watching_signals() {
             let poll = h.now_ms() + DESKTOP_POLL_MS;
             next_timer_ms = Some(next_timer_ms.map_or(poll, |t| t.min(poll)));
         }
         TickInfo {
             wants_frame: h.raf_requested || !h.window_commands.is_empty() || !h.window_open_requests.is_empty() || !h.window_close_requests.is_empty(),
             next_timer_ms,
-            pending_io: h.pending_fetches > 0 || !h.immediate_fetches.is_empty() || !h.ws_overflow.is_empty() || h.desktop_events_queued() || h.media.is_active() || self.gpu_busy(),
+            pending_io: h.pending_fetches > 0 || !h.immediate_fetches.is_empty() || !h.ws_overflow.is_empty() || h.desktop_events_queued() || h.process.reading() || h.media.is_active() || self.gpu_busy(),
         }
     }
 

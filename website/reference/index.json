@@ -19,7 +19,9 @@
       "group": "Start",
       "summary": "One-command install, the MCP server, and reading everything with curl.",
       "sections": [
-        "One command",
+        "Install script",
+        "Platforms",
+        "If something is wrong",
         "MCP server",
         "Read everything without installing"
       ],
@@ -32,7 +34,8 @@
       "summary": "Build the runtime, create an app, ship it.",
       "sections": [
         "Requirements",
-        "Build the runtime (from a repository checkout)",
+        "Run a file",
+        "Work on Rendrix itself (from a repository checkout)",
         "Create an app",
         "A complete app",
         "Check, build, ship"
@@ -134,6 +137,7 @@
         "JSX builds DOM directly",
         "Updating the UI",
         "Web APIs",
+        "Command-line programs",
         "Permissions at run time"
       ],
       "file": "javascript.md"
@@ -199,6 +203,7 @@
       "group": "Reference",
       "summary": "Commands, flags, targets, exit codes and environment variables.",
       "sections": [
+        "Running a single file",
         "Targets",
         "Exit codes",
         "Environment variables"

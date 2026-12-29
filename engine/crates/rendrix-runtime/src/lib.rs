@@ -29,6 +29,8 @@ pub mod devtools_protocol; // Attachable CDP-subset WebSocket protocol
 #[cfg(not(target_arch = "wasm32"))]
 pub mod present; // the render thread
 pub mod rendering;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod script; // command-line scripts: no window, no GPU
 pub mod session;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod window;

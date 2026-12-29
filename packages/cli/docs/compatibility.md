@@ -37,6 +37,16 @@ The same applies to the non-x64/arm64 Linux keys: `linux-x86` (`i686-unknown-lin
 and cross-packages them (target resolution is test-covered), and CI compile-checks the runtime for each
 triple, but no Linux build of any architecture has been manually run with GPU-visible output here.
 
+### Prebuilt runtimes
+
+| Platform | Status |
+| --- | --- |
+| macOS arm64 (11+) | ✅ Release CI, and packed packages installed and run by hand on an Apple M6 |
+| macOS x64 (11+) | 🟡 Release CI only |
+| Linux x64 and arm64 (glibc 2.35+) | 🟡 Release CI only, including a Debian 12 container |
+| Windows x64 (10+) | 🟡 Release CI only |
+| Linux musl, Windows arm64 and x86, other Linux architectures | ❌ No prebuilt package; supply a runtime |
+
 ## JavaScript and modules
 
 | Feature | Status | Notes |
