@@ -166,6 +166,8 @@ pub struct ProcessState {
     stdin_pending: bool,
     /// Errors nothing caught (`reportError`, unhandled rejections) since the last look.
     uncaught: u32,
+    /// What this runtime's program chose; [`exit_code`] is the same for the whole process.
+    exit_code: i32,
 }
 
 impl ProcessState {
@@ -182,6 +184,16 @@ impl ProcessState {
     /// How many errors went uncaught since the last call.
     pub fn take_uncaught(&mut self) -> u32 {
         std::mem::take(&mut self.uncaught)
+    }
+
+    /// The status this runtime's program asked for.
+    pub fn exit_code(&self) -> i32 {
+        self.exit_code
+    }
+
+    fn set_exit_code(&mut self, code: i32) {
+        self.exit_code = code;
+        EXIT_CODE.store(code, Ordering::Relaxed);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -272,10 +284,11 @@ impl ProcessState {
                 Val::Undefined
             }
             "proc_set_exit_code" => {
-                EXIT_CODE.store(num(0) as i32, Ordering::Relaxed);
+                self.set_exit_code(num(0) as i32);
                 Val::Undefined
             }
-            "proc_exit_code" => Val::Num(exit_code() as f64),
+            "proc_exit_code" => Val::Num(self.exit_code as f64),
+            "proc_cwd" => Val::Str(std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_else(|_| "/".into())),
             "proc_uncaught" => {
                 self.uncaught = self.uncaught.saturating_add(1);
                 Val::Undefined
@@ -283,7 +296,7 @@ impl ProcessState {
             // `true` when the process is about to end here; `false` asks the host to quit.
             "proc_exit" => {
                 if args.first().is_some_and(|v| v.as_f64().is_some()) {
-                    EXIT_CODE.store(num(0) as i32, Ordering::Relaxed);
+                    self.set_exit_code(num(0) as i32);
                 }
                 if config().exit_process {
                     use std::io::Write;
