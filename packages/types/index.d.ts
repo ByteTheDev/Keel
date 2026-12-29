@@ -571,9 +571,9 @@ declare const rendrix: {
 export default rendrix;
 
 /* ------------------------------------------------------------------ */
-/* 3D scenes (v1 subset). Primary API: RendrixScene on <canvas>;       */
-/* aliases: Rendrix3D desc helpers + a minimal WebGL-subset context.   */
-/* See engine/crates/rendrix-js/src/scene3d.rs for the desc schema.    */
+/* 3D scenes: HDR PBR + 4x MSAA + IBL + Bloom + Shadows + Raycasting. */
+/* Primary API: RendrixScene on <canvas data-3d> / <rendrix-scene>;   */
+/* helpers: Rendrix3D (OrbitController, procedural PBR textures).     */
 /* ------------------------------------------------------------------ */
 
 export interface RendrixSceneCamera {
@@ -582,45 +582,140 @@ export interface RendrixSceneCamera {
   far?: number;
   position?: [number, number, number];
   lookAt?: [number, number, number];
+  up?: [number, number, number];
 }
 
 export interface RendrixSceneGeo {
-  kind: "box" | "cube" | "plane" | "quad" | "sphere" | "ball" | "tris" | "triangles";
+  kind: "box" | "cube" | "plane" | "quad" | "sphere" | "ball" | "cylinder" | "cone" | "torus" | "capsule" | "icosphere" | "tris" | "triangles";
   size?: number | [number] | [number, number] | [number, number, number];
-  verts?: number[];
+  verts?: number[] | [number, number, number][];
+  normals?: number[];
+  uvs?: number[];
   indices?: number[];
+  segments?: number;
+  rings?: number;
+  radiusTop?: number;
+  radiusBottom?: number;
+  radius?: number;
+  tube?: number;
+  height?: number;
+  length?: number;
+  subdivisions?: number;
 }
 
 export interface RendrixSceneMaterial {
   color?: [number, number, number] | [number, number, number, number] | string;
   metal?: number;
+  metallic?: number;
   rough?: number;
-  emissive?: number;
+  roughness?: number;
+  emissive?: number | [number, number, number] | string;
+  emissiveIntensity?: number;
   cull?: "none" | "back" | "front";
+  doubleSided?: boolean;
   textureId?: number;
+  map?: number;
+  normalTextureId?: number;
+  normalMap?: number;
+  normalScale?: number;
+  metallicRoughnessTextureId?: number;
+  metallicRoughnessMap?: number;
+  roughnessMap?: number;
+  aoTextureId?: number;
+  aoMap?: number;
+  aoIntensity?: number;
+  emissiveTextureId?: number;
+  emissiveMap?: number;
+  clearcoat?: number;
+  clearcoatRoughness?: number;
+  alphaMode?: "opaque" | "mask" | "blend";
+  alphaCutoff?: number;
+  uvScale?: number | [number, number];
+  uvOffset?: [number, number];
+  castShadow?: boolean;
+  receiveShadow?: boolean;
+  unlit?: boolean;
 }
 
 export interface RendrixSceneTransform {
   pos?: [number, number, number];
+  position?: [number, number, number];
   rotEulerDeg?: [number, number, number];
+  rot?: [number, number, number];
   scale?: number | [number, number, number];
+  matrix?: number[];
 }
 
 export interface RendrixSceneMesh {
+  name?: string;
   geo: RendrixSceneGeo;
   material?: RendrixSceneMaterial;
   transform?: RendrixSceneTransform;
+  instances?: RendrixSceneTransform[];
+  visible?: boolean;
 }
 
 export interface RendrixSceneLight {
-  kind?: "dir" | "directional" | "ambient" | "point";
+  kind?: "dir" | "directional" | "ambient" | "hemisphere" | "hemi" | "point" | "spot";
   dir?: [number, number, number];
   direction?: [number, number, number];
   pos?: [number, number, number];
   position?: [number, number, number];
   color?: [number, number, number] | string;
+  skyColor?: [number, number, number] | string;
+  groundColor?: [number, number, number] | string;
   intensity?: number;
   range?: number;
+  innerConeDeg?: number;
+  outerConeDeg?: number;
+}
+
+export type RendrixSceneEnvironmentPreset = "none" | "studio" | "daylight" | "sunset" | "night" | "city";
+
+export interface RendrixSceneEnvironmentConfig {
+  preset?: RendrixSceneEnvironmentPreset;
+  intensity?: number;
+  skyColor?: [number, number, number] | string;
+  horizonColor?: [number, number, number] | string;
+  groundColor?: [number, number, number] | string;
+  sunDir?: [number, number, number];
+  sunColor?: [number, number, number] | string;
+  sunIntensity?: number;
+  skybox?: boolean;
+}
+
+export interface RendrixSceneShadowsConfig {
+  enabled?: boolean;
+  mapSize?: number;
+  bias?: number;
+  radius?: number;
+  point?: boolean;
+}
+
+export interface RendrixSceneFogConfig {
+  mode?: "none" | "linear" | "exp2";
+  color?: [number, number, number] | string;
+  near?: number;
+  far?: number;
+  density?: number;
+}
+
+export interface RendrixSceneBloomConfig {
+  enabled?: boolean;
+  threshold?: number;
+  intensity?: number;
+  radius?: number;
+}
+
+export interface RendrixScenePostConfig {
+  toneMapping?: "none" | "aces" | "agx" | "reinhard";
+  exposure?: number;
+  msaa?: 1 | 4;
+  srgb?: boolean;
+  bloom?: boolean | RendrixSceneBloomConfig;
+  vignette?: number;
+  saturation?: number;
+  contrast?: number;
 }
 
 export interface RendrixSceneDesc {
@@ -628,17 +723,54 @@ export interface RendrixSceneDesc {
   meshes?: RendrixSceneMesh[];
   lights?: RendrixSceneLight[];
   background?: [number, number, number, number] | string;
+  shadows?: boolean | RendrixSceneShadowsConfig;
+  environment?: boolean | RendrixSceneEnvironmentPreset | RendrixSceneEnvironmentConfig;
+  fog?: false | RendrixSceneFogConfig;
+  post?: boolean | RendrixScenePostConfig;
 }
 
 export interface RendrixBoxOptions {
+  name?: string;
   size?: number | [number, number, number];
   color?: RendrixSceneMaterial["color"];
+  metal?: number;
+  rough?: number;
+  cull?: RendrixSceneMaterial["cull"];
+  textureId?: number;
+  normalMap?: number;
+  metallicRoughnessMap?: number;
+  aoMap?: number;
+  emissiveMap?: number;
+  clearcoat?: number;
+  clearcoatRoughness?: number;
+  uvScale?: number | [number, number];
+  material?: RendrixSceneMaterial;
   pos?: [number, number, number];
   position?: [number, number, number];
   rot?: [number, number, number];
   rotEulerDeg?: [number, number, number];
   scale?: number | [number, number, number];
-  emissive?: number;
+  emissive?: number | [number, number, number] | string;
+  instances?: RendrixSceneTransform[];
+  visible?: boolean;
+  segments?: number;
+  rings?: number;
+  radius?: number;
+  radiusTop?: number;
+  radiusBottom?: number;
+  tube?: number;
+  height?: number;
+  length?: number;
+  subdivisions?: number;
+}
+
+export interface RendrixRaycastHit {
+  meshIndex: number;
+  instanceIndex: number;
+  distance: number;
+  point: [number, number, number];
+  normal: [number, number, number];
+  name: string | null;
 }
 
 export interface RendrixSceneHandle {
@@ -646,8 +778,26 @@ export interface RendrixSceneHandle {
   readonly desc: RendrixSceneDesc;
   update(desc: RendrixSceneDesc): this;
   setCamera(cam: RendrixSceneCamera): this;
+  setMeshTransform(index: number, transform: RendrixSceneTransform): this;
+  setInstances(index: number, instances: RendrixSceneTransform[]): this;
+  setMeshMaterial(index: number, material: RendrixSceneMaterial): this;
+  setMeshVisible(index: number, visible: boolean): this;
+  setLight(index: number, light: RendrixSceneLight): this;
+  setEnvironment(env: boolean | RendrixSceneEnvironmentPreset | RendrixSceneEnvironmentConfig): this;
+  setPost(post: boolean | RendrixScenePostConfig): this;
+  setFog(fog: false | RendrixSceneFogConfig): this;
+  addMesh(mesh: RendrixSceneMesh): number;
   addBox(opts?: RendrixBoxOptions): number;
   addPlane(opts?: RendrixBoxOptions): number;
+  addSphere(opts?: RendrixBoxOptions): number;
+  addCylinder(opts?: RendrixBoxOptions): number;
+  addCone(opts?: RendrixBoxOptions): number;
+  addTorus(opts?: RendrixBoxOptions): number;
+  addCapsule(opts?: RendrixBoxOptions): number;
+  addIcosphere(opts?: RendrixBoxOptions): number;
+  addGltf(src: string, transform?: RendrixSceneTransform): number[];
+  raycast(origin: [number, number, number], dir: [number, number, number]): RendrixRaycastHit[];
+  raycastScreen(x: number, y: number, isClientCoords?: boolean): RendrixRaycastHit[];
   remove(): void;
 }
 
@@ -659,15 +809,61 @@ export interface RendrixBoxSceneOptions {
   angle?: [number, number, number];
 }
 
+export interface RendrixOrbitOptions {
+  target?: [number, number, number];
+  yaw?: number;
+  pitch?: number;
+  distance?: number;
+  minDistance?: number;
+  maxDistance?: number;
+  minPitch?: number;
+  maxPitch?: number;
+  damping?: number;
+  rotateSpeed?: number;
+  zoomSpeed?: number;
+  panSpeed?: number;
+  autoRotateSpeed?: number;
+}
+
+export interface RendrixOrbitController {
+  autoRotateSpeed: number;
+  readonly isDragging: boolean;
+  setTarget(target: [number, number, number]): void;
+  setAngles(yaw?: number, pitch?: number, distance?: number): void;
+  update(dt?: number): void;
+  dispose(): void;
+}
+
+export interface RendrixProceduralTextureSet {
+  albedo: Uint8Array;
+  normal: Uint8Array;
+  metallicRoughness: Uint8Array;
+  width: number;
+  height: number;
+}
+
+export interface RendrixProceduralTextureOptions {
+  size?: number;
+  colorA?: [number, number, number];
+  colorB?: [number, number, number];
+  cells?: number;
+  groutWidth?: number;
+  bumpStrength?: number;
+}
+
 declare global {
   const RendrixScene: {
     setTexture(id: number, data: Uint8Array | Uint8ClampedArray | number[] | string, width: number, height: number): void;
+    setTextureFromCanvas(id: number, canvas: HTMLCanvasElement | string): void;
     deleteTexture(id: number): void;
     createScene(target: HTMLCanvasElement | Element | string, desc?: RendrixSceneDesc): RendrixSceneHandle;
     getScene(target: HTMLCanvasElement | Element | string): RendrixSceneDesc | null;
+    loadGltf(target: HTMLCanvasElement | Element | string, src: string, desc?: RendrixSceneDesc): RendrixSceneHandle;
   };
   const Rendrix3D: {
     createBoxScene(opts?: RendrixBoxSceneOptions): RendrixSceneDesc;
+    createOrbitController(scene: RendrixSceneHandle, canvas: HTMLElement, opts?: RendrixOrbitOptions): RendrixOrbitController;
+    createProceduralTexture(kind: "checker" | "tiles" | "grid" | "brick" | "brushedMetal" | "noise", opts?: RendrixProceduralTextureOptions): RendrixProceduralTextureSet;
   };
   interface RendrixWebGLContext {
     readonly canvas: HTMLCanvasElement | null;

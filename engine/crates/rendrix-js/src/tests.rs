@@ -1978,6 +1978,56 @@ fn scene3d_set_texture_reaches_the_gpu_texture_store() {
     assert!(!r.engine.borrow().display_list().scenes.as_ref().unwrap().has_scene_texture(9));
 }
 
+#[test]
+fn scene3d_gpu_host_preserves_full_pbr_incremental_updates_and_raycasting() {
+    let mut r = rt("<canvas id=c data-3d width=400 height=300></canvas><canvas id=tex width=16 height=16></canvas>");
+    let canvas_id = r.engine.borrow().doc.get_element_by_id("c").unwrap() as u64;
+    run(
+        &mut r,
+        "const t = Rendrix3D.createProceduralTexture('tiles', { size: 32, cells: 2 });
+         RendrixScene.setTexture(10, t.albedo, t.width, t.height);
+         RendrixScene.setTexture(11, t.normal, t.width, t.height);
+         RendrixScene.setTextureFromCanvas(12, 'tex');
+         globalThis.sc = RendrixScene.createScene('c', {
+           camera: { fovY: 45, position: [0, 0, 6], lookAt: [0, 0, 0] },
+           environment: 'daylight',
+           shadows: { enabled: true, mapSize: 1024, radius: 2.0 },
+           fog: { mode: 'exp2', color: [0.7, 0.8, 0.9], density: 0.02 },
+           post: { toneMapping: 'aces', exposure: 1.1, bloom: { enabled: true, threshold: 1.0, intensity: 0.5 } },
+           meshes: [
+             { name: 'hero', geo: { kind: 'torus' }, material: { color: [1, 0.8, 0.4, 1], metal: 0.95, rough: 0.15, clearcoat: 0.8, normalMap: 11 }, transform: { pos: [0, 0, 0] } }
+           ],
+           lights: [
+             { kind: 'dir', dir: [0, -1, -1], intensity: 2.0 },
+             { kind: 'spot', pos: [0, 4, 2], dir: [0, -1, 0], intensity: 2.5, range: 12 }
+           ]
+         });
+         globalThis.hitBefore = sc.raycast([0, 0, 6], [0, 0, -1]);
+         sc.setMeshTransform(0, { pos: [0, 0, 2] });
+         globalThis.addedIdx = sc.addCapsule({ name: 'cap', pos: [0, 0, 0] });
+         sc.setCamera({ position: [0, 0, 7] });
+         globalThis.hitAfter = sc.raycastScreen(0.5, 0.5);
+         sc.setEnvironment('sunset');
+         sc.setPost({ toneMapping: 'agx', bloom: false });",
+    );
+    let e = r.engine.borrow();
+    let store = e.display_list().scenes.as_ref().unwrap();
+    let scene = store.get(canvas_id).expect("GPU scene stored");
+    assert!(scene.shadows.enabled, "shadows must survive JS -> GPU");
+    assert!(scene.environment.skybox, "environment preset must survive JS -> GPU");
+    assert_eq!(scene.meshes.len(), 2, "addCapsule appended cleanly");
+    assert!((scene.meshes[0].material.metallic - 0.95).abs() < 1e-5, "metal must survive");
+    assert!((scene.meshes[0].material.roughness - 0.15).abs() < 1e-5, "rough must survive");
+    assert!((scene.meshes[0].material.clearcoat - 0.8).abs() < 1e-5, "clearcoat must survive");
+    assert_eq!(scene.meshes[0].material.normal_texture_id, Some(11), "normalMap must survive");
+    assert!(store.has_scene_texture(12), "setTextureFromCanvas must stage texture");
+    assert_eq!(scene.camera.position.z, 7.0, "incremental setCamera must update GPU scene");
+    drop(e);
+    assert_eq!(s(&mut r, "addedIdx"), "1");
+    assert_eq!(s(&mut r, "hitAfter.length >= 2"), "true", "raycastScreen hits both front torus and rear capsule");
+    assert_eq!(s(&mut r, "hitAfter[0].name + ',' + hitAfter[1].name"), "hero,cap", "hits sorted front-to-back");
+}
+
 // ----- notifications, global shortcuts, tray -----------------------------------------------------
 
 use crate::desktop::{DesktopEvent, NotificationEventKind};
