@@ -14,6 +14,17 @@
 | `rendrix run [dir] [--headless] [--screenshot png] [--script json] [--size WxH] [--scale S] [--devtools] [--devtools-port P] [--inspect json]` | Build and run once. |
 | `rendrix render <page.html\|dir> -o out.png\|out.pdf\|frames/` | Headless render of a page. Also `--size`, `--scale`, `--frames`, `--frame-ms`, `--script`. Default size 1280x720. No type-check. |
 | `rendrix package [dir]` | Standalone app. Options: `--out`, `--runtime`, `--target`, `--icon`, `--installer none\|nsis\|zip\|tarball`, `--sign`, `--manifest`, `--manifest-key`, `--publish-url`, `--app-version`. |
+| `rendrix native init\|build\|check\|test\|types\|inspect\|package` | Develop native modules. See [Native modules](native-modules.md); only use trusted code. |
+| `rendrix info [dir] [--json]` | Report runtime, host, project and configuration status. |
+| `rendrix inspect <dir\|app.rdxapp\|exe> [--json]` | Inspect a project, bundle or packaged executable. |
+| `rendrix benchmark [items] [--json]` | Run the runtime pipeline benchmark. |
+| `rendrix profile <dir\|app.rdxapp> [--json]` | Profile headless startup and snapshot metrics. |
+| `rendrix test [dir] [--json]` | Run project tests with Node's test runner. |
+| `rendrix audit [dir] [--json]` | Audit permissions and source for security issues. |
+| `rendrix migrate [dir] [--json]` | Check Electron and Node migration readiness. |
+| `rendrix sbom [dir] [--json]`, `rendrix licenses [dir] [--json]` | Report dependencies and licenses. |
+| `rendrix verify <exe> [--json]` | Check an executable's bundle trailer and SHA-256. |
+| `rendrix upgrade [--json]` | Show version status and upgrade guidance. |
 | `rendrix clean [dir]` | Delete `dist/` and `.rendrix/` (only inside a project). |
 | `rendrix doctor [dir] [--json]` | Check Node, TypeScript, runtime and CLI version compatibility, GPU adapter/backend, native WebGPU availability, platform capabilities, system dependencies, and project config (including `tsconfig.json`), with remediation hints. `--json` prints a machine-readable report. Non-zero exit on errors. |
 | `rendrix docs [page] [--search words] [--json]` | Read these docs in the terminal. |
@@ -39,6 +50,8 @@ hardware.
 | Variable | Effect |
 |---|---|
 | `RENDRIX_RUNTIME` | Path to the runtime executable |
+| `RENDRIX_STORAGE_DIR` | Override the base directory for app storage; see [Storage](storage.md) |
+| `RENDRIX_ENGINE` | Absolute engine source directory used by the native SDK when the CLI is installed separately |
 | `RENDRIX_CLI` | Path to `rendrix` / `rendrix.mjs` used when `rendrix-runtime <dir>` delegates TS/JSX/bare-specifier directories to `rendrix build` |
 | `RENDRIX_HOME` | Directory holding `runtime/<platform>-<arch>/` |
 | `RENDRIX_DUMP_FRAME=file.png` | Write the frame the window presents |
