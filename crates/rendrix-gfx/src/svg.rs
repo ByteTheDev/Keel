@@ -10,7 +10,7 @@
 //! parser is `usvg`/`resvg`, which drags in font shaping, text layout and system libraries).
 //! The approved subset (flat shapes + solid fills + simple strokes, no text, no gradients,
 //! no filters, no scripting) is ~500 lines of scanline raster code that deliberately mirrors
-//! `canvas.rs` conventions (hard 50% coverage test, source-over blending, straight-alpha
+//! `canvas.rs` conventions (antialiased coverage, source-over blending, straight-alpha
 //! RGBA), so behavior is consistent with the Canvas2D subset and works on every target
 //! (including wasm) with zero new dependencies and no binary-size cliff.
 //!
@@ -862,34 +862,38 @@ fn seg_dist(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
     ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2)).sqrt()
 }
 
-fn stroke_inside(polys: &[Vec<[f32; 2]>], closed: &[bool], p: [f32; 2], half: f32) -> bool {
+/// Distance from `p` to the nearest point of the outline. Round caps and joins follow from it.
+fn outline_dist(polys: &[Vec<[f32; 2]>], closed: &[bool], p: [f32; 2]) -> f32 {
+    let mut best = f32::MAX;
     for (pts, c) in polys.iter().zip(closed.iter()) {
-        if pts.len() < 2 {
-            if pts.len() == 1 {
-                let d = ((p[0] - pts[0][0]).powi(2) + (p[1] - pts[0][1]).powi(2)).sqrt();
-                if d <= half {
-                    return true;
-                }
-            }
-            continue;
-        }
         let n = pts.len();
-        let segs = if *c { n } else { n - 1 };
-        for i in 0..segs {
-            if seg_dist(p, pts[i % n], pts[(i + 1) % n]) <= half {
-                return true;
-            }
+        if n == 1 {
+            best = best.min(seg_dist(p, pts[0], pts[0]));
         }
-        // Round caps / joins: discs on every vertex (slight overdraw at acute joins,
-        // consistent with the canvas subset's round-join handling).
-        for q in pts {
-            let d = ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2)).sqrt();
-            if d <= half {
-                return true;
-            }
+        let segs = if *c { n } else { n.saturating_sub(1) };
+        for i in 0..segs {
+            best = best.min(seg_dist(p, pts[i], pts[(i + 1) % n]));
         }
     }
-    false
+    best
+}
+
+/// Share of the pixel at `x`, `y` that a stroke of half-width `half` covers.
+fn stroke_coverage(polys: &[Vec<[f32; 2]>], closed: &[bool], x: u32, y: u32, half: f32) -> f32 {
+    let d = outline_dist(polys, closed, [x as f32 + 0.5, y as f32 + 0.5]);
+    (half + 0.5 - d).clamp(0.0, 1.0).min(2.0 * half)
+}
+
+/// Share of the pixel at `x`, `y` that a fill covers. Pixels whose centre and corners agree are
+/// decided there; the others, on an edge, take a 4x4 grid.
+fn fill_coverage(polys: &[Vec<[f32; 2]>], evenodd: bool, x: u32, y: u32) -> f32 {
+    let at = |dx: f32, dy: f32| inside(polys, [x as f32 + dx, y as f32 + dy], evenodd);
+    let mid = at(0.5, 0.5);
+    if [(0.02, 0.02), (0.98, 0.02), (0.02, 0.98), (0.98, 0.98)].iter().all(|c| at(c.0, c.1) == mid) {
+        return if mid { 1.0 } else { 0.0 };
+    }
+    let hits = (0..16).filter(|i| at((i % 4) as f32 * 0.25 + 0.125, (i / 4) as f32 * 0.25 + 0.125)).count();
+    hits as f32 / 16.0
 }
 
 /// Rasterize at an explicit pixel size (scales the document's viewBox to fit).
@@ -926,17 +930,12 @@ pub fn rasterize(bytes: &[u8], width: u32, height: u32) -> Option<(u32, u32, Vec
         let half = sh.stroke_width / 2.0;
         for y in iy0..iy1 {
             for x in ix0..ix1 {
-                let p = [x as f32 + 0.5, y as f32 + 0.5];
                 let di = ((y * width + x) * 4) as usize;
                 if let Some(c) = sh.fill {
-                    if inside(&sh.polys, p, sh.evenodd) {
-                        blend_px(&mut px[di..di + 4], c.r, c.g, c.b, c.a);
-                    }
+                    blend_px(&mut px[di..di + 4], c.r, c.g, c.b, c.a * fill_coverage(&sh.polys, sh.evenodd, x, y));
                 }
                 if let Some(c) = sh.stroke {
-                    if stroke_inside(&sh.polys, &sh.closed_flags, p, half) {
-                        blend_px(&mut px[di..di + 4], c.r, c.g, c.b, c.a);
-                    }
+                    blend_px(&mut px[di..di + 4], c.r, c.g, c.b, c.a * stroke_coverage(&sh.polys, &sh.closed_flags, x, y, half));
                 }
             }
         }
@@ -986,6 +985,19 @@ mod tests {
         assert_eq!(px_at(&img, 30, 15, 15)[3], 0, "fill=none leaves the interior transparent");
         let e = px_at(&img, 30, 5, 15);
         assert!(e[1] > 200 && e[3] > 200, "stroke paints the edge: {e:?}");
+    }
+
+    #[test]
+    fn edges_are_antialiased() {
+        let svg = br##"<svg width="20" height="20"><circle cx="10" cy="10" r="7" fill="none" stroke="#fff" stroke-width="1.5"/><path d="M0 0H6L0 6V0" fill="#fff"/></svg>"##;
+        let (_, _, img) = rasterize(svg, 20, 20).unwrap();
+        let soft = |xs: std::ops::Range<u32>, ys: std::ops::Range<u32>| ys.flat_map(|y| xs.clone().map(move |x| (x, y))).filter(|&(x, y)| (20..235).contains(&px_at(&img, 20, x, y)[3])).count();
+        assert!(soft(8..20, 8..20) > 10, "the ring has soft edges");
+        assert!(soft(0..6, 0..3) >= 3, "so has a slanted fill");
+        assert_eq!(px_at(&img, 20, 1, 1), [255; 4], "interiors stay solid");
+        // A hairline keeps its weight instead of vanishing or filling whole pixels.
+        let (_, _, line) = rasterize(br##"<svg width="9" height="9"><path d="M0 4.5H9" stroke="#fff" stroke-width="0.5"/></svg>"##, 9, 9).unwrap();
+        assert!(px_at(&line, 9, 4, 4)[3].abs_diff(128) <= 2);
     }
 
     #[test]

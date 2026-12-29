@@ -2434,6 +2434,7 @@ impl Host for DomHost {
                 }
                 Val::Undefined
             }
+            "take_scrolled" => ids(doc!().take_scrolled()),
             "computed" => {
                 let mut e = doc!();
                 e.set_time(self.start.elapsed().as_secs_f64());
@@ -2493,6 +2494,8 @@ impl Host for DomHost {
             }
             // ---- memory ----
             "detach_epoch" => Val::Num(doc!().doc.detach_epoch as f64),
+            "root_of" => Val::Num(doc!().doc.root_of(id(a, 0)?) as f64),
+            "take_detached_wrapped" => ids(doc!().doc.take_detached_wrapped()),
             "take_freed" => {
                 let all = {
                     let mut e = doc!();

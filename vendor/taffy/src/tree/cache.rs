@@ -169,6 +169,9 @@ impl Cache {
             }
             RunMode::ComputeSize => {
                 self.is_empty = false;
+                // Rendrix patch: measuring a block container places its children for the probed
+                // width. A final layout kept from before no longer describes them.
+                self.final_layout_entry = None;
                 let cache_slot = Self::compute_cache_slot(known_dimensions, available_space);
                 self.measure_entries[cache_slot] =
                     Some(CacheEntry { known_dimensions, available_space, content: layout_output.size });

@@ -1590,6 +1590,7 @@ function rendrixDispatch(type, targetId, initJson) {
 
 function afterTask() {
   upgradePending();
+  deliverScrollEvents();
   let again = true, guard = 0;
   while (again && guard++ < 8) { again = deliverMutations(); }
   canvasFlush();
@@ -1652,7 +1653,7 @@ const define = (name, value) => Object.defineProperty(global, name, { value, wri
 for (const [k, v] of Object.entries({
   EventTarget, Event, CustomEvent, UIEvent, FocusEvent, MouseEvent, PointerEvent, WheelEvent, KeyboardEvent, InputEvent, SubmitEvent, ErrorEvent, MessageEvent, PromiseRejectionEvent, ProgressEvent, DOMException,
   Node, CharacterData, Text, Comment, DocumentFragment, Element, HTMLElement, Document, NodeList, HTMLCollection, DOMRect, DOMTokenList, CSSStyleDeclaration,
-  Range, Selection, ShadowRoot,
+  Range, Selection, ShadowRoot, Animation, KeyframeEffect,
   HTMLInputElement, HTMLTextAreaElement, HTMLSelectElement, HTMLOptionElement, HTMLButtonElement, HTMLFormElement, HTMLAnchorElement, HTMLLabelElement, HTMLImageElement, HTMLCanvasElement, OffscreenCanvas, ImageBitmap, HTMLStyleElement, HTMLLinkElement, HTMLScriptElement,
   WebGLRenderingContext, WebGL2RenderingContext, RendrixScene, Rendrix3D, RendrixSceneElement, RendrixSceneHandle,
   MutationObserver, ResizeObserver, IntersectionObserver, MediaQueryList,
@@ -1717,7 +1718,7 @@ for (const type of ON_EVENTS) {
 // Entry points for the Rust side.
 const rendrixApi = { dispatch: rendrixDispatch, timer: runTimer, raf: runRaf, afterTask, fetchDone, viewportChanged, mediaPrefsChanged, boot, unhandledRejection,
   focus: id => setFocus(id === null ? null : wrap(id)), fireInput: (id, type, data) => fireInputEvents(wrap(id), type, data),
-  checkResize, checkIntersections, checkObservers,
+  checkResize, checkIntersections, checkObservers, deliverScroll: deliverScrollEvents,
   desktopEvent,
   submitForm: id => { const f = wrap(id).closest('form'); if (f) f.requestSubmit(); } };
 for (const [k, v] of Object.entries(rendrixApi)) Object.defineProperty(global, '__rendrix_' + k, { value: v, configurable: true, enumerable: false, writable: false });
