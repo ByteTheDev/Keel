@@ -540,10 +540,10 @@ fn zip_list_or_extract(zip_path: &Path, dest: Option<&Path>) -> Result<Vec<Value
         let extra_len = read_u16(&bytes, pos + 30)? as usize;
         let comment_len = read_u16(&bytes, pos + 32)? as usize;
         let local_off = read_u32(&bytes, pos + 42)? as usize;
-        let name_end = pos + 46 + name_len;
+        let name_end = pos.checked_add(46).and_then(|v| v.checked_add(name_len)).ok_or("ZIP offset overflow")?;
         let name = String::from_utf8(bytes.get(pos + 46..name_end).ok_or("truncated ZIP name")?.to_vec())
             .map_err(|_| "ZIP entry name is not valid UTF-8")?;
-        pos = name_end + extra_len + comment_len;
+        pos = name_end.checked_add(extra_len).and_then(|v| v.checked_add(comment_len)).ok_or("ZIP offset overflow")?;
 
         total_uncompressed = total_uncompressed.saturating_add(uncomp_size);
         if total_uncompressed > MAX_ARCHIVE_BYTES {
@@ -561,21 +561,34 @@ fn zip_list_or_extract(zip_path: &Path, dest: Option<&Path>) -> Result<Vec<Value
                 }
                 let lh_name = read_u16(&bytes, local_off + 26)? as usize;
                 let lh_extra = read_u16(&bytes, local_off + 28)? as usize;
-                let data_start = local_off + 30 + lh_name + lh_extra;
-                let raw = bytes.get(data_start..data_start + comp_size).ok_or("truncated ZIP data")?;
+                let data_start = local_off.checked_add(30).and_then(|v| v.checked_add(lh_name)).and_then(|v| v.checked_add(lh_extra)).ok_or("ZIP offset overflow")?;
+                let data_end = data_start.checked_add(comp_size).ok_or("ZIP offset overflow")?;
+                let raw = bytes.get(data_start..data_end).ok_or("truncated ZIP data")?;
+                // Track actual inflated bytes cumulatively so forged `uncomp_size = 0` headers
+                // cannot bypass MAX_ARCHIVE_BYTES across many entries.
+                let remaining = MAX_ARCHIVE_BYTES.saturating_sub(total_uncompressed.saturating_sub(uncomp_size));
                 let mut decoded = Vec::new();
                 match method {
-                    0 => decoded.extend_from_slice(raw),
+                    0 => {
+                        if raw.len() as u64 > remaining {
+                            return Err("ZIP exceeds max uncompressed limit".into());
+                        }
+                        decoded.extend_from_slice(raw);
+                    }
                     8 => {
                         DeflateDecoder::new(raw)
-                            .take(MAX_ARCHIVE_BYTES + 1)
+                            .take(remaining.saturating_add(1))
                             .read_to_end(&mut decoded)
                             .map_err(|e| format!("ZIP inflate failed: {e}"))?;
                     }
                     other => return Err(format!("unsupported ZIP compression method {other}")),
                 }
-                if decoded.len() as u64 > MAX_ARCHIVE_BYTES {
+                if decoded.len() as u64 > remaining {
                     return Err("ZIP entry exceeds size limit".into());
+                }
+                total_uncompressed = total_uncompressed.saturating_sub(uncomp_size).saturating_add(decoded.len() as u64);
+                if total_uncompressed > MAX_ARCHIVE_BYTES {
+                    return Err(format!("ZIP exceeds max uncompressed limit ({MAX_ARCHIVE_BYTES} bytes)"));
                 }
                 if crc32fast::hash(&decoded) != crc {
                     return Err(format!("ZIP CRC-32 mismatch for '{name}'"));
@@ -593,9 +606,14 @@ fn zip_list_or_extract(zip_path: &Path, dest: Option<&Path>) -> Result<Vec<Value
 
 // ---- TAR (ustar, optional gzip) -------------------------------------------------------------
 
-fn write_tar_octal(buf: &mut [u8], value: u64) {
-    let s = format!("{value:0width$o}\0", width = buf.len() - 1);
+fn write_tar_octal(buf: &mut [u8], value: u64) -> Result<(), String> {
+    let width = buf.len().saturating_sub(1);
+    let s = format!("{value:0width$o}\0");
+    if s.len() != buf.len() {
+        return Err(format!("TAR ustar field overflow: value {value} does not fit in {width} octal digits"));
+    }
     buf.copy_from_slice(s.as_bytes());
+    Ok(())
 }
 
 fn tar_header(name: &str, size: u64, mode: u32, kind: u8) -> Result<[u8; 512], String> {
@@ -612,11 +630,11 @@ fn tar_header(name: &str, size: u64, mode: u32, kind: u8) -> Result<[u8; 512], S
         h[..leaf.len()].copy_from_slice(leaf.as_bytes());
         h[345..345 + prefix.len()].copy_from_slice(prefix.as_bytes());
     }
-    write_tar_octal(&mut h[100..108], mode as u64);
-    write_tar_octal(&mut h[108..116], 0);
-    write_tar_octal(&mut h[116..124], 0);
-    write_tar_octal(&mut h[124..136], size);
-    write_tar_octal(&mut h[136..148], 0);
+    write_tar_octal(&mut h[100..108], mode as u64)?;
+    write_tar_octal(&mut h[108..116], 0)?;
+    write_tar_octal(&mut h[116..124], 0)?;
+    write_tar_octal(&mut h[124..136], size)?;
+    write_tar_octal(&mut h[136..148], 0)?;
     h[148..156].fill(b' ');
     h[156] = kind;
     h[257..263].copy_from_slice(b"ustar\0");
@@ -726,6 +744,7 @@ fn tar_list_or_extract(tar_path: &Path, dest: Option<&Path>, gzip: bool) -> Resu
 
 // ---- Trash / Recycle Bin --------------------------------------------------------------------
 
+#[cfg(target_os = "linux")]
 fn percent_encode_path(p: &Path) -> String {
     let mut out = String::new();
     for &b in p.to_string_lossy().as_bytes() {
@@ -874,15 +893,28 @@ pub(crate) fn fs_ext_op(
         }),
         "fs_lstat" => {
             let raw = s(args, 0);
-            let pb = PathBuf::from(raw);
-            let parent = pb.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-            let ok = fs::canonicalize(parent)
-                .ok()
-                .is_some_and(|cp| perms.fs_read.iter().any(|r| fs::canonicalize(r).map(|cr| cp.starts_with(cr)).unwrap_or(false)));
-            if !ok {
+            if raw.is_empty() || raw.contains('\0') {
                 return Some(Err("filesystem read is not permitted for this path".into()));
             }
-            fs::symlink_metadata(&pb).map(|m| Val::Str(meta_json(&m).to_string())).map_err(|e| e.to_string())
+            let pb = PathBuf::from(raw);
+            // Reject paths ending in `..` or with no normal leaf component so `/allowed/..`
+            // cannot escape the sandbox via `pb.parent()`.
+            let Some(leaf) = pb.file_name() else {
+                return Some(Err("filesystem read is not permitted for this path".into()));
+            };
+            let parent = pb.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            let validated = fs::canonicalize(parent).ok().and_then(|cp| {
+                let candidate = cp.join(leaf);
+                perms
+                    .fs_read
+                    .iter()
+                    .any(|r| fs::canonicalize(r).map(|cr| candidate.starts_with(&cr)).unwrap_or(false))
+                    .then_some(candidate)
+            });
+            let Some(safe_path) = validated else {
+                return Some(Err("filesystem read is not permitted for this path".into()));
+            };
+            fs::symlink_metadata(&safe_path).map(|m| Val::Str(meta_json(&m).to_string())).map_err(|e| e.to_string())
         }
         "fs_mkdir" => require_write(perms, s(args, 0)).and_then(|p| {
             if bool_arg(args, 1) { fs::create_dir_all(p) } else { fs::create_dir(p) }.map_err(|e| e.to_string())?;

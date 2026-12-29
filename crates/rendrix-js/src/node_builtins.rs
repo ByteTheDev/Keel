@@ -238,7 +238,7 @@ if (typeof globalThis.process === 'undefined') {
     get argv() { return __argv || (__argv = ['rendrix-runtime', '', ...N('proc_args')]); },
     set argv(value) { __argv = value; },
     execPath: 'rendrix-runtime',
-    platform: __platformMap[__sysInfo.os] || __sysInfo.os || 'unknown',
+    platform: __platformMap[__sysInfo.platform] || __sysInfo.platform || 'unknown',
     arch: __archMap[__sysInfo.arch] || __sysInfo.arch || 'unknown',
     version: 'v22.0.0-rendrix',
     versions: { rendrix: globalThis.rendrix?.version || '1.1.0', quickjs: '0.14.0' },
@@ -654,9 +654,9 @@ const _cpu = () => globalThis.rendrix.sys.cpu();
 const _pmap = { macos: 'darwin', windows: 'win32', linux: 'linux' };
 const _amap = { aarch64: 'arm64', x86_64: 'x64', x86: 'ia32' };
 export const EOL = process.platform === 'win32' ? '\r\n' : '\n';
-export function platform() { const i = _info(); return _pmap[i.os] || i.os || process.platform; }
+export function platform() { const i = _info(); return _pmap[i.platform] || i.platform || process.platform; }
 export function arch() { const i = _info(); return _amap[i.arch] || i.arch || process.arch; }
-export function cpus() { const c = _cpu(); return Array.from({ length: c.cores || 1 }, () => ({ model: c.brand || 'CPU', speed: 0 })); }
+export function cpus() { const c = _cpu(); return Array.from({ length: c.cores || 1 }, () => ({ model: c.model || 'CPU', speed: 0 })); }
 export function totalmem() { return _mem().totalBytes || 0; }
 export function freemem() { return _mem().availableBytes || 0; }
 export function uptime() { return globalThis.rendrix.sys.uptime(); }
@@ -704,11 +704,11 @@ export async function appendFile(path, data, opts) {
 }
 export async function stat(path) {
   const s = await rfs.stat(path);
-  return { ...s, isFile: () => !!s.isFile, isDirectory: () => !!s.isDir, isSymbolicLink: () => !!s.isSymlink };
+  return { ...s, isFile: () => !!s.isFile, isDirectory: () => !!s.isDirectory, isSymbolicLink: () => !!s.isSymlink };
 }
 export async function lstat(path) {
   const s = await rfs.lstat(path);
-  return { ...s, isFile: () => !!s.isFile, isDirectory: () => !!s.isDir, isSymbolicLink: () => !!s.isSymlink };
+  return { ...s, isFile: () => !!s.isFile, isDirectory: () => !!s.isDirectory, isSymbolicLink: () => !!s.isSymlink };
 }
 export async function mkdir(path, opts = {}) { await rfs.mkdir(path, { recursive: !!opts.recursive }); }
 export async function readdir(path) { return rfs.readDir(path); }
@@ -741,7 +741,7 @@ export function readdirSync(path) { return rfs.readDirSync(path); }
 export function mkdirSync(path, opts = {}) { rfs.mkdirSync(path, opts); }
 export function statSync(path) {
   const s = rfs.statSync(path);
-  return { ...s, isFile: () => !!s.isFile, isDirectory: () => !!s.isDir, isSymbolicLink: () => !!s.isSymlink };
+  return { ...s, isFile: () => !!s.isFile, isDirectory: () => !!s.isDirectory, isSymbolicLink: () => !!s.isSymlink };
 }
 export default { promises, readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync, statSync };
 "#;

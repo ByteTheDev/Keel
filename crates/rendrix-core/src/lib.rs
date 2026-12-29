@@ -190,7 +190,11 @@ pub struct Engine {
     pub record_motion: bool,
     motions: Vec<motion::Motion>,
     hits: Vec<HitEntry>,
+    /// O(1) lookup of inverse transform matrices for painted transformed nodes (speeds up `element_rect`).
+    hit_inv: HashMap<NodeId, rendrix_css::animation::Matrix>,
     scrolls: Vec<ScrollInfo>,
+    /// True when any scroll offset changed since the last frame, so scroll-driven layout animations run.
+    pub(crate) scroll_moved: bool,
     rects: RefCell<HashMap<NodeId, [f32; 4], std::hash::BuildHasherDefault<rendrix_layout::IdHasher>>>,
     rects_dirty: std::cell::Cell<bool>,
     scroll: RefCell<HashMap<NodeId, (f32, f32)>>,
@@ -330,7 +334,9 @@ impl Engine {
             record_motion: false,
             motions: Vec::new(),
             hits: Vec::new(),
+            hit_inv: HashMap::new(),
             scrolls: Vec::new(),
+            scroll_moved: false,
             rects: RefCell::new(HashMap::default()),
             rects_dirty: std::cell::Cell::new(false),
             scroll: RefCell::new(HashMap::new()),
@@ -545,6 +551,12 @@ impl Engine {
                 self.retire_style_features(Some(&prev));
             }
             self.scroll.borrow_mut().remove(&id);
+            self.undo.remove(&id);
+            self.redo.remove(&id);
+            self.input_scroll.borrow_mut().remove(&id);
+            self.scroll_anim.remove(&id);
+            self.snap_pending.remove(&id);
+            self.dismiss_validation_bubble(Some(id));
         }
     }
 
@@ -641,6 +653,7 @@ impl Engine {
     }
 
     fn note_scrolled(&mut self, id: NodeId) {
+        self.scroll_moved = true;
         if !self.scrolled_nodes.contains(&id) {
             self.scrolled_nodes.push(id);
         }
@@ -885,6 +898,7 @@ impl Engine {
         let vp_changed = self.viewport_changed;
         self.viewport_changed = false;
         self.force_repaint = false;
+        self.scroll_moved = false;
 
         if !layout_needed {
             let t1 = web_time::Instant::now();
@@ -911,16 +925,18 @@ impl Engine {
                     self.layout_tree = Some(tree);
                     refreshed = true;
                 } else if !all && boxtree::patch_tree(self, &mut tree, &roots) {
-                    // Only the dirty units were rebuilt; the old Taffy solution is still
-                    // valid because no geometry-affecting property changed.
+                    // Defense-in-depth: if patching introduced any new box id not present in the
+                    // cached Taffy solution (e.g. an inline promoted to a box), fall through to layout.
+                    let all_laid_out = all_boxes_in_layout(&tree, &self.layout_result.boxes);
                     self.layout_tree = Some(tree);
-                    refreshed = true;
+                    refreshed = all_laid_out;
                 } else if let Some(mut fresh) = boxtree::Builder::new(self).build_root() {
                     let mut s = (*fresh.style).clone();
                     s.width = rendrix_css::Dim::Px(self.viewport.0);
                     fresh.style = Arc::new(s);
+                    let all_laid_out = all_boxes_in_layout(&fresh, &self.layout_result.boxes);
                     self.layout_tree = Some(fresh);
-                    refreshed = true;
+                    refreshed = all_laid_out;
                 } else {
                     // No root box (e.g. root display:none): keep None, paint handles it.
                     refreshed = true;
@@ -1212,6 +1228,12 @@ impl Engine {
         self.vt_ranges = vt_ranges;
         list.scenes = self.display.scenes.clone();
         self.display = Arc::new(list);
+        self.hit_inv.clear();
+        for h in &hits {
+            if let Some(inv) = h.inv {
+                self.hit_inv.entry(h.node).or_insert(inv);
+            }
+        }
         self.hits = hits;
         self.scrolls = scrolls;
         self.layout_tree = Some(tree);
@@ -1244,7 +1266,7 @@ impl Engine {
         let r = self.rect_of(id)?;
         // Apply the cumulative transform recorded for hit testing, if any. Boxes culled from
         // painting (scrolled out of view) have no hit entry and keep their layout rect.
-        let inv = self.hits.iter().find(|h| h.node == id).and_then(|h| h.inv);
+        let inv = self.hit_inv.get(&id).copied();
         match inv.and_then(rendrix_css::animation::mat_invert) {
             Some(m) => {
                 let cs = [mat_apply(m, r[0], r[1]), mat_apply(m, r[0] + r[2], r[1]), mat_apply(m, r[0], r[1] + r[3]), mat_apply(m, r[0] + r[2], r[1] + r[3])];
@@ -1522,7 +1544,14 @@ impl Engine {
         let candidates: Vec<ScrollInfo> = self.scrolls.iter().rev().copied().collect();
         // Prefer containers under the pointer, innermost (latest painted) first; the root is the fallback.
         for s in candidates {
-            let inside = x >= s.clip[0] && y >= s.clip[1] && x < s.clip[0] + s.clip[2] && y < s.clip[1] + s.clip[3] && x >= s.rect[0] && y >= s.rect[1] && x < s.rect[0] + s.rect[2] && y < s.rect[1] + s.rect[3];
+            if x < s.clip[0] || y < s.clip[1] || x >= s.clip[0] + s.clip[2] || y >= s.clip[1] + s.clip[3] {
+                continue;
+            }
+            let (lx, ly) = match s.inv {
+                Some(m) => mat_apply(m, x, y),
+                None => (x, y),
+            };
+            let inside = lx >= s.rect[0] && ly >= s.rect[1] && lx < s.rect[0] + s.rect[2] && ly < s.rect[1] + s.rect[3];
             if !inside {
                 continue;
             }
@@ -1572,10 +1601,19 @@ impl Engine {
         let content = self.content_of(id)?;
         let (ox, oy, w) = self.text_origin(id)?;
         let single = self.doc.tag(id) == Some("input");
-        let scroll = if single { self.input_scroll.borrow().get(&id).copied().unwrap_or(0.0) } else { 0.0 };
-        let off = self.text.borrow_mut().hit(&content, if single { None } else { Some(w) }, x - ox + scroll, y - oy);
+        let is_password = single && self.doc.get_attr(id, "type").is_some_and(|t| t.eq_ignore_ascii_case("password"));
+        let (sx, sy) = if single {
+            (self.input_scroll.borrow().get(&id).copied().unwrap_or(0.0), 0.0)
+        } else {
+            (0.0, self.get_scroll(id).1)
+        };
+        let disp_off = self.text.borrow_mut().hit(&content, if single { None } else { Some(w) }, x - ox + sx, y - oy + sy);
+        let val = self.doc.value(id);
         // The paragraph for an empty field is the placeholder; its offsets are not value offsets.
-        Some(off.min(self.doc.value(id).len()))
+        if val.is_empty() {
+            return Some(0);
+        }
+        Some(display_byte_to_value_byte(&val, disp_off, is_password))
     }
 
     // ------------------------------------------------------------------------------------
@@ -1915,7 +1953,14 @@ impl Engine {
                         .join(", ")
                 }
             }
-            "background-repeat" => (0..s.background_repeat.len()).map(|i| s.background_tiles(i).css()).collect::<Vec<_>>().join(", "),
+            "background-repeat" => {
+                if s.background_repeat.is_empty() && s.background_tiling.is_empty() {
+                    "repeat".into()
+                } else {
+                    let n = s.background_repeat.len().max(s.background_tiling.len());
+                    (0..n).map(|i| s.background_tiles(i).css()).collect::<Vec<_>>().join(", ")
+                }
+            }
             "background-origin" | "background-clip" => {
                 use rendrix_css::BackgroundClip::*;
                 let (boxes, default) = if name == "background-origin" {
@@ -1929,20 +1974,25 @@ impl Engine {
                     }).collect::<Vec<_>>().join(", ")
                 }
             }
-            "background-position" => s
-                .background_position
-                .iter()
-                .map(|(x, y)| {
-                    let d = |d: &rendrix_css::Dim| match d {
-                        rendrix_css::Dim::Px(v) => format!("{v}px"),
-                        rendrix_css::Dim::Percent(p) => format!("{p}%"),
-                        rendrix_css::Dim::Calc(p, v) => format!("calc({p}% + {v}px)"),
-                        _ => "0%".into(),
-                    };
-                    format!("{} {}", d(x), d(y))
-                })
-                .collect::<Vec<_>>()
-                .join(", "),
+            "background-position" => {
+                if s.background_position.is_empty() {
+                    "0% 0%".into()
+                } else {
+                    s.background_position
+                        .iter()
+                        .map(|(x, y)| {
+                            let d = |d: &rendrix_css::Dim| match d {
+                                rendrix_css::Dim::Px(v) => format!("{v}px"),
+                                rendrix_css::Dim::Percent(p) => format!("{p}%"),
+                                rendrix_css::Dim::Calc(p, v) => format!("calc({p}% + {v}px)"),
+                                _ => "0%".into(),
+                            };
+                            format!("{} {}", d(x), d(y))
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                }
+            }
             "box-shadow" => {
                 if s.box_shadow.is_empty() {
                     "none".into()
@@ -2608,6 +2658,39 @@ fn wrap_text_node(node: &mut LayoutNode, ox: f32, oy: f32, floats: &[BfcFloat], 
         return true;
     }
     false
+}
+
+/// Verify every box id in `node` exists in `boxes` (defense-in-depth for the paint-only fast path).
+fn all_boxes_in_layout(node: &LayoutNode, boxes: &rendrix_layout::IdMap<rendrix_layout::BoxLayout>) -> bool {
+    boxes.contains_key(&node.id) && node.children.iter().all(|c| all_boxes_in_layout(c, boxes))
+}
+
+/// Map a UTF-8 byte offset in a form control's raw `value` to a byte offset in its displayed
+/// text (for `<input type="password">`, each scalar value renders as `'•'`, 3 UTF-8 bytes).
+pub(crate) fn value_byte_to_display_byte(value: &str, byte: usize, is_password: bool) -> usize {
+    let mut b = byte.min(value.len());
+    while b > 0 && !value.is_char_boundary(b) {
+        b -= 1;
+    }
+    if !is_password {
+        return b;
+    }
+    value[..b].chars().count() * '•'.len_utf8()
+}
+
+/// Map a UTF-8 byte offset in a form control's displayed text back to a UTF-8 byte offset in
+/// its raw `value`.
+pub(crate) fn display_byte_to_value_byte(value: &str, disp_byte: usize, is_password: bool) -> usize {
+    if !is_password {
+        let mut b = disp_byte.min(value.len());
+        while b > 0 && !value.is_char_boundary(b) {
+            b -= 1;
+        }
+        return b;
+    }
+    let bullet_len = '•'.len_utf8();
+    let char_idx = (disp_byte + bullet_len / 2) / bullet_len;
+    value.char_indices().nth(char_idx).map(|(i, _)| i).unwrap_or(value.len())
 }
 
 /// Single-line text controls centre their line box vertically in the content box, as browsers

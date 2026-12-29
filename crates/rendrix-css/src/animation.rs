@@ -631,8 +631,12 @@ fn touched_properties(decls: &[Declaration]) -> Vec<&'static str> {
 /// iteration (before easing).
 fn animation_progress(spec: &AnimationSpec, elapsed: f32) -> Option<(Option<f32>, bool)> {
     let local = elapsed - spec.delay;
-    let active_duration = if spec.iterations.is_infinite() { f32::INFINITY } else { spec.duration * spec.iterations };
-    let finished = spec.duration > 0.0 && local >= active_duration;
+    let active_duration = if spec.iterations.is_infinite() {
+        if spec.duration <= 0.0 { 0.0 } else { f32::INFINITY }
+    } else {
+        spec.duration.max(0.0) * spec.iterations.max(0.0)
+    };
+    let finished = local >= active_duration;
     if local < 0.0 {
         if !matches!(spec.fill, FillMode::Backwards | FillMode::Both) {
             return None;
@@ -640,14 +644,21 @@ fn animation_progress(spec: &AnimationSpec, elapsed: f32) -> Option<(Option<f32>
     } else if finished && !matches!(spec.fill, FillMode::Forwards | FillMode::Both) {
         return Some((None, true));
     }
-    let (iteration, progress) = if spec.duration <= 0.0 {
-        (0u32, 1.0)
-    } else if local < 0.0 {
-        (0, 0.0)
-    } else if finished {
-        let it = (spec.iterations - 1.0).max(0.0);
-        let frac = spec.iterations - spec.iterations.floor();
-        (it as u32, if frac == 0.0 { 1.0 } else { frac })
+    let (iteration, progress) = if local < 0.0 {
+        (0u32, 0.0)
+    } else if spec.iterations <= 0.0 {
+        (0u32, 0.0)
+    } else if spec.duration <= 0.0 || finished {
+        if spec.iterations.is_infinite() {
+            (0u32, 1.0)
+        } else {
+            let frac = spec.iterations - spec.iterations.floor();
+            if frac == 0.0 {
+                ((spec.iterations - 1.0).max(0.0) as u32, 1.0)
+            } else {
+                (spec.iterations.floor().max(0.0) as u32, frac)
+            }
+        }
     } else {
         let t = local / spec.duration;
         (t.floor() as u32, t - t.floor())
@@ -685,53 +696,92 @@ pub fn sample_animation(
         (None, f) => return Some(AnimationSample { style: base.clone(), finished: f }),
     };
 
-    // Build a computed style for every keyframe (base + that frame's declarations).
-    let mut frames: Vec<(f32, ComputedStyle, Vec<&'static str>)> = Vec::new();
+    let dark = base.color_scheme.is_dark(sc.dark);
+    let accent = base.accent_color.unwrap_or(crate::style::DEFAULT_ACCENT);
+
+    // Merge duplicate keyframe offsets in order and resolve `env()`/`var()`/`light-dark()`.
+    let mut merged: Vec<(f32, Vec<&crate::parser::Declaration>)> = Vec::new();
     for (off, decls) in &kf.frames {
-        let mut s = base.clone();
-        for d in decls {
-            apply_declaration(&mut s, parent, &d.name, &d.value, sc);
+        if let Some(last) = merged.last_mut().filter(|(o, _)| (*o - *off).abs() < 1e-6) {
+            last.1.extend(decls.iter());
+        } else {
+            merged.push((*off, decls.iter().collect()));
         }
-        frames.push((*off, s, touched_properties(decls)));
+    }
+
+    // Build a computed style for every merged keyframe (base + that frame's declarations).
+    let mut frames: Vec<(f32, ComputedStyle, Vec<&'static str>)> = Vec::with_capacity(merged.len());
+    for (off, decls) in &merged {
+        let mut s = base.clone();
+        let mut owned_decls: Vec<crate::parser::Declaration> = Vec::with_capacity(decls.len());
+        for d in decls {
+            let mut v = if d.value.contains("env(") {
+                match crate::values::substitute_env(&d.value, sc.safe_area, sc.keyboard_h) {
+                    Some(x) => x,
+                    None => continue,
+                }
+            } else {
+                d.value.clone()
+            };
+            if v.as_bytes().windows(4).any(|w| w.eq_ignore_ascii_case(b"var(")) {
+                match crate::values::substitute_vars(&v, &base.custom) {
+                    Some(x) => v = x,
+                    None => continue,
+                }
+            }
+            if v.len() > 11 && v.as_bytes().windows(11).any(|w| w.eq_ignore_ascii_case(b"light-dark(")) {
+                match crate::custom::substitute_light_dark(&v, dark) {
+                    Some(x) => v = x,
+                    None => continue,
+                }
+            }
+            if v.len() >= 11 && v.as_bytes().windows(11).any(|w| w.eq_ignore_ascii_case(b"accentcolor")) {
+                v = crate::custom::substitute_accent(&v, accent);
+            }
+            apply_declaration(&mut s, parent, &d.name, &v, sc);
+            owned_decls.push(crate::parser::Declaration { name: d.name.clone(), value: v, important: d.important });
+        }
+        frames.push((*off, s, touched_properties(&owned_decls)));
     }
     let mut props: Vec<&'static str> = Vec::new();
     for (_, _, t) in &frames {
-        for p in t {
-            if !props.contains(p) {
-                props.push(p);
+        for prop in t {
+            if !props.contains(prop) {
+                props.push(prop);
             }
         }
-    }
-    // Implicit from/to frames use the base style.
-    if frames.first().map(|f| f.0 > 0.0).unwrap_or(true) {
-        frames.insert(0, (0.0, base.clone(), props.clone()));
-    }
-    if frames.last().map(|f| f.0 < 1.0).unwrap_or(true) {
-        frames.push((1.0, base.clone(), props.clone()));
     }
 
     let mut out = base.clone();
     for prop in props {
-        // Frames that specify this property, in order.
-        let specified: Vec<&(f32, ComputedStyle, Vec<&'static str>)> = frames.iter().filter(|f| f.2.contains(&prop)).collect();
-        let (lo, hi) = {
-            let mut lo = specified[0];
-            let mut hi = specified[specified.len() - 1];
-            for f in &specified {
-                if f.0 <= p {
-                    lo = f;
-                }
+        // Per-property keyframe list with implicit 0% and 100% base endpoints whenever this
+        // property isn't explicitly specified at 0.0 / 1.0 (CSS Animations §4.2).
+        let mut specified: Vec<(f32, &ComputedStyle)> = frames
+            .iter()
+            .filter(|f| f.2.contains(&prop))
+            .map(|f| (f.0, &f.1))
+            .collect();
+        if specified.first().is_none_or(|f| f.0 > 0.0) {
+            specified.insert(0, (0.0, base));
+        }
+        if specified.last().is_none_or(|f| f.0 < 1.0) {
+            specified.push((1.0, base));
+        }
+        let mut lo = specified[0];
+        let mut hi = specified[specified.len() - 1];
+        for &f in &specified {
+            if f.0 <= p {
+                lo = f;
             }
-            for f in specified.iter().rev() {
-                if f.0 >= p {
-                    hi = f;
-                }
+        }
+        for &f in specified.iter().rev() {
+            if f.0 >= p {
+                hi = f;
             }
-            (lo, hi)
-        };
+        }
         let t = if hi.0 > lo.0 { ((p - lo.0) / (hi.0 - lo.0)).clamp(0.0, 1.0) } else { 1.0 };
         let eased = spec.timing.eval(t);
-        interpolate_property(prop, &lo.1, &hi.1, eased, &mut out);
+        interpolate_property(prop, lo.1, hi.1, eased, &mut out);
     }
     Some(AnimationSample { style: out, finished })
 }
