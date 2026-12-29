@@ -1808,6 +1808,12 @@ function normalizeMaterial(mat) {
   if (typeof m.castShadow === 'boolean') out.castShadow = m.castShadow;
   if (typeof m.receiveShadow === 'boolean') out.receiveShadow = m.receiveShadow;
   if (typeof m.unlit === 'boolean') out.unlit = m.unlit;
+  if (Number.isFinite(+m.transmission)) out.transmission = +m.transmission;
+  if (Number.isFinite(+m.ior)) out.ior = +m.ior;
+  if (Number.isFinite(+m.thickness)) out.thickness = +m.thickness;
+  if (m.attenuationColor !== undefined) out.attenuationColor = m.attenuationColor;
+  if (Number.isFinite(+m.shaderId) && +m.shaderId > 0) out.shaderId = +m.shaderId;
+  if (Array.isArray(m.shaderUniforms)) out.shaderUniforms = m.shaderUniforms;
   return out;
 }
 function normalizeTransform(xf) {
@@ -1830,6 +1836,9 @@ function normalizeMesh(m, i) {
   };
   if (typeof m.name === 'string') mesh.name = m.name;
   if (typeof m.visible === 'boolean') mesh.visible = m.visible;
+  if (Number.isInteger(m.parent) && m.parent >= 0) mesh.parent = m.parent;
+  if (Number.isInteger(m.skin) && m.skin >= 0) mesh.skin = m.skin;
+  if (Array.isArray(m.morphWeights)) mesh.morphWeights = m.morphWeights.map(Number);
   if (Array.isArray(m.instances) && m.instances.length) {
     mesh.instances = m.instances.map((it, j) => {
       if (!it || typeof it !== 'object') throw new TypeError(`RendrixScene: mesh ${i} instance ${j} must be an object`);
@@ -1860,6 +1869,8 @@ function normalizeDesc(desc) {
   if (desc.environment !== undefined) out.environment = desc.environment;
   if (desc.fog !== undefined) out.fog = desc.fog;
   if (desc.post !== undefined) out.post = desc.post;
+  if (Array.isArray(desc.skins)) out.skins = desc.skins;
+  if (Array.isArray(desc.animations)) out.animations = desc.animations;
   return out;
 }
 class RendrixSceneHandle {
@@ -1973,16 +1984,21 @@ class RendrixSceneHandle {
       metallicRoughnessMap: opts.metallicRoughnessMap, aoMap: opts.aoMap,
       emissiveMap: opts.emissiveMap, clearcoat: opts.clearcoat,
       clearcoatRoughness: opts.clearcoatRoughness, uvScale: opts.uvScale,
+      transmission: opts.transmission, ior: opts.ior, thickness: opts.thickness,
+      attenuationColor: opts.attenuationColor, shaderId: opts.shaderId,
+      shaderUniforms: opts.shaderUniforms,
     };
     return this.addMesh({
       name: opts.name,
       geo,
       material: mat,
+      parent: opts.parent,
       transform: { pos: opts.pos || opts.position || [0, 0, 0], rotEulerDeg: opts.rot || opts.rotEulerDeg || [0, 0, 0], scale: opts.scale === undefined ? 1 : opts.scale },
       instances: opts.instances,
       visible: opts.visible,
     });
   }
+  addGroup(opts = {}) { return this._add({ kind: 'empty' }, opts); }
   addBox(opts) { return this._add({ kind: 'box', size: (opts && opts.size !== undefined) ? opts.size : 1 }, opts); }
   addPlane(opts) { return this._add({ kind: 'plane', size: (opts && opts.size !== undefined) ? opts.size : 1, segments: opts && opts.segments }, opts); }
   addSphere(opts) { return this._add({ kind: 'sphere', size: (opts && opts.size !== undefined) ? opts.size : 0.5, segments: opts && opts.segments, rings: opts && opts.rings }, opts); }
@@ -1991,6 +2007,47 @@ class RendrixSceneHandle {
   addTorus(opts) { return this._add({ kind: 'torus', radius: opts && opts.radius, tube: opts && opts.tube, segments: opts && opts.segments, rings: opts && opts.rings }, opts); }
   addCapsule(opts) { return this._add({ kind: 'capsule', radius: opts && opts.radius, length: opts && opts.length, segments: opts && opts.segments }, opts); }
   addIcosphere(opts) { return this._add({ kind: 'icosphere', subdivisions: opts && opts.subdivisions }, opts); }
+  setMeshParent(index, parent) {
+    const p = (parent === null || parent === undefined || parent < 0) ? -1 : +parent;
+    if (this._desc.meshes[index]) {
+      if (p < 0) delete this._desc.meshes[index].parent;
+      else this._desc.meshes[index].parent = p;
+    }
+    if (isGpuSceneHost(this._el)) {
+      mut('scene3d_set_parent', this._el[ID], +index, p);
+    } else {
+      mut('scene3d_upsert', this._el[ID], JSON.stringify(this._desc));
+    }
+    return this;
+  }
+  setMorphWeights(index, weights) {
+    const arr = Array.isArray(weights) ? weights.map(Number) : [];
+    if (this._desc.meshes[index]) this._desc.meshes[index].morphWeights = arr;
+    if (isGpuSceneHost(this._el)) {
+      mut('scene3d_set_morph_weights', this._el[ID], +index, JSON.stringify(arr));
+    }
+    return this;
+  }
+  playAnimation(clip, opts = {}) {
+    const looping = opts.loop !== undefined ? !!opts.loop : (opts.looping !== undefined ? !!opts.looping : true);
+    const speed = Number.isFinite(+opts.speed) ? +opts.speed : 1.0;
+    return N('scene3d_play_animation', this._el[ID], String(clip), looping, speed);
+  }
+  stopAnimation(clipIndex) {
+    const idx = (clipIndex === null || clipIndex === undefined) ? -1 : +clipIndex;
+    mut('scene3d_stop_animation', this._el[ID], idx);
+    return this;
+  }
+  stepAnimations(dt) {
+    return !!N('scene3d_step_animations', this._el[ID], +dt || 0);
+  }
+  getAnimations() {
+    return JSON.parse(N('scene3d_list_animations', this._el[ID]));
+  }
+  setTime(seconds) {
+    mut('scene3d_set_time', this._el[ID], +seconds || 0);
+    return this;
+  }
   addGltf(src, transform) {
     const raw = N('scene3d_append_gltf', this._el[ID], String(src), JSON.stringify(transform || {}));
     return JSON.parse(raw);
@@ -2035,6 +2092,21 @@ const RendrixScene = {
   },
   deleteTexture(id) {
     mut('scene3d_texture_remove', +id);
+  },
+  /** Load a Radiance `.hdr` (RGBE) or equirectangular HDRI panorama (bundled asset path, data: URL, or bytes) into a PMREM cubemap slot. */
+  setHdri(id, srcOrBytes) {
+    const payload = typeof srcOrBytes === 'string' ? srcOrBytes : rgbaToB64(srcOrBytes);
+    mut('scene3d_set_hdri', +id, payload);
+  },
+  deleteHdri(id) {
+    mut('scene3d_remove_hdri', +id);
+  },
+  /** Register a custom WGSL 3D fragment shader (`fn fs_custom(in: VSOut, front_facing: bool) -> vec4<f32>`). */
+  registerShader(id, wgsl) {
+    mut('scene3d_register_shader', +id, String(wgsl));
+  },
+  deleteShader(id) {
+    mut('scene3d_remove_shader', +id);
   },
   createScene(target, desc = {}) {
     const el = resolveSceneHost(target);
@@ -2247,6 +2319,121 @@ const Rendrix3D = {
       }
     }
     return { albedo, normal, metallicRoughness: mr, width: size, height: size };
+  },
+  /** Built-in GPU-instanced 3D particle system (single instanced draw call). */
+  createParticleSystem(scene, opts = {}) {
+    const maxCount = Math.max(1, Math.min(4096, opts.maxCount ?? 120));
+    const origin = num3(opts.origin ?? opts.pos, [0, 0, 0]);
+    const velocity = num3(opts.velocity, [0, 1.4, 0]);
+    const gravity = num3(opts.gravity, [0, -0.6, 0]);
+    const spread = Number.isFinite(+opts.spread) ? +opts.spread : 0.7;
+    const rate = Number.isFinite(+opts.rate) ? +opts.rate : 24;
+    const lifeMin = Number.isFinite(+opts.lifeMin) ? +opts.lifeMin : 1.0;
+    const lifeMax = Number.isFinite(+opts.lifeMax) ? +opts.lifeMax : 2.4;
+    const size = Number.isFinite(+opts.size) ? +opts.size : 0.055;
+    const endScale = Number.isFinite(+opts.endScale) ? +opts.endScale : 0.0;
+    const spin = Number.isFinite(+opts.spin) ? +opts.spin : 90;
+    const spawnRadius = Number.isFinite(+opts.spawnRadius) ? +opts.spawnRadius : 0.35;
+    const geo = opts.geo || { kind: 'icosphere', subdivisions: 0 };
+    const mat = opts.material || {
+      color: opts.color ?? [1.0, 0.85, 0.5, 1.0],
+      emissive: opts.emissive ?? [1.0, 0.72, 0.35],
+      emissiveIntensity: opts.emissiveIntensity ?? 3.2,
+      rough: 0.25,
+      metal: 0.0,
+      castShadow: false,
+      receiveShadow: false,
+      unlit: opts.unlit ?? true,
+    };
+    let seed = (opts.seed ?? 1337) >>> 0;
+    const rnd = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    const meshIndex = scene.addMesh({
+      name: opts.name || 'particles',
+      geo,
+      material: mat,
+      transform: { pos: [0, 0, 0], scale: 1 },
+      instances: [{ pos: [0, -9999, 0], scale: 0.0001 }],
+    });
+    const particles = [];
+    let emitAcc = 0;
+    const spawnOne = () => {
+      if (particles.length >= maxCount) return;
+      const a = rnd() * Math.PI * 2;
+      const r = Math.sqrt(rnd()) * spawnRadius;
+      const life = lifeMin + rnd() * Math.max(0.01, lifeMax - lifeMin);
+      particles.push({
+        x: origin[0] + Math.cos(a) * r,
+        y: origin[1] + (rnd() - 0.5) * spawnRadius * 0.3,
+        z: origin[2] + Math.sin(a) * r,
+        vx: velocity[0] + (rnd() - 0.5) * 2 * spread,
+        vy: velocity[1] + (rnd() - 0.5) * spread,
+        vz: velocity[2] + (rnd() - 0.5) * 2 * spread,
+        age: 0,
+        life,
+        rot: rnd() * 360,
+        s: size * (0.65 + rnd() * 0.7),
+      });
+    };
+    const pushInstances = () => {
+      if (particles.length === 0) {
+        scene.setInstances(meshIndex, [{ pos: [0, -9999, 0], scale: 0.0001 }]);
+        return;
+      }
+      const list = new Array(particles.length);
+      for (let i = 0; i < particles.length; i++) {
+        const p = particles[i];
+        const t = Math.min(1, p.age / p.life);
+        const fade = t < 0.15 ? (t / 0.15) : (1 - (t - 0.15) / 0.85);
+        const sc = Math.max(0.0005, p.s * (endScale + (1 - endScale) * fade));
+        list[i] = { pos: [p.x, p.y, p.z], rotEulerDeg: [p.rot, p.rot * 0.7, 0], scale: sc };
+      }
+      scene.setInstances(meshIndex, list);
+    };
+    // Optional prewarm so first rendered frame already looks alive.
+    const prewarm = Number.isFinite(+opts.prewarm) ? +opts.prewarm : 0;
+    const step = (dt) => {
+      const clamped = Math.max(0, Math.min(0.1, +dt || 0));
+      emitAcc += clamped * rate;
+      while (emitAcc >= 1) {
+        spawnOne();
+        emitAcc -= 1;
+      }
+      for (let i = particles.length - 1; i >= 0; i--) {
+        const p = particles[i];
+        p.age += clamped;
+        if (p.age >= p.life) {
+          particles.splice(i, 1);
+          continue;
+        }
+        p.vx += gravity[0] * clamped;
+        p.vy += gravity[1] * clamped;
+        p.vz += gravity[2] * clamped;
+        p.x += p.vx * clamped;
+        p.y += p.vy * clamped;
+        p.z += p.vz * clamped;
+        p.rot += spin * clamped;
+      }
+      pushInstances();
+    };
+    if (prewarm > 0) {
+      const steps = Math.min(120, Math.ceil(prewarm / 0.05));
+      for (let i = 0; i < steps; i++) step(prewarm / steps);
+    }
+    return {
+      meshIndex,
+      get count() { return particles.length; },
+      setOrigin(pos) { origin[0] = pos[0]; origin[1] = pos[1]; origin[2] = pos[2]; },
+      burst(n = 16) {
+        for (let i = 0; i < n; i++) spawnOne();
+        pushInstances();
+      },
+      update(dt = 1 / 60) { step(dt); },
+      clear() { particles.length = 0; pushInstances(); },
+      dispose() { particles.length = 0; scene.setMeshVisible(meshIndex, false); },
+    };
   },
 };
 class WebGLLikeContext {

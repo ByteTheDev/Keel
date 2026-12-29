@@ -198,6 +198,136 @@ fn run(host: &DomHost, op: &str, args: &[Val]) -> Result<Val, String> {
             engine.doc.dirty.paint = true;
             Ok(Val::Undefined)
         }
+        "scene3d_set_hdri" => {
+            let id = num_arg(args, 0)? as u32;
+            let src = str_of(args, 1);
+            let bytes = if let Some(rest) = src.strip_prefix("data:") {
+                rest.split_once(',')
+                    .filter(|(meta, _)| meta.ends_with(";base64"))
+                    .and_then(|(_, data)| base64_decode(data))
+                    .ok_or_else(|| "EncodingError: HDRI data: URL must be base64".to_string())?
+            } else if !src.contains("://") {
+                if let Some(asset) = host.engine.borrow().read_asset(&src) {
+                    asset
+                } else {
+                    base64_decode(&src).ok_or_else(|| {
+                        format!("NotFoundError: HDRI asset '{src}' not found and not valid base64")
+                    })?
+                }
+            } else {
+                return Err("NotSupportedError: load HDRI from a bundled asset, data: URL, or bytes".into());
+            };
+            let mut engine = host.engine.borrow_mut();
+            engine.scenes_mut().set_hdri(id, &bytes)?;
+            engine.doc.dirty.paint = true;
+            Ok(Val::Undefined)
+        }
+        "scene3d_remove_hdri" => {
+            let id = num_arg(args, 0)? as u32;
+            let mut engine = host.engine.borrow_mut();
+            engine.scenes_mut().remove_hdri(id);
+            engine.doc.dirty.paint = true;
+            Ok(Val::Undefined)
+        }
+        "scene3d_register_shader" => {
+            let id = num_arg(args, 0)? as u32;
+            let wgsl = str_of(args, 1);
+            let mut engine = host.engine.borrow_mut();
+            engine.scenes_mut().register_shader(id, wgsl)?;
+            engine.doc.dirty.paint = true;
+            Ok(Val::Undefined)
+        }
+        "scene3d_remove_shader" => {
+            let id = num_arg(args, 0)? as u32;
+            let mut engine = host.engine.borrow_mut();
+            engine.scenes_mut().remove_shader(id);
+            engine.doc.dirty.paint = true;
+            Ok(Val::Undefined)
+        }
+        "scene3d_set_parent" => {
+            let n = node(args, 0)?;
+            let idx = num_arg(args, 1)? as usize;
+            let raw_parent = args.get(2).and_then(|v| v.as_f64()).unwrap_or(-1.0);
+            let parent = if raw_parent < 0.0 { None } else { Some(raw_parent as usize) };
+            let mut engine = host.engine.borrow_mut();
+            engine.scenes_mut().set_mesh_parent(n as u64, idx, parent)?;
+            engine.doc.dirty.paint = true;
+            Ok(Val::Undefined)
+        }
+        "scene3d_set_morph_weights" => {
+            let n = node(args, 0)?;
+            let idx = num_arg(args, 1)? as usize;
+            let json = str_of(args, 2);
+            let weights: Vec<f32> = serde_json::from_str(&json)
+                .map_err(|e| format!("TypeError: morph weights: {e}"))?;
+            let mut engine = host.engine.borrow_mut();
+            engine.scenes_mut().set_morph_weights(n as u64, idx, weights)?;
+            engine.doc.dirty.paint = true;
+            Ok(Val::Undefined)
+        }
+        "scene3d_play_animation" => {
+            let n = node(args, 0)?;
+            let clip = str_of(args, 1);
+            let looping = args.get(2).map(|v| v.as_bool()).unwrap_or(true);
+            let speed = args.get(3).and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
+            let mut engine = host.engine.borrow_mut();
+            let idx = engine.scenes_mut().play_animation(n as u64, &clip, looping, speed)?;
+            engine.doc.dirty.paint = true;
+            Ok(Val::Num(idx as f64))
+        }
+        "scene3d_stop_animation" => {
+            let n = node(args, 0)?;
+            let raw = args.get(1).and_then(|v| v.as_f64()).unwrap_or(-1.0);
+            let clip_idx = if raw < 0.0 { None } else { Some(raw as usize) };
+            let mut engine = host.engine.borrow_mut();
+            engine.scenes_mut().stop_animation(n as u64, clip_idx)?;
+            engine.doc.dirty.paint = true;
+            Ok(Val::Undefined)
+        }
+        "scene3d_step_animations" => {
+            let n = node(args, 0)?;
+            let dt = num_arg(args, 1)? as f32;
+            let mut engine = host.engine.borrow_mut();
+            let changed = engine.scenes_mut().step_animations(n as u64, dt)?;
+            if changed {
+                engine.doc.dirty.paint = true;
+            }
+            Ok(Val::Bool(changed))
+        }
+        "scene3d_list_animations" => {
+            let n = node(args, 0)?;
+            let engine = host.engine.borrow();
+            let clips: Vec<serde_json::Value> = engine
+                .display_list()
+                .scenes
+                .as_ref()
+                .and_then(|s| s.get(n as u64))
+                .map(|scene| {
+                    scene
+                        .animations
+                        .iter()
+                        .enumerate()
+                        .map(|(i, c)| {
+                            serde_json::json!({
+                                "index": i,
+                                "name": c.name,
+                                "duration": c.duration,
+                                "channels": c.channels.len(),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            Ok(Val::Str(serde_json::Value::Array(clips).to_string()))
+        }
+        "scene3d_set_time" => {
+            let n = node(args, 0)?;
+            let t = num_arg(args, 1)? as f32;
+            let mut engine = host.engine.borrow_mut();
+            engine.scenes_mut().set_time(n as u64, t)?;
+            engine.doc.dirty.paint = true;
+            Ok(Val::Undefined)
+        }
         "scene3d_gltf" => {
             let n = node(args, 0)?;
             let src = str_of(args, 1);
@@ -296,6 +426,7 @@ fn scene_summary_json(s: &rendrix_gfx::scene3d::Scene) -> String {
         .iter()
         .map(|m| {
             let kind = match &m.geometry {
+                rendrix_gfx::scene3d::Geometry::Empty => "empty",
                 rendrix_gfx::scene3d::Geometry::Box => "box",
                 rendrix_gfx::scene3d::Geometry::Plane => "plane",
                 rendrix_gfx::scene3d::Geometry::Sphere => "sphere",

@@ -82,63 +82,179 @@ pub fn load(bytes: &[u8], desc_json: &str) -> Result<Loaded, String> {
         .and_then(|e| e.khr_lights_punctual.as_ref())
         .map(|k| k.lights.as_slice())
         .unwrap_or(&[]);
-    let mut stack: Vec<(usize, glam::Mat4)> = roots.into_iter().map(|i| (i, glam::Mat4::IDENTITY)).collect();
-    let mut guard = 0usize;
-    while let Some((index, parent)) = stack.pop() {
-        guard += 1;
-        if guard > 100_000 {
-            return Err("glTF: node graph is cyclic or absurdly large".into());
-        }
-        let Some(node) = file.nodes.get(index) else { continue };
-        let world = parent * node_matrix(node);
-        if let Some(mesh_index) = node.mesh {
-            let Some(mesh) = file.meshes.get(mesh_index) else { continue };
-            for (pi, prim) in mesh.primitives.iter().enumerate() {
-                if prim.mode.unwrap_or(4) != 4 {
-                    return Err(format!("glTF: mesh {mesh_index} primitive {pi} is not triangles (mode {})", prim.mode.unwrap_or(4)));
-                }
-                let obj = primitive_json(&file, &buffers, prim, mesh_index, pi, &mut tex_json, &images, &mut prep.textures, &mut staged)?;
-                prep.triangles += obj.1;
-                let mut mesh_json = obj.0;
-                mesh_json["transform"] = serde_json::json!({ "matrix": world.to_cols_array() });
-                if let Some(name) = node.name.as_deref().or(mesh.name.as_deref()) {
-                    mesh_json["name"] = serde_json::json!(name);
-                }
-                prep.meshes.push(mesh_json);
+
+    let has_hierarchy_anim = !file.skins.is_empty() || !file.animations.is_empty();
+    // Map glTF node index -> scene mesh/node index when preserving hierarchy for skins/animations.
+    let mut gltf_to_scene_node: HashMap<usize, usize> = HashMap::new();
+
+    if has_hierarchy_anim {
+        // Preserve full scene graph: every visited glTF node becomes a scene node with `parent`
+        // and local transform so skeletal bones & keyframed nodes animate dynamically.
+        let mut stack: Vec<(usize, Option<usize>, glam::Mat4)> = roots.into_iter().map(|i| (i, None, glam::Mat4::IDENTITY)).collect();
+        let mut guard = 0usize;
+        while let Some((index, parent_scene_idx, parent_world)) = stack.pop() {
+            guard += 1;
+            if guard > 100_000 {
+                return Err("glTF: node graph is cyclic or absurdly large".into());
             }
-        }
-        if let Some(li) = node.extensions.as_ref().and_then(|e| e.khr_lights_punctual.as_ref()).map(|l| l.light) {
-            if let Some(pl) = punctual_lights.get(li) {
-                let pos = world.transform_point3(glam::Vec3::ZERO);
-                let dir = world.transform_vector3(glam::Vec3::NEG_Z).normalize_or_zero();
-                let color = pl.color.unwrap_or([1.0, 1.0, 1.0]);
-                let intensity = pl.intensity.unwrap_or(1.0);
-                match pl.kind.as_str() {
-                    "directional" => prep.lights.push(serde_json::json!({
-                        "kind": "dir", "dir": dir.to_array(), "color": color, "intensity": intensity
-                    })),
-                    "point" => prep.lights.push(serde_json::json!({
-                        "kind": "point", "pos": pos.to_array(), "color": color, "intensity": intensity, "range": pl.range.unwrap_or(0.0)
-                    })),
-                    "spot" => {
-                        let inner = pl.spot.as_ref().and_then(|s| s.inner_cone_angle).unwrap_or(0.0).to_degrees();
-                        let outer = pl.spot.as_ref().and_then(|s| s.outer_cone_angle).unwrap_or(std::f32::consts::FRAC_PI_4).to_degrees();
-                        prep.lights.push(serde_json::json!({
-                            "kind": "spot", "pos": pos.to_array(), "dir": dir.to_array(),
-                            "color": color, "intensity": intensity, "range": pl.range.unwrap_or(0.0),
-                            "innerConeDeg": inner, "outerConeDeg": outer
-                        }));
+            let Some(node) = file.nodes.get(index) else { continue };
+            let local = node_matrix(node);
+            let world = parent_world * local;
+            let my_scene_idx = if let Some(mesh_index) = node.mesh {
+                let Some(mesh) = file.meshes.get(mesh_index) else { continue };
+                let mut first_idx = None;
+                for (pi, prim) in mesh.primitives.iter().enumerate() {
+                    if prim.mode.unwrap_or(4) != 4 {
+                        return Err(format!("glTF: mesh {mesh_index} primitive {pi} is not triangles (mode {})", prim.mode.unwrap_or(4)));
                     }
-                    _ => {}
+                    let obj = primitive_json(&file, &buffers, prim, mesh_index, pi, &mut tex_json, &images, &mut prep.textures, &mut staged)?;
+                    prep.triangles += obj.1;
+                    let mut mesh_json = obj.0;
+                    let idx_here = prep.meshes.len();
+                    if first_idx.is_none() {
+                        first_idx = Some(idx_here);
+                        mesh_json["transform"] = serde_json::json!({ "matrix": local.to_cols_array() });
+                        if let Some(p) = parent_scene_idx {
+                            mesh_json["parent"] = serde_json::json!(p);
+                        }
+                    } else {
+                        mesh_json["transform"] = serde_json::json!({ "matrix": glam::Mat4::IDENTITY.to_cols_array() });
+                        mesh_json["parent"] = serde_json::json!(first_idx.unwrap());
+                    }
+                    if let Some(skin) = node.skin {
+                        mesh_json["skin"] = serde_json::json!(skin);
+                    }
+                    let mw = node.weights.as_ref().or(mesh.weights.as_ref());
+                    if let Some(w) = mw {
+                        if !w.is_empty() {
+                            mesh_json["morphWeights"] = serde_json::json!(w);
+                        }
+                    }
+                    if let Some(name) = node.name.as_deref().or(mesh.name.as_deref()) {
+                        mesh_json["name"] = serde_json::json!(name);
+                    }
+                    prep.meshes.push(mesh_json);
                 }
+                first_idx.unwrap_or_else(|| {
+                    let idx_here = prep.meshes.len();
+                    let mut empty = serde_json::json!({
+                        "geo": { "kind": "empty" },
+                        "transform": { "matrix": local.to_cols_array() }
+                    });
+                    if let Some(p) = parent_scene_idx {
+                        empty["parent"] = serde_json::json!(p);
+                    }
+                    if let Some(name) = &node.name {
+                        empty["name"] = serde_json::json!(name);
+                    }
+                    prep.meshes.push(empty);
+                    idx_here
+                })
+            } else {
+                let idx_here = prep.meshes.len();
+                let mut empty = serde_json::json!({
+                    "geo": { "kind": "empty" },
+                    "transform": { "matrix": local.to_cols_array() }
+                });
+                if let Some(p) = parent_scene_idx {
+                    empty["parent"] = serde_json::json!(p);
+                }
+                if let Some(name) = &node.name {
+                    empty["name"] = serde_json::json!(name);
+                }
+                prep.meshes.push(empty);
+                idx_here
+            };
+            gltf_to_scene_node.insert(index, my_scene_idx);
+            emit_punctual_light(node, punctual_lights, world, &mut prep.lights);
+            for child in node.children.iter().rev() {
+                stack.push((*child, Some(my_scene_idx), world));
             }
         }
-        for child in node.children.iter().rev() {
-            stack.push((*child, world));
+    } else {
+        let mut stack: Vec<(usize, glam::Mat4)> = roots.into_iter().map(|i| (i, glam::Mat4::IDENTITY)).collect();
+        let mut guard = 0usize;
+        while let Some((index, parent)) = stack.pop() {
+            guard += 1;
+            if guard > 100_000 {
+                return Err("glTF: node graph is cyclic or absurdly large".into());
+            }
+            let Some(node) = file.nodes.get(index) else { continue };
+            let world = parent * node_matrix(node);
+            if let Some(mesh_index) = node.mesh {
+                let Some(mesh) = file.meshes.get(mesh_index) else { continue };
+                for (pi, prim) in mesh.primitives.iter().enumerate() {
+                    if prim.mode.unwrap_or(4) != 4 {
+                        return Err(format!("glTF: mesh {mesh_index} primitive {pi} is not triangles (mode {})", prim.mode.unwrap_or(4)));
+                    }
+                    let obj = primitive_json(&file, &buffers, prim, mesh_index, pi, &mut tex_json, &images, &mut prep.textures, &mut staged)?;
+                    prep.triangles += obj.1;
+                    let mut mesh_json = obj.0;
+                    mesh_json["transform"] = serde_json::json!({ "matrix": world.to_cols_array() });
+                    let mw = node.weights.as_ref().or(mesh.weights.as_ref());
+                    if let Some(w) = mw {
+                        if !w.is_empty() {
+                            mesh_json["morphWeights"] = serde_json::json!(w);
+                        }
+                    }
+                    if let Some(name) = node.name.as_deref().or(mesh.name.as_deref()) {
+                        mesh_json["name"] = serde_json::json!(name);
+                    }
+                    prep.meshes.push(mesh_json);
+                }
+            }
+            emit_punctual_light(node, punctual_lights, world, &mut prep.lights);
+            for child in node.children.iter().rev() {
+                stack.push((*child, world));
+            }
         }
     }
-    if prep.meshes.is_empty() {
+    if prep.meshes.is_empty() || prep.triangles == 0 {
         return Err("glTF: the file contains no triangle meshes".into());
+    }
+
+    // Export skins mapped to scene node indices.
+    let mut skins_json = Vec::new();
+    for skin in &file.skins {
+        let joints: Vec<usize> = skin.joints.iter().filter_map(|j| gltf_to_scene_node.get(j).copied()).collect();
+        let ibms: Vec<[f32; 16]> = match skin.inverse_bind_matrices {
+            Some(acc) => {
+                let flat = read_f32_values(&file, &buffers, acc)?;
+                flat.chunks_exact(16)
+                    .map(|c| {
+                        let mut a = [0.0f32; 16];
+                        a.copy_from_slice(c);
+                        a
+                    })
+                    .collect()
+            }
+            None => vec![glam::Mat4::IDENTITY.to_cols_array(); joints.len()],
+        };
+        skins_json.push(serde_json::json!({ "joints": joints, "inverseBindMatrices": ibms }));
+    }
+
+    // Export animation clips mapped to scene node indices.
+    let mut anims_json = Vec::new();
+    for (ai, anim) in file.animations.iter().enumerate() {
+        let name = anim.name.clone().unwrap_or_else(|| format!("Animation_{ai}"));
+        let mut channels_json = Vec::new();
+        for ch in &anim.channels {
+            let Some(gltf_node) = ch.target.node else { continue };
+            let Some(&target_node) = gltf_to_scene_node.get(&gltf_node) else { continue };
+            let Some(sampler) = anim.samplers.get(ch.sampler) else { continue };
+            let times = read_f32_values(&file, &buffers, sampler.input)?;
+            let values = read_f32_values(&file, &buffers, sampler.output)?;
+            channels_json.push(serde_json::json!({
+                "targetNode": target_node,
+                "path": ch.target.path,
+                "interp": sampler.interpolation.as_deref().unwrap_or("LINEAR"),
+                "times": times,
+                "values": values,
+            }));
+        }
+        if !channels_json.is_empty() {
+            anims_json.push(serde_json::json!({ "name": name, "channels": channels_json }));
+        }
     }
 
     let mut desc: serde_json::Value = if desc_json.trim().is_empty() {
@@ -147,14 +263,48 @@ pub fn load(bytes: &[u8], desc_json: &str) -> Result<Loaded, String> {
         serde_json::from_str(desc_json).map_err(|e| format!("glTF: the scene description is not valid JSON: {e}"))?
     };
     desc["meshes"] = serde_json::Value::Array(prep.meshes);
+    if !skins_json.is_empty() {
+        desc["skins"] = serde_json::Value::Array(skins_json);
+    }
+    if !anims_json.is_empty() {
+        desc["animations"] = serde_json::Value::Array(anims_json);
+    }
     if !prep.lights.is_empty() && desc.get("lights").is_none() {
         desc["lights"] = serde_json::Value::Array(prep.lights);
     }
     let scene_json = serde_json::to_string(&desc).map_err(|e| e.to_string())?;
-    // Parse the merged description now so a malformed result fails at load, not on the frame.
     crate::scene3d::Scene::from_json(&scene_json).map_err(|e| format!("glTF: {e}"))?;
     let meshes = scene_json.matches("\"kind\":\"tris\"").count();
     Ok(Loaded { scene_json, textures: prep.textures, meshes, triangles: prep.triangles })
+}
+
+fn emit_punctual_light(node: &Node, punctual_lights: &[PunctualLight], world: glam::Mat4, out: &mut Vec<serde_json::Value>) {
+    if let Some(li) = node.extensions.as_ref().and_then(|e| e.khr_lights_punctual.as_ref()).map(|l| l.light) {
+        if let Some(pl) = punctual_lights.get(li) {
+            let pos = world.transform_point3(glam::Vec3::ZERO);
+            let dir = world.transform_vector3(glam::Vec3::NEG_Z).normalize_or_zero();
+            let color = pl.color.unwrap_or([1.0, 1.0, 1.0]);
+            let intensity = pl.intensity.unwrap_or(1.0);
+            match pl.kind.as_str() {
+                "directional" => out.push(serde_json::json!({
+                    "kind": "dir", "dir": dir.to_array(), "color": color, "intensity": intensity
+                })),
+                "point" => out.push(serde_json::json!({
+                    "kind": "point", "pos": pos.to_array(), "color": color, "intensity": intensity, "range": pl.range.unwrap_or(0.0)
+                })),
+                "spot" => {
+                    let inner = pl.spot.as_ref().and_then(|s| s.inner_cone_angle).unwrap_or(0.0).to_degrees();
+                    let outer = pl.spot.as_ref().and_then(|s| s.outer_cone_angle).unwrap_or(std::f32::consts::FRAC_PI_4).to_degrees();
+                    out.push(serde_json::json!({
+                        "kind": "spot", "pos": pos.to_array(), "dir": dir.to_array(),
+                        "color": color, "intensity": intensity, "range": pl.range.unwrap_or(0.0),
+                        "innerConeDeg": inner, "outerConeDeg": outer
+                    }));
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -217,7 +367,50 @@ struct File {
     #[serde(default)]
     buffers: Vec<BufferN>,
     #[serde(default)]
+    skins: Vec<SkinN>,
+    #[serde(default)]
+    animations: Vec<AnimationN>,
+    #[serde(default)]
     extensions: Option<RootExtensions>,
+}
+
+#[derive(Deserialize)]
+struct SkinN {
+    #[serde(default)]
+    joints: Vec<usize>,
+    #[serde(default, rename = "inverseBindMatrices")]
+    inverse_bind_matrices: Option<usize>,
+}
+
+#[derive(Deserialize)]
+struct AnimationN {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    channels: Vec<AnimChannelN>,
+    #[serde(default)]
+    samplers: Vec<AnimSamplerN>,
+}
+
+#[derive(Deserialize)]
+struct AnimChannelN {
+    sampler: usize,
+    target: AnimTargetN,
+}
+
+#[derive(Deserialize)]
+struct AnimTargetN {
+    #[serde(default)]
+    node: Option<usize>,
+    path: String,
+}
+
+#[derive(Deserialize)]
+struct AnimSamplerN {
+    input: usize,
+    output: usize,
+    #[serde(default)]
+    interpolation: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -275,6 +468,10 @@ struct Node {
     #[serde(default)]
     mesh: Option<usize>,
     #[serde(default)]
+    skin: Option<usize>,
+    #[serde(default)]
+    weights: Option<Vec<f32>>,
+    #[serde(default)]
     matrix: Option<[f32; 16]>,
     #[serde(default)]
     translation: Option<[f32; 3]>,
@@ -303,6 +500,8 @@ struct MeshN {
     name: Option<String>,
     #[serde(default)]
     primitives: Vec<Primitive>,
+    #[serde(default)]
+    weights: Option<Vec<f32>>,
 }
 
 #[derive(Deserialize)]
@@ -315,6 +514,8 @@ struct Primitive {
     material: Option<usize>,
     #[serde(default)]
     mode: Option<u32>,
+    #[serde(default)]
+    targets: Vec<HashMap<String, usize>>,
 }
 
 #[derive(Deserialize, Default)]
@@ -345,6 +546,32 @@ struct MaterialExtensions {
     emissive_strength: Option<EmissiveStrengthExt>,
     #[serde(default, rename = "KHR_materials_clearcoat")]
     clearcoat: Option<ClearcoatExt>,
+    #[serde(default, rename = "KHR_materials_transmission")]
+    transmission: Option<TransmissionExt>,
+    #[serde(default, rename = "KHR_materials_ior")]
+    ior: Option<IorExt>,
+    #[serde(default, rename = "KHR_materials_volume")]
+    volume: Option<VolumeExt>,
+}
+
+#[derive(Deserialize, Default)]
+struct TransmissionExt {
+    #[serde(default, rename = "transmissionFactor")]
+    transmission_factor: Option<f32>,
+}
+
+#[derive(Deserialize, Default)]
+struct IorExt {
+    #[serde(default)]
+    ior: Option<f32>,
+}
+
+#[derive(Deserialize, Default)]
+struct VolumeExt {
+    #[serde(default, rename = "thicknessFactor")]
+    thickness_factor: Option<f32>,
+    #[serde(default, rename = "attenuationColor")]
+    attenuation_color: Option<[f32; 3]>,
 }
 
 #[derive(Deserialize, Default)]
@@ -587,6 +814,43 @@ fn read_f32_values(file: &File, buffers: &[Vec<u8>], index: usize) -> Result<Vec
     Ok(out)
 }
 
+fn read_u16_vec4(file: &File, buffers: &[Vec<u8>], index: usize) -> Result<Vec<u16>, String> {
+    let acc = file.accessors.get(index).ok_or_else(|| format!("glTF: accessor {index} is missing"))?;
+    let (bytes, stride, comps) = accessor_bytes(file, buffers, index)?;
+    let mut out = Vec::with_capacity(acc.count * comps);
+    for i in 0..acc.count {
+        let at = i * stride;
+        for c in 0..comps {
+            let v = match acc.component_type {
+                5121 => bytes[at + c] as u16,
+                5123 => u16::from_le_bytes([bytes[at + c * 2], bytes[at + c * 2 + 1]]),
+                other => return Err(format!("glTF: joints accessor {index} has componentType {other}")),
+            };
+            out.push(v);
+        }
+    }
+    Ok(out)
+}
+
+fn read_weights_vec4(file: &File, buffers: &[Vec<u8>], index: usize) -> Result<Vec<f32>, String> {
+    let acc = file.accessors.get(index).ok_or_else(|| format!("glTF: accessor {index} is missing"))?;
+    let (bytes, stride, comps) = accessor_bytes(file, buffers, index)?;
+    let mut out = Vec::with_capacity(acc.count * comps);
+    for i in 0..acc.count {
+        let at = i * stride;
+        for c in 0..comps {
+            let v = match acc.component_type {
+                5126 => f32::from_le_bytes([bytes[at + c * 4], bytes[at + c * 4 + 1], bytes[at + c * 4 + 2], bytes[at + c * 4 + 3]]),
+                5121 => bytes[at + c] as f32 / 255.0,
+                5123 => u16::from_le_bytes([bytes[at + c * 2], bytes[at + c * 2 + 1]]) as f32 / 65535.0,
+                other => return Err(format!("glTF: weights accessor {index} has componentType {other}")),
+            };
+            out.push(v);
+        }
+    }
+    Ok(out)
+}
+
 fn read_indices(file: &File, buffers: &[Vec<u8>], index: usize) -> Result<Vec<u32>, String> {
     let acc = file.accessors.get(index).ok_or_else(|| format!("glTF: accessor {index} is missing"))?;
     let (bytes, stride, _) = accessor_bytes(file, buffers, index)?;
@@ -648,6 +912,26 @@ fn primitive_json(
         }
         None => Vec::new(),
     };
+    let joints = match prim.attributes.get("JOINTS_0") {
+        Some(i) => read_u16_vec4(file, buffers, *i)?,
+        None => Vec::new(),
+    };
+    let weights = match prim.attributes.get("WEIGHTS_0") {
+        Some(i) => read_weights_vec4(file, buffers, *i)?,
+        None => Vec::new(),
+    };
+    let mut morph_targets_json = Vec::new();
+    for target in &prim.targets {
+        let dp = match target.get("POSITION") {
+            Some(i) => read_f32_values(file, buffers, *i)?,
+            None => Vec::new(),
+        };
+        let dn = match target.get("NORMAL") {
+            Some(i) => read_f32_values(file, buffers, *i)?,
+            None => Vec::new(),
+        };
+        morph_targets_json.push(serde_json::json!({ "deltaPos": dp, "deltaNormal": dn }));
+    }
     let indices = match prim.indices {
         Some(i) => read_indices(file, buffers, i)?,
         None => (0..verts as u32).collect(),
@@ -675,6 +959,10 @@ fn primitive_json(
     let mut emissive_texture_id = None;
     let mut clearcoat = 0.0f32;
     let mut clearcoat_roughness = 0.1f32;
+    let mut transmission = 0.0f32;
+    let mut ior = 1.5f32;
+    let mut thickness = 0.5f32;
+    let mut attenuation_color: Option<[f32; 3]> = None;
 
     let mut stage_tex = |tex_index: usize| -> Option<u32> {
         let tex = file.textures.get(tex_index)?;
@@ -741,6 +1029,16 @@ fn primitive_json(
                 clearcoat = cc.clearcoat_factor.unwrap_or(0.0);
                 clearcoat_roughness = cc.clearcoat_roughness_factor.unwrap_or(0.1);
             }
+            if let Some(tr) = &ext.transmission {
+                transmission = tr.transmission_factor.unwrap_or(0.0);
+            }
+            if let Some(io) = &ext.ior {
+                ior = io.ior.unwrap_or(1.5);
+            }
+            if let Some(vol) = &ext.volume {
+                thickness = vol.thickness_factor.unwrap_or(0.5);
+                attenuation_color = vol.attenuation_color;
+            }
         }
     }
     let mut geo = serde_json::json!({
@@ -754,6 +1052,13 @@ fn primitive_json(
     if !uvs.is_empty() {
         geo["uvs"] = serde_json::json!(uvs);
     }
+    if !joints.is_empty() && !weights.is_empty() {
+        geo["joints"] = serde_json::json!(joints);
+        geo["weights"] = serde_json::json!(weights);
+    }
+    if !morph_targets_json.is_empty() {
+        geo["morphTargets"] = serde_json::Value::Array(morph_targets_json);
+    }
     let mut material_json = serde_json::json!({
         "color": color,
         "metal": metallic,
@@ -762,6 +1067,14 @@ fn primitive_json(
         "emissiveIntensity": emissive_intensity,
         "cull": cull,
     });
+    if transmission > 0.0 {
+        material_json["transmission"] = serde_json::json!(transmission);
+        material_json["ior"] = serde_json::json!(ior);
+        material_json["thickness"] = serde_json::json!(thickness);
+        if let Some(ac) = attenuation_color {
+            material_json["attenuationColor"] = serde_json::json!(ac);
+        }
+    }
     if let Some(mode) = alpha_mode {
         material_json["alphaMode"] = serde_json::json!(mode);
         if mode == "mask" {
