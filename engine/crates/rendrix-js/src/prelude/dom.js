@@ -1758,6 +1758,9 @@ function resolveSceneHost(t) {
   if (!SCENE_HOST_TAGS.includes(el.localName)) throw new TypeError('RendrixScene requires a <canvas> or <rendrix-scene> element');
   return el;
 }
+function isGpuSceneHost(el) {
+  return el.localName === 'rendrix-scene' || (el.localName === 'canvas' && el.hasAttribute('data-3d'));
+}
 function num3(v, d) {
   return Array.isArray(v) && v.length >= 3 && v.slice(0, 3).every(x => Number.isFinite(+x))
     ? [+v[0], +v[1], +v[2]] : d.slice();
@@ -1767,43 +1770,84 @@ function scale3(v) {
   if (Array.isArray(v) && v.length >= 3 && v.slice(0, 3).every(x => Number.isFinite(+x))) return [+v[0], +v[1], +v[2]];
   return [1, 1, 1];
 }
+function normalizeMaterial(mat) {
+  const m = mat && typeof mat === 'object' ? mat : {};
+  const out = {
+    color: m.color === undefined ? [1, 1, 1, 1] : m.color,
+    metal: Number.isFinite(+(m.metal ?? m.metallic)) ? +(m.metal ?? m.metallic) : 0,
+    rough: Number.isFinite(+(m.rough ?? m.roughness)) ? +(m.rough ?? m.roughness) : 0.8,
+  };
+  if (m.emissive !== undefined) {
+    out.emissive = Array.isArray(m.emissive) || typeof m.emissive === 'string'
+      ? m.emissive
+      : (Number.isFinite(+m.emissive) ? Math.max(0, +m.emissive) : 0);
+  } else {
+    out.emissive = 0;
+  }
+  if (Number.isFinite(+m.emissiveIntensity)) out.emissiveIntensity = +m.emissiveIntensity;
+  if (m.cull === 'back' || m.cull === 'front' || m.cull === 'none') out.cull = m.cull;
+  if (typeof m.doubleSided === 'boolean') out.doubleSided = m.doubleSided;
+  const texId = m.textureId ?? m.map ?? m.baseColorTextureId;
+  if (Number.isFinite(+texId) && +texId > 0) out.textureId = +texId;
+  const normId = m.normalTextureId ?? m.normalMap;
+  if (Number.isFinite(+normId) && +normId > 0) out.normalTextureId = +normId;
+  if (Number.isFinite(+m.normalScale)) out.normalScale = +m.normalScale;
+  const mrId = m.metallicRoughnessTextureId ?? m.metallicRoughnessMap ?? m.roughnessMap;
+  if (Number.isFinite(+mrId) && +mrId > 0) out.metallicRoughnessTextureId = +mrId;
+  const aoId = m.aoTextureId ?? m.aoMap;
+  if (Number.isFinite(+aoId) && +aoId > 0) out.aoTextureId = +aoId;
+  if (Number.isFinite(+m.aoIntensity)) out.aoIntensity = +m.aoIntensity;
+  const emId = m.emissiveTextureId ?? m.emissiveMap;
+  if (Number.isFinite(+emId) && +emId > 0) out.emissiveTextureId = +emId;
+  if (Number.isFinite(+m.clearcoat)) out.clearcoat = +m.clearcoat;
+  if (Number.isFinite(+m.clearcoatRoughness)) out.clearcoatRoughness = +m.clearcoatRoughness;
+  if (typeof m.alphaMode === 'string') out.alphaMode = m.alphaMode;
+  if (Number.isFinite(+m.alphaCutoff)) out.alphaCutoff = +m.alphaCutoff;
+  if (m.uvScale !== undefined) out.uvScale = m.uvScale;
+  if (Array.isArray(m.uvOffset) && m.uvOffset.length >= 2) out.uvOffset = [+m.uvOffset[0], +m.uvOffset[1]];
+  if (typeof m.castShadow === 'boolean') out.castShadow = m.castShadow;
+  if (typeof m.receiveShadow === 'boolean') out.receiveShadow = m.receiveShadow;
+  if (typeof m.unlit === 'boolean') out.unlit = m.unlit;
+  if (Number.isFinite(+m.transmission)) out.transmission = +m.transmission;
+  if (Number.isFinite(+m.ior)) out.ior = +m.ior;
+  if (Number.isFinite(+m.thickness)) out.thickness = +m.thickness;
+  if (m.attenuationColor !== undefined) out.attenuationColor = m.attenuationColor;
+  if (Number.isFinite(+m.shaderId) && +m.shaderId > 0) out.shaderId = +m.shaderId;
+  if (Array.isArray(m.shaderUniforms)) out.shaderUniforms = m.shaderUniforms;
+  return out;
+}
+function normalizeTransform(xf) {
+  const t = xf && typeof xf === 'object' ? xf : {};
+  if (Array.isArray(t.matrix) && t.matrix.length === 16) return { matrix: t.matrix.map(Number) };
+  return {
+    pos: num3(t.pos ?? t.position, [0, 0, 0]),
+    rotEulerDeg: num3(t.rotEulerDeg !== undefined ? t.rotEulerDeg : t.rot, [0, 0, 0]),
+    scale: scale3(t.scale),
+  };
+}
 function normalizeMesh(m, i) {
   if (!m || typeof m !== 'object') throw new TypeError(`RendrixScene: mesh ${i} must be an object`);
   const geo = m.geo && typeof m.geo === 'object' ? { ...m.geo } : {};
   if (typeof geo.kind !== 'string' || !geo.kind) throw new DOMException(`RendrixScene: mesh ${i} needs geo.kind`, 'NotSupportedError');
-  const mat = m.material && typeof m.material === 'object' ? m.material : {};
-  const xf = m.transform && typeof m.transform === 'object' ? m.transform : {};
   const mesh = {
     geo,
-    material: {
-      color: mat.color === undefined ? [1, 1, 1, 1] : mat.color,
-      metal: Number.isFinite(+mat.metal) ? +mat.metal : 0,
-      rough: Number.isFinite(+mat.rough) ? +mat.rough : 0.8,
-      emissive: Number.isFinite(+mat.emissive) ? Math.min(1, Math.max(0, +mat.emissive)) : 0,
-      cull: (mat.cull === 'back' || mat.cull === 'front') ? mat.cull : 'none',
-    },
-    transform: {
-      pos: num3(xf.pos, [0, 0, 0]),
-      rotEulerDeg: num3(xf.rotEulerDeg !== undefined ? xf.rotEulerDeg : xf.rot, [0, 0, 0]),
-      scale: scale3(xf.scale),
-    },
+    material: normalizeMaterial(m.material),
+    transform: normalizeTransform(m.transform),
   };
-  // A staged material texture (RendrixScene.setTexture) and instanced copies are optional and
-  // must survive normalisation, or the GPU path would never see them.
-  if (Number.isFinite(+mat.textureId) && +mat.textureId > 0) mesh.material.textureId = +mat.textureId;
+  if (typeof m.name === 'string') mesh.name = m.name;
+  if (typeof m.visible === 'boolean') mesh.visible = m.visible;
+  if (Number.isInteger(m.parent) && m.parent >= 0) mesh.parent = m.parent;
+  if (Number.isInteger(m.skin) && m.skin >= 0) mesh.skin = m.skin;
+  if (Array.isArray(m.morphWeights)) mesh.morphWeights = m.morphWeights.map(Number);
   if (Array.isArray(m.instances) && m.instances.length) {
     mesh.instances = m.instances.map((it, j) => {
       if (!it || typeof it !== 'object') throw new TypeError(`RendrixScene: mesh ${i} instance ${j} must be an object`);
-      return {
-        pos: num3(it.pos, [0, 0, 0]),
-        rotEulerDeg: num3(it.rotEulerDeg !== undefined ? it.rotEulerDeg : it.rot, [0, 0, 0]),
-        scale: scale3(it.scale),
-      };
+      return normalizeTransform(it);
     });
   }
   return mesh;
 }
-function defaultSceneCamera() { return { fovY: 45, near: 0.1, far: 100, position: [0, 0, 5], lookAt: [0, 0, 0] }; }
+function defaultSceneCamera() { return { fovY: 45, near: 0.1, far: 200, position: [0, 0, 5], lookAt: [0, 0, 0] }; }
 function normalizeDesc(desc) {
   if (!desc || typeof desc !== 'object') throw new TypeError('RendrixScene: scene description must be an object');
   const cam = desc.camera && typeof desc.camera === 'object' ? desc.camera : {};
@@ -1820,8 +1864,13 @@ function normalizeDesc(desc) {
     lights: Array.isArray(desc.lights) && desc.lights.length ? desc.lights : [{ dir: [0.4, 0.8, 0.6] }],
     background: desc.background !== undefined ? desc.background : (desc.clearColor !== undefined ? desc.clearColor : [0, 0, 0, 0]),
   };
-  // `shadows: true` or a settings object; absent means off (keep existing scenes unchanged).
+  if (Array.isArray(cam.up)) out.camera.up = num3(cam.up, [0, 1, 0]);
   if (desc.shadows !== undefined) out.shadows = desc.shadows;
+  if (desc.environment !== undefined) out.environment = desc.environment;
+  if (desc.fog !== undefined) out.fog = desc.fog;
+  if (desc.post !== undefined) out.post = desc.post;
+  if (Array.isArray(desc.skins)) out.skins = desc.skins;
+  if (Array.isArray(desc.animations)) out.animations = desc.animations;
   return out;
 }
 class RendrixSceneHandle {
@@ -1830,34 +1879,199 @@ class RendrixSceneHandle {
   get desc() { return JSON.parse(JSON.stringify(this._desc)); }
   update(desc) { this._desc = normalizeDesc(desc); mut('scene3d_upsert', this._el[ID], JSON.stringify(this._desc)); return this; }
   setCamera(cam) {
-    const full = normalizeDesc({ camera: { ...this._desc.camera, ...(cam || {}) }, meshes: [], lights: this._desc.lights });
+    const merged = { ...this._desc.camera, ...(cam || {}) };
+    const full = normalizeDesc({ camera: merged, meshes: [], lights: this._desc.lights });
     this._desc.camera = full.camera;
-    mut('scene3d_upsert', this._el[ID], JSON.stringify(this._desc));
+    if (isGpuSceneHost(this._el)) {
+      mut('scene3d_set_camera', this._el[ID], JSON.stringify(this._desc.camera));
+    } else {
+      mut('scene3d_upsert', this._el[ID], JSON.stringify(this._desc));
+    }
     return this;
   }
-  _add(geo, opts = {}) {
-    const material = { color: opts.color !== undefined ? opts.color : [1, 1, 1, 1], emissive: opts.emissive || 0 };
-    if (opts.metal !== undefined) material.metal = opts.metal;
-    if (opts.rough !== undefined) material.rough = opts.rough;
-    if (opts.cull !== undefined) material.cull = opts.cull;
-    if (opts.textureId !== undefined) material.textureId = opts.textureId;
-    const mesh = normalizeMesh({
-      geo,
-      material,
-      transform: { pos: opts.pos || opts.position || [0, 0, 0], rotEulerDeg: opts.rot || opts.rotEulerDeg || [0, 0, 0], scale: opts.scale === undefined ? 1 : opts.scale },
-      instances: opts.instances,
-    }, this._desc.meshes.length);
+  setMeshTransform(index, transform) {
+    const xf = normalizeTransform(transform);
+    if (this._desc.meshes[index]) this._desc.meshes[index].transform = xf;
+    if (isGpuSceneHost(this._el)) {
+      mut('scene3d_set_transform', this._el[ID], +index, JSON.stringify(xf));
+    } else {
+      mut('scene3d_upsert', this._el[ID], JSON.stringify(this._desc));
+    }
+    return this;
+  }
+  setInstances(index, instances) {
+    const arr = Array.isArray(instances) ? instances.map(normalizeTransform) : [];
+    if (this._desc.meshes[index]) this._desc.meshes[index].instances = arr;
+    if (isGpuSceneHost(this._el)) {
+      mut('scene3d_set_instances', this._el[ID], +index, JSON.stringify(arr));
+    } else {
+      mut('scene3d_upsert', this._el[ID], JSON.stringify(this._desc));
+    }
+    return this;
+  }
+  setMeshMaterial(index, material) {
+    const mat = normalizeMaterial(material);
+    if (this._desc.meshes[index]) this._desc.meshes[index].material = mat;
+    if (isGpuSceneHost(this._el)) {
+      mut('scene3d_set_material', this._el[ID], +index, JSON.stringify(mat));
+    } else {
+      mut('scene3d_upsert', this._el[ID], JSON.stringify(this._desc));
+    }
+    return this;
+  }
+  setMeshVisible(index, visible) {
+    const v = !!visible;
+    if (this._desc.meshes[index]) this._desc.meshes[index].visible = v;
+    if (isGpuSceneHost(this._el)) {
+      mut('scene3d_set_visible', this._el[ID], +index, v);
+    } else {
+      mut('scene3d_upsert', this._el[ID], JSON.stringify(this._desc));
+    }
+    return this;
+  }
+  setLight(index, light) {
+    if (!this._desc.lights) this._desc.lights = [];
+    this._desc.lights[index] = light;
+    if (isGpuSceneHost(this._el)) {
+      mut('scene3d_set_light', this._el[ID], +index, JSON.stringify(light));
+    } else {
+      mut('scene3d_upsert', this._el[ID], JSON.stringify(this._desc));
+    }
+    return this;
+  }
+  setEnvironment(env) {
+    this._desc.environment = env;
+    if (isGpuSceneHost(this._el)) {
+      mut('scene3d_set_environment', this._el[ID], JSON.stringify(env));
+    } else {
+      mut('scene3d_upsert', this._el[ID], JSON.stringify(this._desc));
+    }
+    return this;
+  }
+  setPost(post) {
+    this._desc.post = post;
+    if (isGpuSceneHost(this._el)) {
+      mut('scene3d_set_post', this._el[ID], JSON.stringify(post));
+    } else {
+      mut('scene3d_upsert', this._el[ID], JSON.stringify(this._desc));
+    }
+    return this;
+  }
+  setFog(fog) {
+    this._desc.fog = fog;
+    if (isGpuSceneHost(this._el)) {
+      mut('scene3d_set_fog', this._el[ID], JSON.stringify(fog));
+    } else {
+      mut('scene3d_upsert', this._el[ID], JSON.stringify(this._desc));
+    }
+    return this;
+  }
+  addMesh(meshDesc) {
+    const mesh = normalizeMesh(meshDesc, this._desc.meshes.length);
     this._desc.meshes.push(mesh);
+    if (isGpuSceneHost(this._el)) {
+      return N('scene3d_add_mesh', this._el[ID], JSON.stringify(mesh));
+    }
     mut('scene3d_upsert', this._el[ID], JSON.stringify(this._desc));
     return this._desc.meshes.length - 1;
   }
+  _add(geo, opts = {}) {
+    const mat = opts.material ? { ...opts.material } : {
+      color: opts.color !== undefined ? opts.color : [1, 1, 1, 1],
+      emissive: opts.emissive ?? 0,
+      metal: opts.metal, rough: opts.rough, cull: opts.cull,
+      textureId: opts.textureId, normalMap: opts.normalMap,
+      metallicRoughnessMap: opts.metallicRoughnessMap, aoMap: opts.aoMap,
+      emissiveMap: opts.emissiveMap, clearcoat: opts.clearcoat,
+      clearcoatRoughness: opts.clearcoatRoughness, uvScale: opts.uvScale,
+      transmission: opts.transmission, ior: opts.ior, thickness: opts.thickness,
+      attenuationColor: opts.attenuationColor, shaderId: opts.shaderId,
+      shaderUniforms: opts.shaderUniforms,
+    };
+    return this.addMesh({
+      name: opts.name,
+      geo,
+      material: mat,
+      parent: opts.parent,
+      transform: { pos: opts.pos || opts.position || [0, 0, 0], rotEulerDeg: opts.rot || opts.rotEulerDeg || [0, 0, 0], scale: opts.scale === undefined ? 1 : opts.scale },
+      instances: opts.instances,
+      visible: opts.visible,
+    });
+  }
+  addGroup(opts = {}) { return this._add({ kind: 'empty' }, opts); }
   addBox(opts) { return this._add({ kind: 'box', size: (opts && opts.size !== undefined) ? opts.size : 1 }, opts); }
-  addPlane(opts) { return this._add({ kind: 'plane', size: (opts && opts.size !== undefined) ? opts.size : 1 }, opts); }
-  addSphere(opts) { return this._add({ kind: 'sphere', size: (opts && opts.size !== undefined) ? opts.size : 0.5 }, opts); }
+  addPlane(opts) { return this._add({ kind: 'plane', size: (opts && opts.size !== undefined) ? opts.size : 1, segments: opts && opts.segments }, opts); }
+  addSphere(opts) { return this._add({ kind: 'sphere', size: (opts && opts.size !== undefined) ? opts.size : 0.5, segments: opts && opts.segments, rings: opts && opts.rings }, opts); }
+  addCylinder(opts) { return this._add({ kind: 'cylinder', radiusTop: opts && opts.radiusTop, radiusBottom: opts && opts.radiusBottom, radius: opts && opts.radius, height: opts && opts.height, segments: opts && opts.segments }, opts); }
+  addCone(opts) { return this._add({ kind: 'cone', radius: opts && opts.radius, height: opts && opts.height, segments: opts && opts.segments }, opts); }
+  addTorus(opts) { return this._add({ kind: 'torus', radius: opts && opts.radius, tube: opts && opts.tube, segments: opts && opts.segments, rings: opts && opts.rings }, opts); }
+  addCapsule(opts) { return this._add({ kind: 'capsule', radius: opts && opts.radius, length: opts && opts.length, segments: opts && opts.segments }, opts); }
+  addIcosphere(opts) { return this._add({ kind: 'icosphere', subdivisions: opts && opts.subdivisions }, opts); }
+  setMeshParent(index, parent) {
+    const p = (parent === null || parent === undefined || parent < 0) ? -1 : +parent;
+    if (this._desc.meshes[index]) {
+      if (p < 0) delete this._desc.meshes[index].parent;
+      else this._desc.meshes[index].parent = p;
+    }
+    if (isGpuSceneHost(this._el)) {
+      mut('scene3d_set_parent', this._el[ID], +index, p);
+    } else {
+      mut('scene3d_upsert', this._el[ID], JSON.stringify(this._desc));
+    }
+    return this;
+  }
+  setMorphWeights(index, weights) {
+    const arr = Array.isArray(weights) ? weights.map(Number) : [];
+    if (this._desc.meshes[index]) this._desc.meshes[index].morphWeights = arr;
+    if (isGpuSceneHost(this._el)) {
+      mut('scene3d_set_morph_weights', this._el[ID], +index, JSON.stringify(arr));
+    }
+    return this;
+  }
+  playAnimation(clip, opts = {}) {
+    const looping = opts.loop !== undefined ? !!opts.loop : (opts.looping !== undefined ? !!opts.looping : true);
+    const speed = Number.isFinite(+opts.speed) ? +opts.speed : 1.0;
+    return N('scene3d_play_animation', this._el[ID], String(clip), looping, speed);
+  }
+  stopAnimation(clipIndex) {
+    const idx = (clipIndex === null || clipIndex === undefined) ? -1 : +clipIndex;
+    mut('scene3d_stop_animation', this._el[ID], idx);
+    return this;
+  }
+  stepAnimations(dt) {
+    return !!N('scene3d_step_animations', this._el[ID], +dt || 0);
+  }
+  getAnimations() {
+    return JSON.parse(N('scene3d_list_animations', this._el[ID]));
+  }
+  setTime(seconds) {
+    mut('scene3d_set_time', this._el[ID], +seconds || 0);
+    return this;
+  }
+  addGltf(src, transform) {
+    const raw = N('scene3d_append_gltf', this._el[ID], String(src), JSON.stringify(transform || {}));
+    return JSON.parse(raw);
+  }
+  raycast(origin, dir) {
+    const o = num3(origin, [0, 0, 0]);
+    const d = num3(dir, [0, 0, -1]);
+    return JSON.parse(N('scene3d_raycast', this._el[ID], o[0], o[1], o[2], d[0], d[1], d[2]));
+  }
+  raycastScreen(x, y, isClientCoords = false) {
+    let nx = +x, ny = +y;
+    const rect = this._el.getBoundingClientRect ? this._el.getBoundingClientRect() : { left: 0, top: 0, width: this._el.width || 1, height: this._el.height || 1 };
+    const w = Math.max(1, rect.width || this._el.width || 1);
+    const h = Math.max(1, rect.height || this._el.height || 1);
+    if (isClientCoords) {
+      nx = (x - rect.left) / w;
+      ny = (y - rect.top) / h;
+    }
+    return JSON.parse(N('scene3d_raycast_screen', this._el[ID], nx, ny, w, h));
+  }
   remove() { N('scene3d_remove', this._el[ID]); }
 }
 function rgbaToB64(data) {
-  if (typeof data === 'string') return data; // already base64
+  if (typeof data === 'string') return data;
   const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
   let s = '';
   for (let i = 0; i < bytes.length; i += 8192) {
@@ -1866,12 +2080,33 @@ function rgbaToB64(data) {
   return btoa(s);
 }
 const RendrixScene = {
-  /** Stage an RGBA texture (Uint8Array, ImageData.data, or base64 string) for material.textureId. */
+  /** Stage an RGBA texture (Uint8Array, ImageData.data, or base64 string) for material texture slots. */
   setTexture(id, data, width, height) {
     mut('scene3d_texture', +id, rgbaToB64(data), +width, +height);
   },
+  /** Copy a 2D `<canvas>` directly into a 3D PBR texture slot in native memory. */
+  setTextureFromCanvas(id, canvas) {
+    const el = typeof canvas === 'string' ? document.getElementById(canvas) : canvas;
+    if (!el || !(el instanceof Element) || el.localName !== 'canvas') throw new TypeError('RendrixScene.setTextureFromCanvas requires a <canvas>');
+    mut('scene3d_texture_from_canvas', +id, el[ID]);
+  },
   deleteTexture(id) {
     mut('scene3d_texture_remove', +id);
+  },
+  /** Load a Radiance `.hdr` (RGBE) or equirectangular HDRI panorama (bundled asset path, data: URL, or bytes) into a PMREM cubemap slot. */
+  setHdri(id, srcOrBytes) {
+    const payload = typeof srcOrBytes === 'string' ? srcOrBytes : rgbaToB64(srcOrBytes);
+    mut('scene3d_set_hdri', +id, payload);
+  },
+  deleteHdri(id) {
+    mut('scene3d_remove_hdri', +id);
+  },
+  /** Register a custom WGSL 3D fragment shader (`fn fs_custom(in: VSOut, front_facing: bool) -> vec4<f32>`). */
+  registerShader(id, wgsl) {
+    mut('scene3d_register_shader', +id, String(wgsl));
+  },
+  deleteShader(id) {
+    mut('scene3d_remove_shader', +id);
   },
   createScene(target, desc = {}) {
     const el = resolveSceneHost(target);
@@ -1885,13 +2120,6 @@ const RendrixScene = {
     const raw = N('scene3d_get', el[ID]);
     return raw === null ? null : JSON.parse(raw);
   },
-  /**
-   * Load a static glTF 2.0 scene (`.gltf` with embedded data: buffers, or `.glb`) onto a GPU
-   * scene host (`<canvas data-3d>` or `<rendrix-scene>`). `desc` may set `camera`, `lights`,
-   * `shadows` and `background`; meshes, their hierarchy and materials come from the file.
-   * Returns the handle, whose `desc` is the merged scene. Skinning, morph targets and
-   * animation are not imported.
-   */
   loadGltf(target, src, desc = {}) {
     const el = resolveSceneHost(target);
     const merged = N('scene3d_gltf', el[ID], String(src), JSON.stringify(desc || {}));
@@ -1899,13 +2127,312 @@ const RendrixScene = {
   },
 };
 const Rendrix3D = {
-  // Convenience desc builder over the primary RendrixScene API.
   createBoxScene({ color = [0.3, 0.6, 1, 1], fovY = 40, camPos = [0, 0, 6], size = 2, angle = [25, 30, 0] } = {}) {
     return {
       camera: { fovY, near: 0.1, far: 100, position: camPos.slice(), lookAt: [0, 0, 0] },
       meshes: [{ geo: { kind: 'box', size }, material: { color: color.slice ? color.slice() : color }, transform: { pos: [0, 0, 0], rotEulerDeg: angle.slice(), scale: 1 } }],
       lights: [{ dir: [0.4, 0.8, 0.6] }],
       background: [0, 0, 0, 0],
+    };
+  },
+  /** Smooth damped OrbitControls (drag to orbit, wheel to zoom, shift/right-drag to pan). */
+  createOrbitController(scene, canvas, opts = {}) {
+    const cam = scene.desc.camera || defaultSceneCamera();
+    const target = num3(opts.target || cam.lookAt, [0, 0, 0]);
+    const dx0 = cam.position[0] - target[0], dy0 = cam.position[1] - target[1], dz0 = cam.position[2] - target[2];
+    const r0 = Math.max(0.1, Math.hypot(dx0, dy0, dz0));
+    let yaw = opts.yaw !== undefined ? opts.yaw : Math.atan2(dx0, dz0);
+    let pitch = opts.pitch !== undefined ? opts.pitch : Math.asin(Math.max(-0.99, Math.min(0.99, dy0 / r0)));
+    let dist = opts.distance !== undefined ? opts.distance : r0;
+    let tYaw = yaw, tPitch = pitch, tDist = dist;
+    const tTarget = target.slice();
+    const minDist = opts.minDistance ?? 1.2, maxDist = opts.maxDistance ?? 60;
+    const minPitch = opts.minPitch ?? -1.45, maxPitch = opts.maxPitch ?? 1.45;
+    const damping = opts.damping ?? 0.12;
+    const rotateSpeed = opts.rotateSpeed ?? 0.007;
+    const zoomSpeed = opts.zoomSpeed ?? 0.0015;
+    const panSpeed = opts.panSpeed ?? 0.0025;
+    let autoRotate = opts.autoRotateSpeed ?? 0;
+    let dragMode = 0; // 1 = orbit, 2 = pan
+    let lastX = 0, lastY = 0;
+
+    const onDown = (e) => {
+      dragMode = (e.button === 2 || e.shiftKey) ? 2 : 1;
+      lastX = e.clientX || 0; lastY = e.clientY || 0;
+    };
+    const onUp = () => { dragMode = 0; };
+    const onMove = (e) => {
+      if (!dragMode) return;
+      const mx = Number.isFinite(e.movementX) && (e.movementX !== 0 || e.movementY !== 0) ? e.movementX : ((e.clientX || 0) - lastX);
+      const my = Number.isFinite(e.movementY) && (e.movementX !== 0 || e.movementY !== 0) ? e.movementY : ((e.clientY || 0) - lastY);
+      lastX = e.clientX || 0; lastY = e.clientY || 0;
+      if (dragMode === 1) {
+        tYaw -= mx * rotateSpeed;
+        tPitch = Math.max(minPitch, Math.min(maxPitch, tPitch + my * rotateSpeed));
+      } else {
+        const s = tDist * panSpeed;
+        const rx = Math.cos(yaw), rz = -Math.sin(yaw);
+        tTarget[0] -= rx * mx * s; tTarget[2] -= rz * mx * s;
+        tTarget[1] += my * s;
+      }
+    };
+    const onWheel = (e) => {
+      tDist = Math.max(minDist, Math.min(maxDist, tDist * Math.exp((e.deltaY || 0) * zoomSpeed)));
+    };
+    canvas.addEventListener('pointerdown', onDown);
+    addEventListener('pointerup', onUp);
+    addEventListener('pointermove', onMove);
+    canvas.addEventListener('wheel', onWheel);
+
+    const apply = () => {
+      const cp = Math.cos(pitch);
+      scene.setCamera({
+        position: [target[0] + Math.sin(yaw) * cp * dist, target[1] + Math.sin(pitch) * dist, target[2] + Math.cos(yaw) * cp * dist],
+        lookAt: target.slice(),
+      });
+    };
+    apply();
+    return {
+      get autoRotateSpeed() { return autoRotate; },
+      set autoRotateSpeed(v) { autoRotate = +v || 0; },
+      get isDragging() { return dragMode !== 0; },
+      setTarget(t) { tTarget[0] = t[0]; tTarget[1] = t[1]; tTarget[2] = t[2]; },
+      setAngles(newYaw, newPitch, newDist) {
+        if (newYaw !== undefined) tYaw = newYaw;
+        if (newPitch !== undefined) tPitch = Math.max(minPitch, Math.min(maxPitch, newPitch));
+        if (newDist !== undefined) tDist = Math.max(minDist, Math.min(maxDist, newDist));
+      },
+      update(dt = 1 / 60) {
+        if (!dragMode && autoRotate) tYaw += autoRotate * dt;
+        const k = 1 - Math.pow(1 - damping, Math.min(dt * 60, 4));
+        yaw += (tYaw - yaw) * k;
+        pitch += (tPitch - pitch) * k;
+        dist += (tDist - dist) * k;
+        target[0] += (tTarget[0] - target[0]) * k;
+        target[1] += (tTarget[1] - target[1]) * k;
+        target[2] += (tTarget[2] - target[2]) * k;
+        apply();
+      },
+      dispose() {
+        canvas.removeEventListener('pointerdown', onDown);
+        removeEventListener('pointerup', onUp);
+        removeEventListener('pointermove', onMove);
+        canvas.removeEventListener('wheel', onWheel);
+      },
+    };
+  },
+  /** Deterministic procedural PBR texture generator returning RGBA Uint8Arrays (albedo + normal + metallicRoughness). */
+  createProceduralTexture(kind, opts = {}) {
+    const size = Math.max(8, Math.min(1024, opts.size || 256));
+    const albedo = new Uint8Array(size * size * 4);
+    const height = new Float32Array(size * size);
+    const mr = new Uint8Array(size * size * 4);
+    const hash = (x, y) => {
+      let n = (Math.imul(x, 374761393) + Math.imul(y, 668265263)) ^ 0x5bf03635;
+      n = Math.imul(n ^ (n >>> 13), 1274126177);
+      return ((n ^ (n >>> 16)) >>> 0) / 4294967295;
+    };
+    const cA = opts.colorA || [220, 224, 232];
+    const cB = opts.colorB || [44, 52, 68];
+    const cells = opts.cells || 8;
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const i = (y * size + x) * 4;
+        const u = x / size, v = y / size;
+        let r = cA[0], g = cA[1], b = cA[2], h = 0.5, rough = 0.5, metal = 0.0;
+        if (kind === 'checker') {
+          const cx = Math.floor(u * cells), cy = Math.floor(v * cells);
+          const pick = (cx + cy) % 2 === 0;
+          [r, g, b] = pick ? cA : cB;
+          h = pick ? 0.58 : 0.42;
+          rough = pick ? 0.35 : 0.65;
+        } else if (kind === 'tiles' || kind === 'grid') {
+          const fx = (u * cells) % 1, fy = (v * cells) % 1;
+          const border = opts.groutWidth ?? 0.045;
+          const isGrout = fx < border || fy < border || fx > 1 - border || fy > 1 - border;
+          const bevel = Math.min(Math.min(fx, 1 - fx), Math.min(fy, 1 - fy));
+          const cx = Math.floor(u * cells), cy = Math.floor(v * cells);
+          const jitter = (hash(cx, cy) - 0.5) * 14;
+          const grain = (hash(x, y) - 0.5) * 8;
+          if (isGrout) {
+            [r, g, b] = cB;
+            h = 0.12;
+            rough = 0.92;
+          } else {
+            r = Math.max(0, Math.min(255, cA[0] + jitter + grain));
+            g = Math.max(0, Math.min(255, cA[1] + jitter + grain));
+            b = Math.max(0, Math.min(255, cA[2] + jitter + grain));
+            h = 0.5 + 0.45 * Math.min(1, (bevel - border) / 0.08);
+            rough = 0.32 + hash(cx + 11, cy + 7) * 0.18;
+          }
+        } else if (kind === 'brick') {
+          const rows = cells, cols = Math.max(2, cells >> 1);
+          const row = Math.floor(v * rows);
+          const shift = (row % 2) * 0.5;
+          const fx = (u * cols + shift) % 1, fy = (v * rows) % 1;
+          const isMortar = fx < 0.05 || fy < 0.09;
+          const n = (hash(Math.floor(u * cols + shift), row) - 0.5) * 26 + (hash(x, y) - 0.5) * 14;
+          if (isMortar) {
+            [r, g, b] = cB; h = 0.1; rough = 0.95;
+          } else {
+            r = Math.max(0, Math.min(255, cA[0] + n));
+            g = Math.max(0, Math.min(255, cA[1] + n * 0.6));
+            b = Math.max(0, Math.min(255, cA[2] + n * 0.4));
+            h = 0.72 + (hash(x >> 1, y >> 1) - 0.5) * 0.16;
+            rough = 0.78;
+          }
+        } else if (kind === 'brushedMetal') {
+          const band = Math.sin(v * Math.PI * 36) * 0.5 + 0.5;
+          const fine = hash(x >> 4, y >> 1) * 0.5 + hash(x >> 3, y) * 0.5;
+          const v0 = 0.88 + (band * 0.4 + fine * 0.6) * 0.12;
+          r = Math.min(255, cA[0] * v0); g = Math.min(255, cA[1] * v0); b = Math.min(255, cA[2] * v0);
+          h = 0.46 + (band * 0.5 + fine * 0.5) * 0.08;
+          rough = 0.16 + (1 - fine) * 0.12;
+          metal = 1.0;
+        } else {
+          // Smooth value-noise / organic stone
+          const gx = Math.floor(x / 4), gy = Math.floor(y / 4);
+          const n = hash(gx, gy) * 0.6 + hash(x, y) * 0.4;
+          r = cB[0] + (cA[0] - cB[0]) * n; g = cB[1] + (cA[1] - cB[1]) * n; b = cB[2] + (cA[2] - cB[2]) * n;
+          h = n; rough = 0.5 + (1 - n) * 0.35;
+        }
+        albedo[i] = r; albedo[i + 1] = g; albedo[i + 2] = b; albedo[i + 3] = 255;
+        height[y * size + x] = h;
+        mr[i] = 255; mr[i + 1] = Math.round(rough * 255); mr[i + 2] = Math.round(metal * 255); mr[i + 3] = 255;
+      }
+    }
+    // Sobel tangent-space normal map from height field.
+    const normal = new Uint8Array(size * size * 4);
+    const strength = opts.bumpStrength ?? 3.5;
+    const hAt = (x, y) => height[((y + size) % size) * size + ((x + size) % size)];
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const dx = (hAt(x + 1, y - 1) + 2 * hAt(x + 1, y) + hAt(x + 1, y + 1)) - (hAt(x - 1, y - 1) + 2 * hAt(x - 1, y) + hAt(x - 1, y + 1));
+        const dy = (hAt(x - 1, y + 1) + 2 * hAt(x, y + 1) + hAt(x + 1, y + 1)) - (hAt(x - 1, y - 1) + 2 * hAt(x, y - 1) + hAt(x + 1, y - 1));
+        let nx = -dx * strength, ny = -dy * strength, nz = 1.0;
+        const inv = 1 / Math.hypot(nx, ny, nz);
+        const i = (y * size + x) * 4;
+        normal[i] = Math.round((nx * inv * 0.5 + 0.5) * 255);
+        normal[i + 1] = Math.round((ny * inv * 0.5 + 0.5) * 255);
+        normal[i + 2] = Math.round((nz * inv * 0.5 + 0.5) * 255);
+        normal[i + 3] = 255;
+      }
+    }
+    return { albedo, normal, metallicRoughness: mr, width: size, height: size };
+  },
+  /** Built-in GPU-instanced 3D particle system (single instanced draw call). */
+  createParticleSystem(scene, opts = {}) {
+    const maxCount = Math.max(1, Math.min(4096, opts.maxCount ?? 120));
+    const origin = num3(opts.origin ?? opts.pos, [0, 0, 0]);
+    const velocity = num3(opts.velocity, [0, 1.4, 0]);
+    const gravity = num3(opts.gravity, [0, -0.6, 0]);
+    const spread = Number.isFinite(+opts.spread) ? +opts.spread : 0.7;
+    const rate = Number.isFinite(+opts.rate) ? +opts.rate : 24;
+    const lifeMin = Number.isFinite(+opts.lifeMin) ? +opts.lifeMin : 1.0;
+    const lifeMax = Number.isFinite(+opts.lifeMax) ? +opts.lifeMax : 2.4;
+    const size = Number.isFinite(+opts.size) ? +opts.size : 0.055;
+    const endScale = Number.isFinite(+opts.endScale) ? +opts.endScale : 0.0;
+    const spin = Number.isFinite(+opts.spin) ? +opts.spin : 90;
+    const spawnRadius = Number.isFinite(+opts.spawnRadius) ? +opts.spawnRadius : 0.35;
+    const geo = opts.geo || { kind: 'icosphere', subdivisions: 0 };
+    const mat = opts.material || {
+      color: opts.color ?? [1.0, 0.85, 0.5, 1.0],
+      emissive: opts.emissive ?? [1.0, 0.72, 0.35],
+      emissiveIntensity: opts.emissiveIntensity ?? 3.2,
+      rough: 0.25,
+      metal: 0.0,
+      castShadow: false,
+      receiveShadow: false,
+      unlit: opts.unlit ?? true,
+    };
+    let seed = (opts.seed ?? 1337) >>> 0;
+    const rnd = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    const meshIndex = scene.addMesh({
+      name: opts.name || 'particles',
+      geo,
+      material: mat,
+      transform: { pos: [0, 0, 0], scale: 1 },
+      instances: [{ pos: [0, -9999, 0], scale: 0.0001 }],
+    });
+    const particles = [];
+    let emitAcc = 0;
+    const spawnOne = () => {
+      if (particles.length >= maxCount) return;
+      const a = rnd() * Math.PI * 2;
+      const r = Math.sqrt(rnd()) * spawnRadius;
+      const life = lifeMin + rnd() * Math.max(0.01, lifeMax - lifeMin);
+      particles.push({
+        x: origin[0] + Math.cos(a) * r,
+        y: origin[1] + (rnd() - 0.5) * spawnRadius * 0.3,
+        z: origin[2] + Math.sin(a) * r,
+        vx: velocity[0] + (rnd() - 0.5) * 2 * spread,
+        vy: velocity[1] + (rnd() - 0.5) * spread,
+        vz: velocity[2] + (rnd() - 0.5) * 2 * spread,
+        age: 0,
+        life,
+        rot: rnd() * 360,
+        s: size * (0.65 + rnd() * 0.7),
+      });
+    };
+    const pushInstances = () => {
+      if (particles.length === 0) {
+        scene.setInstances(meshIndex, [{ pos: [0, -9999, 0], scale: 0.0001 }]);
+        return;
+      }
+      const list = new Array(particles.length);
+      for (let i = 0; i < particles.length; i++) {
+        const p = particles[i];
+        const t = Math.min(1, p.age / p.life);
+        const fade = t < 0.15 ? (t / 0.15) : (1 - (t - 0.15) / 0.85);
+        const sc = Math.max(0.0005, p.s * (endScale + (1 - endScale) * fade));
+        list[i] = { pos: [p.x, p.y, p.z], rotEulerDeg: [p.rot, p.rot * 0.7, 0], scale: sc };
+      }
+      scene.setInstances(meshIndex, list);
+    };
+    // Optional prewarm so first rendered frame already looks alive.
+    const prewarm = Number.isFinite(+opts.prewarm) ? +opts.prewarm : 0;
+    const step = (dt) => {
+      const clamped = Math.max(0, Math.min(0.1, +dt || 0));
+      emitAcc += clamped * rate;
+      while (emitAcc >= 1) {
+        spawnOne();
+        emitAcc -= 1;
+      }
+      for (let i = particles.length - 1; i >= 0; i--) {
+        const p = particles[i];
+        p.age += clamped;
+        if (p.age >= p.life) {
+          particles.splice(i, 1);
+          continue;
+        }
+        p.vx += gravity[0] * clamped;
+        p.vy += gravity[1] * clamped;
+        p.vz += gravity[2] * clamped;
+        p.x += p.vx * clamped;
+        p.y += p.vy * clamped;
+        p.z += p.vz * clamped;
+        p.rot += spin * clamped;
+      }
+      pushInstances();
+    };
+    if (prewarm > 0) {
+      const steps = Math.min(120, Math.ceil(prewarm / 0.05));
+      for (let i = 0; i < steps; i++) step(prewarm / steps);
+    }
+    return {
+      meshIndex,
+      get count() { return particles.length; },
+      setOrigin(pos) { origin[0] = pos[0]; origin[1] = pos[1]; origin[2] = pos[2]; },
+      burst(n = 16) {
+        for (let i = 0; i < n; i++) spawnOne();
+        pushInstances();
+      },
+      update(dt = 1 / 60) { step(dt); },
+      clear() { particles.length = 0; pushInstances(); },
+      dispose() { particles.length = 0; scene.setMeshVisible(meshIndex, false); },
     };
   },
 };
