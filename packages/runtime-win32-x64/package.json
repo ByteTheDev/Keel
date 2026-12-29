@@ -4,7 +4,8 @@
   "description": "Rendrix native runtime for Windows x64",
   "os": ["win32"],
   "cpu": ["x64"],
-  "files": ["bin/rendrix-runtime.exe"],
+  "files": ["bin/rendrix-runtime.exe", "runtime.json"],
+  "preferUnplugged": true,
   "repository": {
     "type": "git",
     "url": "git+https://github.com/ByteTheDev/Rendrix.git",

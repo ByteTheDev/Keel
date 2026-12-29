@@ -14,9 +14,10 @@
   "bin": {
     "rendrix": "bin/rendrix.mjs"
   },
-  "files": ["bin", "src", "docs", "templates", "ui", "README.md"],
+  "files": ["bin", "src", "docs", "templates", "types", "ui", "README.md"],
   "scripts": {
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs",
+    "prepack": "node scripts/sync-types.mjs"
   },
   "dependencies": {
     "typescript": "^5.9.3"

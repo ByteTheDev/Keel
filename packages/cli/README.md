@@ -1,6 +1,15 @@
 # @renasine-studios/rendrix (CLI)
 
-The `rendrix` command builds and runs TypeScript applications on the Rendrix engine.
+The `rendrix` command runs, builds and packages TypeScript applications on the Rendrix engine.
+
+```sh
+npm install -g @renasine-studios/rendrix     # Node.js 18+; no Rust or compiler needed
+rendrix run app.ts                           # one .ts, .tsx, .js or .html file
+rendrix init my-app && cd my-app && rendrix dev
+```
+
+A single file may read stdin and print, and nothing else, until `--allow-read`, `--allow-net` and similar grant
+more. [Install and platforms](docs/install.md) · [CLI reference](docs/cli.md)
 
 ### Native SDK preview
 
@@ -39,10 +48,9 @@ rendrix setup           # asks whether to add that MCP server to Claude Code or 
 ```
 
 The npm CLI installs the matching native `rendrix-runtime` package automatically for macOS arm64/x64,
-Linux arm64/x64, and Windows x64. The runtime is the native renderer and embedded JavaScript platform;
-`rendrix package` embeds it with your app bundle into the EXE or macOS app. It looks first for
-`RENDRIX_RUNTIME`, then a local `engine/target/{release,debug}` build, then its installed runtime
-package, then `$RENDRIX_HOME/runtime/<platform>-<arch>/`. In a source checkout, build it with
+Linux arm64/x64, and Windows x64. `rendrix package` embeds that runtime with your app bundle into the EXE or
+macOS app. The CLI looks for `RENDRIX_RUNTIME`, then (in a checkout) `engine/target/{release,debug}`, then the
+installed runtime package, then `$RENDRIX_HOME/runtime/<platform>-<arch>/`. In a source checkout, build it with
 `cargo build --release -p rendrix-runtime --manifest-path engine/Cargo.toml`.
 
 `rendrix build` compiles every module to ES2022 JavaScript (the runtime never sees TypeScript), resolves

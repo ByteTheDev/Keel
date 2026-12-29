@@ -28,7 +28,14 @@
 import ts from 'typescript';
 import path from 'node:path';
 import { readFile, readdir, stat, writeFile, mkdir } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
 import { renderingErrors } from './rendering.mjs';
+import { BuildError } from '../errors.mjs';
+import { scanRefs } from '../refs.mjs';
+
+export { BuildError };
 
 export const BUNDLE_FORMAT = 'rendrix-app/1';
 const BUILTIN_MODULES = new Set(['rendrix', 'rendrix/jsx-runtime', 'rendrix/jsx-dev-runtime']);
@@ -39,10 +46,6 @@ const MAX_ASSET = 64 * 1024 * 1024;
 
 const posix = p => p.split(path.sep).join('/');
 const isCode = f => /\.(tsx?|mts|jsx|mjs|js)$/.test(f) && !f.endsWith('.d.ts');
-
-export class BuildError extends Error {
-  constructor(message, diagnostics = []) { super(message); this.name = 'BuildError'; this.diagnostics = diagnostics; }
-}
 
 async function exists(p) { try { return (await stat(p)).isFile(); } catch { return false; } }
 
@@ -187,6 +190,26 @@ function formatDiagnostic(project, d) {
   return `TS${d.code}: ${text}`;
 }
 
+const cliRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+
+/** The `rendrix` module's declarations: shipped in the package, or the repository's own. */
+export function typesDir() {
+  const repo = path.resolve(cliRoot, '..', 'types');
+  return existsSync(path.join(repo, 'index.d.ts')) ? repo : path.join(cliRoot, 'types');
+}
+
+const TYPE_MODULES = { rendrix: 'index.d.ts', 'rendrix/jsx-runtime': 'jsx-runtime.d.ts', 'rendrix/jsx-dev-runtime': 'jsx-runtime.d.ts' };
+
+/** Point `rendrix` imports at declarations that exist, keeping the project's own when they do. */
+function rendrixPaths(paths = {}, base) {
+  const out = { ...paths };
+  for (const [name, file] of Object.entries(TYPE_MODULES)) {
+    const own = paths[name]?.[0] && path.resolve(base, paths[name][0]);
+    out[name] = [own && existsSync(own) ? own : path.join(typesDir(), file)];
+  }
+  return out;
+}
+
 /** Type-check the project with its tsconfig.json. Returns formatted error strings.
  *
  * JS/TS parity contract: `allowJs` is always forced on so `.js` sources are part of the program
@@ -199,11 +222,11 @@ export async function typeCheck(project, { checkJs = false } = {}) {
   // `allowJs`/`checkJs` are extended here (not just on the program) so file enumeration also
   // picks up `.js` sources: without this a `.js` file is never a rootName and `checkJs` is a no-op.
   const cfg = ts.getParsedCommandLineOfConfigFile(configPath, { allowJs: true, checkJs, noEmit: true }, { ...ts.sys, onUnRecoverableConfigFileDiagnostic: d => { throw new BuildError(formatDiagnostic(project, d)); } });
+  cfg.options.paths = rendrixPaths(cfg.options.paths, cfg.options.baseUrl || cfg.options.pathsBasePath || project.dir);
   if (project.plugins?.length) {
     const { mkdir, writeFile } = await import('node:fs/promises');
     const dir = path.join(project.dir, '.rendrix', 'types');
     await mkdir(dir, { recursive: true });
-    cfg.options.paths = { ...cfg.options.paths };
     for (const [i, plugin] of project.plugins.entries()) {
       const file = path.join(dir, i + '.d.ts');
       await writeFile(file, plugin.ts);
@@ -236,6 +259,44 @@ export async function buildApp(projectDir, { typecheck = true, checkJs = false, 
   let html;
   try { html = await readFile(htmlPath, 'utf8'); } catch { throw new BuildError(`${project.entry} not found in ${project.dir}`); }
 
+  const compiler = createCompiler(project);
+  const { modules, sourceMaps, sources } = compiler;
+  html = await compiler.entryScripts(html, project.entry, warnings);
+
+  // Assets: every other file in the project (styles, images, fonts, data).
+  const assets = {};
+  async function walk(dir) {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      if (entry.name.startsWith('.') || SKIP_DIRS.has(entry.name)) continue;
+      const full = path.join(dir, entry.name);
+      if (project.plugins?.some(plugin => path.resolve(plugin.dir) === full)) continue;
+      if (entry.isDirectory()) { await walk(full); continue; }
+      if (SKIP_FILES.has(entry.name) && dir === project.dir) continue;
+      if (isCode(full) || entry.name.endsWith('.d.ts')) continue;
+      const rel = posix(path.relative(project.dir, full));
+      const info = await stat(full);
+      if (info.size > MAX_ASSET) { warnings.push(`${rel} is larger than ${MAX_ASSET >> 20} MB and was skipped`); continue; }
+      assets[rel] = await readAsset(full);
+      sources.push(full);
+    }
+  }
+  await walk(project.dir);
+  sources.push(htmlPath, path.join(project.dir, 'rendrix.json'));
+
+  const bundle = {
+    format: BUNDLE_FORMAT, name: project.name, title: project.title, width: project.width, height: project.height,
+    html, modules, sourceMaps, assets, permissions: project.permissions, rendering: project.rendering,
+  };
+  return { bundle, project, warnings, sources };
+}
+
+async function readAsset(file) {
+  const bytes = await readFile(file);
+  return /\.(css|json|txt|svg|html|md|csv|xml|glsl)$/i.test(file) ? { text: bytes.toString('utf8') } : { base64: bytes.toString('base64') };
+}
+
+/** Compiles entry files and everything they import into bundle modules. */
+function createCompiler(project) {
   const modules = {};
   const nativeKeys = new Map();
   for (const [i, plugin] of (project.plugins || []).entries()) {
@@ -329,47 +390,127 @@ export async function buildApp(projectDir, { typecheck = true, checkJs = false, 
     return text;
   }
 
-  // Entry scripts from the HTML; rewrite their src to bundle keys.
-  const scriptRe = /<script\b([^>]*?)\bsrc\s*=\s*("([^"]*)"|'([^']*)')([^>]*)>/gi;
-  const replacements = [];
-  for (const m of html.matchAll(scriptRe)) {
-    const src = m[3] ?? m[4];
-    if (/^[a-z]+:/i.test(src)) { warnings.push(`remote script '${src}' is not loaded`); continue; }
-    const abs = path.resolve(project.dir, src.replace(/^\//, ''));
-    const file = (await resolveFile(abs)) || abs;
-    if (!(await exists(file))) throw new BuildError(`script '${src}' referenced from ${project.entry} was not found`);
-    const key = await compile(file);
-    replacements.push({ from: m[0], to: m[0].replace(m[2], `"${key}"`) });
+  /** Compile the page's `<script src>` files and point the tags at their bundle keys. */
+  async function entryScripts(html, pageName, warnings) {
+    const scriptRe = /<script\b([^>]*?)\bsrc\s*=\s*("([^"]*)"|'([^']*)')([^>]*)>/gi;
+    const replacements = [];
+    for (const m of html.matchAll(scriptRe)) {
+      const src = m[3] ?? m[4];
+      if (/^[a-z]+:/i.test(src)) { warnings.push(`remote script '${src}' is not loaded`); continue; }
+      const abs = path.resolve(project.dir, src.replace(/^\//, ''));
+      const file = (await resolveFile(abs)) || abs;
+      if (!(await exists(file))) throw new BuildError(`script '${src}' referenced from ${pageName} was not found`);
+      const key = await compile(file);
+      replacements.push({ from: m[0], to: m[0].replace(m[2], `"${key}"`) });
+    }
+    for (const r of replacements) html = html.replace(r.from, r.to);
+    return html;
   }
-  for (const r of replacements) html = html.replace(r.from, r.to);
 
-  // Assets: every other file in the project (styles, images, fonts, data).
+  return { modules, sourceMaps, sources, compiled, compile, entryScripts };
+}
+
+// ----- single-file programs -------------------------------------------------------------------
+
+/** Globals that only mean something with a page on screen. */
+const UI_GLOBALS = new Set(['document', 'window', 'customElements', 'requestAnimationFrame', 'getComputedStyle', 'matchMedia', 'HTMLElement', 'Image', 'alert']);
+const UI_EXPORTS = new Set(['window', 'tray', 'globalShortcut', 'dialog', 'glass']);
+
+/** Whether a source file builds or drives a user interface, judged from the names it uses. */
+export function usesUi(source, file = 'entry.ts') {
+  const sf = ts.createSourceFile(file, source, ts.ScriptTarget.ES2022, true);
+  const declared = new Set(), used = new Set();
+  let imports = false;
+  const visit = node => {
+    if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node) || ts.isJsxFragment(node)) imports = true;
+    if (ts.isImportDeclaration(node) && node.moduleSpecifier.text === 'rendrix' && !node.importClause?.isTypeOnly) {
+      const named = node.importClause?.namedBindings;
+      if (named && ts.isNamedImports(named) && named.elements.some(e => !e.isTypeOnly && UI_EXPORTS.has((e.propertyName || e.name).text))) imports = true;
+    }
+    if (ts.isTypeNode(node) || ts.isTypeOfExpression(node)) return;
+    if (ts.isIdentifier(node) && UI_GLOBALS.has(node.text)) {
+      const p = node.parent;
+      if ((ts.isVariableDeclaration(p) || ts.isParameter(p) || ts.isFunctionDeclaration(p) || ts.isBindingElement(p) || ts.isImportSpecifier(p)) && p.name === node) declared.add(node.text);
+      else if (!((ts.isPropertyAccessExpression(p) || ts.isPropertyAssignment(p)) && p.name === node)) used.add(node.text);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return imports || [...used].some(name => !declared.has(name));
+}
+
+/** A name for app data that two files called `app.ts` do not share. */
+const programName = file => {
+  const stem = path.basename(file, path.extname(file)).replace(/[^A-Za-z0-9_-]/g, '-').replace(/^(?=[^A-Za-z])/, 'app-').slice(0, 50);
+  return `${stem}-${createHash('sha256').update(file).digest('hex').slice(0, 8)}`;
+};
+
+async function checkFile(project, file) {
+  const options = {
+    ...compilerOptions, noEmit: true, strict: true, allowJs: true, checkJs: false, skipLibCheck: true, types: [],
+    moduleResolution: ts.ModuleResolutionKind.Bundler, lib: ['lib.es2022.d.ts', 'lib.dom.d.ts', 'lib.dom.iterable.d.ts', 'lib.dom.asynciterable.d.ts'],
+    allowImportingTsExtensions: true, paths: rendrixPaths({}, project.dir), moduleDetection: ts.ModuleDetectionKind.Force,
+  };
+  const program = ts.createProgram({ rootNames: [file], options });
+  return ts.getPreEmitDiagnostics(program).filter(d => d.category === ts.DiagnosticCategory.Error).map(d => formatDiagnostic(project, d));
+}
+
+/**
+ * Bundle one script or HTML file without a project: only what it imports or names comes along,
+ * never the rest of its directory.
+ */
+export async function buildEntry(entryFile, { permissions = {}, typecheck = false } = {}) {
+  const file = path.resolve(entryFile);
+  const html = /\.html?$/i.test(file);
+  const project = { dir: path.dirname(file), name: programName(file), permissions: normalizePermissions(permissions) };
+  if (typecheck && !html) {
+    const errors = await checkFile(project, file);
+    if (errors.length) throw new BuildError(`Type errors in ${path.basename(file)}:\n${errors.join('\n')}`, errors);
+  }
+  const warnings = [];
+  const compiler = createCompiler(project);
+  const { modules, sourceMaps, sources } = compiler;
+  let page;
+  let ui = html;
+  if (html) {
+    page = await compiler.entryScripts(await readFile(file, 'utf8'), path.basename(file), warnings);
+    sources.push(file);
+  } else {
+    const key = await compiler.compile(file);
+    page = `<!doctype html><meta charset="utf-8"><body><script type="module" src="${key}"></script></body>`;
+    for (const source of compiler.compiled.keys()) {
+      if (!isCode(source) || source.includes(`${path.sep}node_modules${path.sep}`)) continue;
+      if (usesUi(await readFile(source, 'utf8'), source)) { ui = true; break; }
+    }
+    ui ||= /\.(tsx|jsx)$/.test(file);
+  }
+
+  // Assets: what the page, its stylesheets and (for a UI) its string literals refer to.
   const assets = {};
-  async function walk(dir) {
-    for (const entry of await readdir(dir, { withFileTypes: true })) {
-      if (entry.name.startsWith('.') || SKIP_DIRS.has(entry.name)) continue;
-      const full = path.join(dir, entry.name);
-      if (project.plugins?.some(plugin => path.resolve(plugin.dir) === full)) continue;
-      if (entry.isDirectory()) { await walk(full); continue; }
-      if (SKIP_FILES.has(entry.name) && dir === project.dir) continue;
-      if (isCode(full) || entry.name.endsWith('.d.ts')) continue;
-      const rel = posix(path.relative(project.dir, full));
-      const info = await stat(full);
-      if (info.size > MAX_ASSET) { warnings.push(`${rel} is larger than ${MAX_ASSET >> 20} MB and was skipped`); continue; }
-      const bytes = await readFile(full);
-      const textual = /\.(css|json|txt|svg|html|md|csv|xml|glsl)$/i.test(entry.name);
-      assets[rel] = textual ? { text: bytes.toString('utf8') } : { base64: bytes.toString('base64') };
-      sources.push(full);
+  const seen = new Set();
+  async function include(ref, from) {
+    const full = path.resolve(from, ref);
+    const rel = posix(path.relative(project.dir, full));
+    if (seen.has(full) || rel.startsWith('..') || path.isAbsolute(rel) || isCode(full) || !(await exists(full))) return;
+    seen.add(full);
+    if ((await stat(full)).size > MAX_ASSET) { warnings.push(`${rel} is larger than ${MAX_ASSET >> 20} MB and was skipped`); return; }
+    assets[rel] = await readAsset(full);
+    sources.push(full);
+    if (/\.css$/i.test(full)) for (const r of scanRefs('css', assets[rel].text)) await include(r, path.dirname(full));
+  }
+  if (html) {
+    for (const r of scanRefs('html', page)) await include(r, project.dir);
+    for (const r of scanRefs('css', page)) await include(r, project.dir);
+  }
+  if (ui) {
+    for (const js of Object.values(modules)) {
+      for (const m of js.matchAll(/["'`(]((?:\.\/)?[\w@][\w@./ -]*\.(?:png|jpe?g|gif|webp|svg|css|json|woff2?|ttf|otf|mp3|wav|ogg|mp4|glb|gltf|obj))["'`)]/g)) await include(m[1], project.dir);
     }
   }
-  await walk(project.dir);
-  sources.push(htmlPath, path.join(project.dir, 'rendrix.json'));
 
-  const bundle = {
-    format: BUNDLE_FORMAT, name: project.name, title: project.title, width: project.width, height: project.height,
-    html, modules, sourceMaps, assets, permissions: project.permissions, rendering: project.rendering,
-  };
-  return { bundle, project, warnings, sources };
+  const title = path.basename(file);
+  const bundle = { format: BUNDLE_FORMAT, name: project.name, title, width: 960, height: 640, html: page, modules, sourceMaps, assets, permissions: project.permissions };
+  return { bundle, ui, warnings, sources };
 }
 
 export async function writeBundle(bundle, outFile) {

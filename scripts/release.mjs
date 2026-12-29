@@ -5,7 +5,7 @@
 //   npm run release -- --check            verify every version token agrees (CI and the tag job)
 //
 // Bumping rewrites: root package.json, packages/cli and packages/types package.json,
-// [workspace.package] in engine/Cargo.toml, the nine rendrix-* entries in engine/Cargo.lock,
+// [workspace.package] in engine/Cargo.toml, the ten rendrix-* entries in engine/Cargo.lock,
 // `rendrix.version` in the JS prelude and the two workspace entries in bun.lock. It then
 // regenerates the website docs and commits. It never tags, pushes or publishes: the tag is
 // what starts .github/workflows/release.yml, and that is a human decision.

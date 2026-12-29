@@ -1,5 +1,9 @@
 name: release
 
+# verify -> build -> install test -> publish. Nothing is published unless every platform's binary
+# has been built, checked and installed from its packed package.
+# A manual run does everything except publish (npm publish --dry-run).
+
 on:
   push:
     tags: ['v*']
@@ -8,9 +12,95 @@ on:
 permissions:
   contents: read
 
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: always
+
 jobs:
-  runtime:
-    name: publish runtime ${{ matrix.key }}
+  verify:
+    name: versions, docs and tooling
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Every version token agrees
+        run: node scripts/release.mjs --check
+      - name: The tag matches the CLI version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          cli_version=$(node -p "require('./packages/cli/package.json').version")
+          if [ "$cli_version" != "${GITHUB_REF_NAME#v}" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match packages/cli version $cli_version"
+            exit 1
+          fi
+      - name: Docs are regenerated
+        run: node website/build-docs.mjs --check
+      - name: Tooling tests
+        run: node --test scripts/*.test.mjs
+
+  build:
+    name: build ${{ matrix.key }}
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linux is built on Ubuntu 22.04 so the binary needs no newer glibc than 2.35.
+          - key: linux-x64
+            runner: ubuntu-latest
+            container: ubuntu:22.04
+            binary: rendrix-runtime
+          - key: linux-arm64
+            runner: ubuntu-24.04-arm
+            container: ubuntu:22.04
+            binary: rendrix-runtime
+          - key: darwin-x64
+            runner: macos-15-intel
+            binary: rendrix-runtime
+          - key: darwin-arm64
+            runner: macos-15
+            binary: rendrix-runtime
+          # The C runtime is linked in: a fresh Windows has no Visual C++ redistributable.
+          - key: win32-x64
+            runner: windows-latest
+            binary: rendrix-runtime.exe
+            rustflags: -C target-feature=+crt-static
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container }}
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
+      RUSTFLAGS: ${{ matrix.rustflags }}
+    steps:
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential ca-certificates curl git pkg-config \
+            libx11-dev libxkbcommon-dev libwayland-dev libxcb1-dev libudev-dev libasound2-dev
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build runtime
+        run: cargo build --release -p rendrix-runtime --manifest-path engine/Cargo.toml
+      - name: The binary starts on the oldest supported system
+        run: node scripts/check-portability.mjs ${{ matrix.key }} engine/target/release/${{ matrix.binary }}
+      - name: Binary size budget
+        run: node scripts/check-binary-size.mjs ${{ matrix.key }} engine/target/release/${{ matrix.binary }} --summary
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runtime-${{ matrix.key }}
+          path: engine/target/release/${{ matrix.binary }}
+          if-no-files-found: error
+
+  install:
+    name: install test ${{ matrix.key }}
+    needs: build
     strategy:
       fail-fast: false
       matrix:
@@ -31,84 +121,112 @@ jobs:
             runner: windows-latest
             binary: rendrix-runtime.exe
     runs-on: ${{ matrix.runner }}
-    permissions:
-      contents: read
-      id-token: write
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          registry-url: https://registry.npmjs.org
-      - name: Check release versions
-        run: node scripts/release.mjs --check
-      - name: Install Linux build dependencies
+      - uses: actions/download-artifact@v4
+        with:
+          name: runtime-${{ matrix.key }}
+          path: runtime-bin
+      - name: Restore the executable bit
+        if: runner.os != 'Windows'
+        run: chmod 755 runtime-bin/${{ matrix.binary }}
+      - name: Install Linux run-time libraries and software Vulkan
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libx11-dev libxkbcommon-dev libwayland-dev libxcb1-dev mesa-vulkan-drivers libudev-dev libasound2-dev
-      - name: Build runtime
-        run: cargo build --release -p rendrix-runtime --manifest-path engine/Cargo.toml
-      - name: Stage runtime package
+        run: sudo apt-get update && sudo apt-get install -y libasound2t64 mesa-vulkan-drivers libvulkan1
+      # smoke-install runs on a PATH without cargo or rustc.
+      - name: Install the packed packages and use them
+        run: node scripts/smoke-install.mjs --runtime runtime-bin/${{ matrix.binary }}
+      - name: Install workspace dependencies
+        run: npm install --no-audit --no-fund --package-lock=false
+      - name: CLI tests against this binary
         shell: bash
         run: |
-          mkdir -p "packages/runtime-${{ matrix.key }}/bin"
-          cp "engine/target/release/${{ matrix.binary }}" "packages/runtime-${{ matrix.key }}/bin/${{ matrix.binary }}"
-          if [ "${{ matrix.key }}" != "win32-x64" ]; then chmod 755 "packages/runtime-${{ matrix.key }}/bin/${{ matrix.binary }}"; fi
-      - name: Publish runtime package (dry run)
-        if: github.event_name == 'workflow_dispatch'
-        working-directory: packages/runtime-${{ matrix.key }}
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish --provenance --access public --dry-run
-      - name: Publish runtime package
-        if: startsWith(github.ref, 'refs/tags/v')
-        working-directory: packages/runtime-${{ matrix.key }}
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish --provenance --access public
+          export RENDRIX_RUNTIME="$PWD/runtime-bin/${{ matrix.binary }}"
+          node --test packages/cli/test/*.test.mjs
 
-  cli:
-    name: publish @renasine-studios/rendrix
-    needs: runtime
+  clean-linux:
+    name: clean container ${{ matrix.key }}
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - key: linux-x64
+            runner: ubuntu-latest
+          - key: linux-arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: runtime-${{ matrix.key }}
+          path: runtime-bin
+      - name: Debian 12 with only Node
+        run: |
+          chmod 755 runtime-bin/rendrix-runtime
+          docker run --rm -v "$PWD:/repo" -w /repo node:22-bookworm-slim bash -euc '
+            smoke() { node scripts/smoke-install.mjs --runtime runtime-bin/rendrix-runtime --no-gpu; }
+            # Without the sound library the install must fail and say what to install.
+            if smoke > /tmp/bare.log 2>&1; then echo "expected a missing-library failure"; exit 1; fi
+            grep -q "apt-get install libasound2" /tmp/bare.log || { cat /tmp/bare.log; exit 1; }
+            apt-get update -qq && apt-get install -y -qq --no-install-recommends libasound2 fonts-dejavu-core
+            smoke'
+
+  publish:
+    name: publish to npm
+    needs: [verify, build, install, clean-linux]
     runs-on: ubuntu-latest
     permissions:
       contents: read
       id-token: write
+    env:
+      NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      DRY_RUN: ${{ startsWith(github.ref, 'refs/tags/v') && '' || '--dry-run' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           registry-url: https://registry.npmjs.org
-      - name: Every version token agrees
-        run: node scripts/release.mjs --check
-      - name: The tag matches the CLI version
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: runtime-*
+          path: artifacts
+      - name: Stage the runtime packages
+        shell: bash
+        run: |
+          for dir in artifacts/runtime-*; do
+            key="${dir#artifacts/runtime-}"
+            node scripts/stage-runtime.mjs "$key" "$dir"/rendrix-runtime*
+          done
+      # Runtime packages go first: the CLI depends on them by exact version. A version already on
+      # the registry is skipped, so a release that stopped half way can be run again.
+      - name: Publish runtime packages, then the CLI
+        shell: bash
+        run: |
+          for dir in packages/runtime-* packages/cli; do
+            name=$(node -p "require('./$dir/package.json').name")
+            version=$(node -p "require('./$dir/package.json').version")
+            if [ -n "$(npm view "$name@$version" version 2>/dev/null)" ]; then
+              echo "$name@$version is already published"
+              continue
+            fi
+            (cd "$dir" && npm publish --provenance --access public $DRY_RUN)
+          done
+      - name: Install what was published and run it
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         run: |
-          cli_version=$(node -p "require('./packages/cli/package.json').version")
-          tag_version="${GITHUB_REF_NAME#v}"
-          if [ "$cli_version" != "$tag_version" ]; then
-            echo "::error::tag v$tag_version does not match packages/cli version $cli_version"
-            exit 1
-          fi
-      - name: Docs are regenerated
-        run: node website/build-docs.mjs --check
-      - name: Install workspace dependencies
-        run: npm install --no-audit --no-fund --package-lock=false
-      - name: Install software Vulkan driver for headless tests
-        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libvulkan1
-      - name: CLI tests
-        run: node --test packages/cli/test/*.test.mjs
-      - name: npm publish (dry run)
-        if: github.event_name == 'workflow_dispatch'
-        working-directory: packages/cli
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish --provenance --access public --dry-run
-      - name: npm publish
-        if: startsWith(github.ref, 'refs/tags/v')
-        working-directory: packages/cli
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish --provenance --access public
+          version=$(node -p "require('./packages/cli/package.json').version")
+          sudo apt-get update && sudo apt-get install -y libasound2t64
+          cd "$(mktemp -d)"
+          for attempt in 1 2 3 4 5 6; do
+            npm install --no-audit --no-fund "@renasine-studios/rendrix@$version" && break
+            sleep 20
+          done
+          echo 'console.log("installed")' > ok.js
+          test "$(npx --no-install rendrix run ok.js)" = installed
