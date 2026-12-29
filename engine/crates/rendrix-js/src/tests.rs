@@ -2891,17 +2891,21 @@ fn overlapping_document_ids_do_not_share_draws_or_scene_lifetimes() {
         );
         r.engine.borrow_mut().update(0.0);
     }
+    let c_id = |r: &JsRuntime| r.engine.borrow().doc.get_element_by_id("c").unwrap();
     let id = |r: &JsRuntime| r.engine.borrow().doc.get_element_by_id("s").unwrap() as u64;
     let cpu_id = |r: &JsRuntime| r.engine.borrow().doc.get_element_by_id("s2").unwrap() as u32;
+    assert_eq!(c_id(&a), c_id(&b));
     assert_eq!(id(&a), id(&b));
     assert_eq!(cpu_id(&a), cpu_id(&b));
     let left = crate::canvas_ops::take_canvas_uploads(&a.engine.borrow());
-    assert_eq!(&left[0].rgba[..4], &[255, 0, 0, 255]);
+    let left_c = left.iter().find(|u| u.node == c_id(&a)).expect("canvas c upload");
+    assert_eq!(&left_c.rgba[..4], &[255, 0, 0, 255]);
     run(&mut a, "scene.remove(); cpuScene.remove(); RendrixScene.deleteTexture(7);");
     drop(a);
     let right = crate::canvas_ops::take_canvas_uploads(&b.engine.borrow());
-    assert_eq!(left[0].node, right[0].node);
-    assert_eq!(&right[0].rgba[..4], &[0, 0, 255, 255]);
+    let right_c = right.iter().find(|u| u.node == c_id(&b)).expect("canvas c upload");
+    assert_eq!(left_c.node, right_c.node);
+    assert_eq!(&right_c.rgba[..4], &[0, 0, 255, 255]);
     let engine = b.engine.borrow();
     let store = engine.display_list().scenes.as_ref().unwrap();
     assert_eq!(
