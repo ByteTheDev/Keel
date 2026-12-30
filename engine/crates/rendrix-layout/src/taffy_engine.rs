@@ -29,6 +29,9 @@ struct Cached {
     source_style: Arc<css::ComputedStyle>,
     kind_sig: u64,
     children: Vec<u64>,
+    /// When CSS `order` reorders children in a flex/grid container, the ordered child id list
+    /// passed to Taffy; `None` in the common case where all children have `order: 0`.
+    ordered_children: Option<Vec<u64>>,
     /// Cached parent box id (`NO_PARENT` for the root). Used to expand a dirty hint to
     /// ancestors in O(dirty x depth) instead of a whole-tree walk, and to resolve moved
     /// vs removed nodes when a parent's child list changes.
@@ -58,9 +61,12 @@ pub struct TaffyEngine {
     /// containers. Used by tests to prove collection is proportional to the change.
     pub last_collected_nodes: usize,
     /// Box id -> the border-box width the shrink-to-fit pass resolved for its
-    /// `width: fit-content` (`max(min-content, min(available, max-content))`). Layout frames
-    /// that resolve the same widths reuse the previous pass' geometry.
+    /// `width: fit-content` (`max(min-content, min(available, max-content))`).
     fit_widths: HashMap<u64, f32>,
+    /// Nodes whose Taffy style was temporarily overridden by the mixed-`calc()` second pass.
+    /// Restored to `Cached.style` before the next Pass 1 so `Cached.source_style` Arc equality
+    /// stays intact across frames.
+    calc_overridden: Vec<u64>,
     /// Number of `width: fit-content` boxes the last layout measured. Zero for documents
     /// without one, which is the common path: the pass never runs.
     pub last_fit_nodes: usize,
@@ -93,6 +99,7 @@ impl TaffyEngine {
             last_synced_nodes: 0,
             last_collected_nodes: 0,
             fit_widths: HashMap::new(),
+            calc_overridden: Vec::new(),
             last_fit_nodes: 0,
             last_sync_micros: 0,
             last_solve_micros: 0,
@@ -125,23 +132,38 @@ impl TaffyEngine {
     }
 
     /// Expand a dirty hint to every cached ancestor, in O(dirty x depth) using the cached
-    /// parent links instead of walking the whole box tree. A top-down `sync` must not skip a
-    /// subtree that contains a dirty node, otherwise a deep mutation would never be reached
-    /// (its clean ancestors would short-circuit first). The hint's ids are box-tree ids, so
-    /// generated/anonymous boxes in between are covered through the cached chain.
-    fn expand_affected(&self, dirty: &HashSet<u64>, affected: &mut IdSet) {
-        for id in dirty {
-            let mut cur = *id;
+    /// parent links instead of walking the whole box tree. Returns `true` only when every
+    /// hinted id is known to `self.nodes` and reaches `root_id`; otherwise the hint is
+    /// incomplete (e.g. a newly inserted or uncached box) and callers fall back to a full sync.
+    fn expand_affected(&self, dirty: &HashSet<u64>, root_id: u64, affected: &mut IdSet) -> bool {
+        let mut all_known = true;
+        for &id in dirty {
+            if !self.nodes.contains_key(&id) {
+                all_known = false;
+                continue;
+            }
+            let mut cur = id;
+            let mut reached_root = cur == root_id;
             loop {
                 if !affected.insert(cur) {
-                    break; // this chain was already expanded through a shared ancestor
+                    // Already expanded into an ancestor chain that reached the root.
+                    reached_root = true;
+                    break;
+                }
+                if cur == root_id {
+                    reached_root = true;
+                    break;
                 }
                 match self.nodes.get(&cur) {
                     Some(c) if c.parent != NO_PARENT => cur = c.parent,
                     _ => break,
                 }
             }
+            if !reached_root {
+                all_known = false;
+            }
         }
+        all_known && affected.contains(&root_id)
     }
 
     /// Remove a cached subtree: the Taffy nodes, the cache entries and the collected
@@ -156,6 +178,7 @@ impl TaffyEngine {
             if let Some(c) = self.nodes.remove(&id) {
                 let _ = self.tree.remove(c.node);
                 out.boxes.remove(&id);
+                self.fit_widths.remove(&id);
                 stack.extend(c.children.iter().copied());
             }
         }
@@ -201,12 +224,15 @@ impl TaffyEngine {
             if let Some(c) = self.nodes.get_mut(&n.id) {
                 let same_children = c.children.len() == n.children.len()
                     && c.children.iter().zip(n.children.iter()).all(|(a, b)| *a == b.id);
-                if same_children && Arc::ptr_eq(&c.source_style, &n.style) && c.kind_sig == Self::kind_signature(&n.kind) {
+                if c.parent == parent_id
+                    && same_children
+                    && Arc::ptr_eq(&c.source_style, &n.style)
+                    && c.kind_sig == Self::kind_signature(&n.kind)
+                {
                     // Mark only this node as visited: its cached child lists are exact (they
                     // matched the live tree), so descendants can only become stale through a
                     // future re-sync of this node, which re-diffs the child list.
                     c.seen_epoch = self.epoch;
-                    c.parent = parent_id;
                     return c.node;
                 }
             }
@@ -220,13 +246,6 @@ impl TaffyEngine {
             LayoutKind::Text(c) => Some(Ctx::Text(c.clone())),
             LayoutKind::Replaced { width, height } => Some(Ctx::Replaced(*width, *height)),
         };
-        // A dirty parent only forces its children through the full path when the parent's
-        // grid-template-areas changed: `parent_areas` is the one parent-derived input to a
-        // child's `to_taffy` conversion (a named `grid-area` resolves against it), and the
-        // fast path compares everything else exactly (children ids, source Arc, kind). A
-        // plain child-list or style change needs no forcing — surviving children keep their
-        // identities, new nodes have no cache entry and always take the full path, and the
-        // parent's re-solve reassigns positions without touching the children's styles.
         let areas_changed = match self.nodes.get(&n.id) {
             Some(c) => c.source_style.grid_template_areas != n.style.grid_template_areas || col_stretch(&c.source_style) != col_stretch(&n.style),
             None => true,
@@ -239,10 +258,28 @@ impl TaffyEngine {
         let base = tmp.len();
         // This node's areas are the containing-block areas for its children.
         let my_areas = if n.style.grid_template_areas.is_empty() { None } else { Some(&n.style.grid_template_areas) };
-        for c in &n.children {
-            let id = self.sync(c, n.id, my_areas, col_stretch(&n.style), stats, tmp, dirtied, dropped, dirty, affected, force_children);
-            tmp.push(id);
-        }
+        let use_order = matches!(
+            n.style.display,
+            css::Display::Flex | css::Display::InlineFlex | css::Display::Grid | css::Display::InlineGrid
+        ) && n.children.iter().any(|c| c.style.order != 0);
+        let ordered_ids: Option<Vec<u64>> = if use_order {
+            let mut idxs: Vec<usize> = (0..n.children.len()).collect();
+            idxs.sort_by_key(|&i| n.children[i].style.order);
+            let mut ids = Vec::with_capacity(idxs.len());
+            for i in idxs {
+                let c = &n.children[i];
+                let id = self.sync(c, n.id, my_areas, col_stretch(&n.style), stats, tmp, dirtied, dropped, dirty, affected, force_children);
+                tmp.push(id);
+                ids.push(c.id);
+            }
+            Some(ids)
+        } else {
+            for c in &n.children {
+                let id = self.sync(c, n.id, my_areas, col_stretch(&n.style), stats, tmp, dirtied, dropped, dirty, affected, force_children);
+                tmp.push(id);
+            }
+            None
+        };
 
         if let Some(c) = self.nodes.get_mut(&n.id) {
             c.seen_epoch = self.epoch;
@@ -270,18 +307,22 @@ impl TaffyEngine {
                 // so an identical measured box means the subtree is a deterministic replay.
                 dirtied.push((n.id, false));
             }
-            // P5: compare child identity in place; only allocate the stored vec on change.
-            let same_children =
+            // P5: compare child identity (and CSS `order` permutation) in place; only allocate on change.
+            let same_dom_children =
                 c.children.len() == n.children.len() && c.children.iter().zip(n.children.iter()).all(|(a, b)| *a == b.id);
-            if !same_children {
-                let new_ids: Vec<u64> = n.children.iter().map(|c| c.id).collect();
-                // Ids that left this parent's child list are removal candidates; a candidate
-                // visited elsewhere this frame is a moved node and survives (resolve_drops).
-                for gone in dropped_children(&c.children, &new_ids) {
-                    dropped.push(gone);
+            let same_order = c.ordered_children == ordered_ids;
+            if !same_dom_children || !same_order {
+                if !same_dom_children {
+                    let new_ids: Vec<u64> = n.children.iter().map(|c| c.id).collect();
+                    // Ids that left this parent's child list are removal candidates; a candidate
+                    // visited elsewhere this frame is a moved node and survives (resolve_drops).
+                    for gone in dropped_children(&c.children, &new_ids) {
+                        dropped.push(gone);
+                    }
+                    c.children = new_ids;
                 }
+                c.ordered_children = ordered_ids;
                 self.tree.set_children(c.node, &tmp[base..]).unwrap();
-                c.children = new_ids;
                 stats.1 += 1;
                 // set_children clears this node's cache: its content re-flows next compute,
                 // and the child order itself is a layout input for position assignment.
@@ -309,6 +350,7 @@ impl TaffyEngine {
                     source_style: n.style.clone(),
                     kind_sig,
                     children: n.children.iter().map(|c| c.id).collect(),
+                    ordered_children: ordered_ids,
                     parent: parent_id,
                     seen_epoch: self.epoch,
                 },
@@ -342,9 +384,33 @@ impl TaffyEngine {
             if prev_root != root.id {
                 self.remove_cached_subtree(prev_root, out);
                 self.fit_widths.clear();
+                self.calc_overridden.clear();
             }
         }
         self.root_id = Some(root.id);
+
+        // Restore any nodes overridden by the previous frame's `calc()` or `fit-content` pass
+        // back to their Pass-1 `Cached.style` so Pass 1 measures true available widths and
+        // `fit-content -> auto` transitions never leave stale pinned px widths in Taffy.
+        let mut restored_dirtied: Vec<(u64, bool)> = Vec::new();
+        if !self.calc_overridden.is_empty() {
+            for id in self.calc_overridden.drain(..) {
+                if let Some(c) = self.nodes.get(&id) {
+                    let _ = self.tree.set_style(c.node, c.style.clone());
+                    restored_dirtied.push((id, true));
+                }
+            }
+        }
+        if !self.fit_widths.is_empty() {
+            let prev_fits: Vec<u64> = self.fit_widths.keys().copied().collect();
+            self.fit_widths.clear();
+            for id in prev_fits {
+                if let Some(c) = self.nodes.get(&id) {
+                    let _ = self.tree.set_style(c.node, c.style.clone());
+                    restored_dirtied.push((id, true));
+                }
+            }
+        }
 
         // An empty hint means "no information" (e.g. a viewport-only resize where restyle was
         // skipped). Treat it as no hint so the root is never skipped — skipping the root would
@@ -352,20 +418,17 @@ impl TaffyEngine {
         let dirty = dirty.filter(|d| !d.is_empty());
         // Expand dirty box ids to every ancestor so `sync` can always reach a changed node.
         let mut affected = IdSet::default();
-        if let Some(d) = dirty {
-            self.expand_affected(d, &mut affected);
-        }
-        // If none of the hinted ids are known to this tree, the hint is unusable — never skip
-        // the root in that case, or a real change elsewhere could go unnoticed.
-        let dirty = if affected.is_empty() { None } else { dirty };
+        let all_known = if let Some(d) = dirty {
+            self.expand_affected(d, root.id, &mut affected)
+        } else {
+            false
+        };
+        // If any hinted id is unknown to this tree, the hint cannot safely skip subtrees.
+        let dirty = if all_known { dirty } else { None };
 
         let mut stats = (0usize, 0usize);
         let mut tmp = Vec::new();
-        // (P5: one reused allocation per layout instead of two vecs per node.) `dirtied`
-        // accumulates `(box id, inputs_changed)` for every node whose Taffy cache was
-        // cleared (style/children/kind change or brand-new node); `dropped` accumulates
-        // child ids that left a re-synced parent.
-        let mut dirtied: Vec<(u64, bool)> = Vec::new();
+        let mut dirtied: Vec<(u64, bool)> = restored_dirtied;
         let mut dropped = Vec::new();
         let mut timer = std::time::Instant::now();
         let root_node = self.sync(root, NO_PARENT, None, false, &mut stats, &mut tmp, &mut dirtied, &mut dropped, dirty, &affected, false);
@@ -385,41 +448,41 @@ impl TaffyEngine {
         self.last_collect_micros = timer.elapsed().as_micros() as u64;
 
         // Mixed calc(): the first pass approximated Calc as its percent part to obtain
-        // containing-block sizes; resolve to px and lay out again for exact geometry.
-        let mut calc_root: Option<LayoutNode> = None;
-        let mut tree_root = root_node;
+        // containing-block sizes. Resolve only the calc-bearing nodes in place without cloning
+        // the LayoutNode tree or clobbering `Cached.source_style`, preserving Arc caching.
         if self.calc_hint.unwrap_or_else(|| has_calc_in_tree(root)) {
-            let resolved = resolve_tree_calcs(root, viewport.0, viewport.1, &out.boxes);
-            // The resolved tree has fresh style Arcs, so the dirty hint no longer applies.
-            let mut dirtied2: Vec<(u64, bool)> = Vec::new();
-            let mut dropped2 = Vec::new();
-            // The resolved tree has fresh style Arcs and grid contexts on every node, so the
-            // dirty hint is meaningless for it: fall back to a forced, full second sync pass.
-            let empty = IdSet::default();
-            let root_node2 = self.sync(&resolved, NO_PARENT, None, false, &mut stats, &mut tmp, &mut dirtied2, &mut dropped2, None, &empty, true);
-            self.resolve_drops(&dropped2, out);
-            compute_with_measure(&mut self.tree, root_node2, avail, measurer);
-            // Geometry changed tree-wide: always do a full collect for the second pass.
-            out.boxes.clear();
-            let mut all = 0usize;
-            collect_full(&self.tree, &resolved, &self.nodes, out, &mut all);
-            self.last_collected_nodes = all;
-            tree_root = root_node2;
-            calc_root = Some(resolved);
+            let mut calc_applied = false;
+            self.apply_tree_calcs(
+                root,
+                viewport.0,
+                viewport.1,
+                viewport.0,
+                viewport.1,
+                None,
+                false,
+                css::FlexDirection::Row,
+                &out.boxes,
+                &mut calc_applied,
+            );
+            if calc_applied {
+                compute_with_measure(&mut self.tree, root_node, avail, measurer);
+                out.boxes.clear();
+                let mut all = 0usize;
+                collect_full(&self.tree, root, &self.nodes, out, &mut all);
+                self.last_collected_nodes = all;
+            }
         }
 
         // `width: fit-content`: shrink the box to `max(min-content, min(available, max-content))`.
-        // The pass measures each such box (two subtree layouts), pins the resolved width as a
-        // px size and re-lays the tree out only when a width moved, so a frame that resolves
-        // the same widths pays for the measurement and nothing else.
-        let tree = calc_root.as_ref().unwrap_or(root);
-        let fit_ids = fit_content_boxes(tree, &self.nodes);
+        // Because `measure_extent` temporarily re-solves each subtree at MinContent, we always
+        // re-solve and re-collect after pinning so no MinContent child layout survives.
+        let fit_ids = fit_content_boxes(root, &self.nodes);
         self.last_fit_nodes = fit_ids.len();
         if !fit_ids.is_empty() && self.resolve_fit_content(&fit_ids, measurer) {
-            compute_with_measure(&mut self.tree, tree_root, avail, measurer);
+            compute_with_measure(&mut self.tree, root_node, avail, measurer);
             out.boxes.clear();
             let mut all = 0usize;
-            collect_full(&self.tree, tree, &self.nodes, out, &mut all);
+            collect_full(&self.tree, root, &self.nodes, out, &mut all);
             self.last_collected_nodes = all;
         }
 
@@ -427,29 +490,13 @@ impl TaffyEngine {
         self.last_restyled_nodes = stats.1;
     }
 
-    /// Incremental collect: re-read geometry only for the nodes Taffy re-solved this frame.
-    ///
-    /// `dirtied` carries `(id, inputs_changed)` pairs from the sync: `inputs_changed` marks a
-    /// style/children/new-node change — such a node can reassign its children's positions even
-    /// when its own box geometry is identical (`justify-content` moving siblings), so it always
-    /// counts as changed. A re-measured node (new text) counts as changed only when its
-    /// measured box actually differs. The changed set expands to cached ancestors (their
-    /// Taffy caches were cleared too) plus the root, which `compute_root_layout` re-solves
-    /// unconditionally.
-    ///
-    /// Walking descends with a compare-and-stop rule: a child whose geometry is byte-identical
-    /// to the previous frame cannot have re-solved descendants (its re-solve inputs — available
-    /// space and known dimensions — are derived from its own unchanged box), so the subtree is
-    /// carried forward as-is; the direct children of a must node are always re-read once
-    /// because a re-solve can reassign their positions even when their sizes do not change.
-    /// Ids missing from `out` are always re-read, so a caller with an empty result degrades
-    /// to a full collect.
     fn collect_touched(&mut self, dirtied: &[(u64, bool)], out: &mut LayoutResult) {
         let mut must: IdSet = IdSet::with_capacity_and_hasher(dirtied.len().saturating_mul(2) + 1, Default::default());
         if let Some(root) = self.root_id {
             must.insert(root);
         }
         let mut visited: IdSet = IdSet::with_capacity_and_hasher(must.len().saturating_mul(4) + 8, Default::default());
+        let mut descended: IdSet = IdSet::with_capacity_and_hasher(must.len().saturating_mul(2) + 8, Default::default());
         let mut collected = 0usize;
         // Read every dirtied node first (they were re-solved, so their caches are gone).
         for &(id, inputs_changed) in dirtied {
@@ -466,10 +513,10 @@ impl TaffyEngine {
                 }
             }
         }
-        // One node can be reachable from several `must` roots (a chain node is both an
-        // ancestor of a changed node and a walk root itself); read each box at most once.
-        for id in &must {
-            self.collect_node(*id, &must, &mut visited, out, &mut collected);
+        // `must` is upward-closed to `root`: descend once from `root`, visiting and descending
+        // each node at most once (eliminating O(N * depth) / O(N^2) redundant child walks).
+        if let Some(root) = self.root_id {
+            self.collect_node(root, &must, &mut visited, &mut descended, out, &mut collected);
         }
         self.last_collected_nodes = collected;
     }
@@ -495,31 +542,32 @@ impl TaffyEngine {
         id: u64,
         must: &IdSet,
         visited: &mut IdSet,
+        descended: &mut IdSet,
         out: &mut LayoutResult,
         collected: &mut usize,
     ) {
         let Some(c) = self.nodes.get(&id) else { return };
-        if !visited.insert(id) {
-            // Read once per frame. A `must` node that the pre-pass already read still has
-            // to descend: its re-solve may have reassigned its children's positions.
-            if must.contains(&id) {
-                for child in &c.children {
-                    self.collect_node(*child, must, visited, out, collected);
-                }
-            }
-            return;
-        }
-        let l = self.tree.layout(c.node).unwrap();
-        let b = box_layout_of(l);
-        *collected += 1;
-        let carried_identical = out.boxes.get(&id).is_some_and(|prev| *prev == b);
-        out.boxes.insert(id, b);
-        if carried_identical && !must.contains(&id) {
+        let is_must = must.contains(&id);
+        let carried_identical = if visited.insert(id) {
+            let l = self.tree.layout(c.node).unwrap();
+            let b = box_layout_of(l);
+            *collected += 1;
+            let same = out.boxes.get(&id).is_some_and(|prev| *prev == b);
+            out.boxes.insert(id, b);
+            same
+        } else {
+            // Already read in the pre-pass; only descend if it is a `must` node.
+            !is_must
+        };
+        if carried_identical && !is_must {
             // Geometry identical and the node never re-solved: its subtree cannot have moved.
             return;
         }
+        if !descended.insert(id) {
+            return;
+        }
         for child in &c.children {
-            self.collect_node(*child, must, visited, out, collected);
+            self.collect_node(*child, must, visited, descended, out, collected);
         }
     }
 }
@@ -638,37 +686,70 @@ fn collect_full(tree: &TaffyTree<Ctx>, n: &LayoutNode, nodes: &IdMap<Cached>, ou
 }
 
 fn compute_with_measure(tree: &mut TaffyTree<Ctx>, root_node: NodeId, avail: Size<AvailableSpace>, measurer: &mut dyn TextMeasurer) {
-    tree.compute_layout_with_measure(root_node, avail, |known, available, _id, ctx, _style| match ctx {
+    tree.compute_layout_with_measure(root_node, avail, |known, available, _id, ctx, style| match ctx {
         None => Size::ZERO,
         Some(Ctx::Replaced(w, h)) => {
             let (iw, ih) = (*w, *h);
-            match (known.width, known.height) {
-                (Some(w), Some(h)) => Size { width: w, height: h },
-                (Some(w), None) => Size { width: w, height: if iw > 0.0 { w * ih / iw } else { ih } },
-                (None, Some(h)) => Size { width: if ih > 0.0 { h * iw / ih } else { iw }, height: h },
-                (None, None) => Size { width: iw, height: ih },
+            // `available` is the content-box constraint (already inset by padding/border and
+            // clamped to min/max). `known` is `Size::NONE` during `RunMode::PerformLayout`, so
+            // check `style.size` to preserve intrinsic aspect ratio in both RunModes.
+            let def_w = !style.size.width.is_auto() || known.width.is_some();
+            let def_h = !style.size.height.is_auto() || known.height.is_some();
+            let avail_w = match available.width {
+                AvailableSpace::Definite(v) => Some(v.max(0.0)),
+                _ => None,
+            };
+            let avail_h = match available.height {
+                AvailableSpace::Definite(v) => Some(v.max(0.0)),
+                _ => None,
+            };
+            match (def_w, def_h) {
+                (true, true) => Size {
+                    width: avail_w.or(known.width).unwrap_or(iw),
+                    height: avail_h.or(known.height).unwrap_or(ih),
+                },
+                (true, false) => {
+                    let w = avail_w.or(known.width).unwrap_or(iw);
+                    Size { width: w, height: if iw > 0.0 { w * ih / iw } else { ih } }
+                }
+                (false, true) => {
+                    let h = avail_h.or(known.height).unwrap_or(ih);
+                    Size { width: if ih > 0.0 { h * iw / ih } else { iw }, height: h }
+                }
+                (false, false) => {
+                    let (mut rw, mut rh) = (iw, ih);
+                    if !style.max_size.width.is_auto() {
+                        if let Some(mw) = avail_w {
+                            if rw > mw && rw > 0.0 {
+                                rh = rh * mw / rw;
+                                rw = mw;
+                            }
+                        }
+                    }
+                    if !style.max_size.height.is_auto() {
+                        if let Some(mh) = avail_h {
+                            if rh > mh && rh > 0.0 {
+                                rw = rw * mh / rh;
+                                rh = mh;
+                            }
+                        }
+                    }
+                    Size { width: rw, height: rh }
+                }
             }
         }
         Some(Ctx::Text(content)) if content.container.writing_mode.is_vertical() => {
-            // Vertical text: the inline axis is the physical height, so the constraint and the
-            // answer are transposed (see `TextMeasurer::measure`). The element's own `height`
-            // is its inline size; without one the content takes its max-content length. The
-            // block axis (the width here) is the columns, so a definite width still wins.
-            let max_inline = content
-                .container
-                .height
-                .px()
-                .or(known.height)
-                .or(match available.height {
-                    AvailableSpace::Definite(h) if h > 0.0 => Some(h),
-                    AvailableSpace::MinContent => Some(0.0),
-                    _ => None,
-                });
+            // Vertical text: the inline axis is the physical height (`available.height` is the
+            // content-box constraint when `height`/`max-height` is definite; without one, Taffy's
+            // horizontal-flow parent may pass a definite height that shouldn't force wrapping).
+            let constrained = !style.size.height.is_auto() || !style.max_size.height.is_auto();
+            let max_inline = match available.height {
+                AvailableSpace::Definite(h) if constrained => Some(h.max(0.0)),
+                AvailableSpace::MinContent => Some(0.0),
+                _ => None,
+            };
             let (block, inline) = measurer.measure(content, max_inline);
-            // A declared width is the block size the author asked for; without one the box is
-            // as wide as its columns, not as wide as the containing block.
-            let width = if content.container.width.is_definite() { known.width.unwrap_or(block) } else { block };
-            Size { width, height: known.height.unwrap_or(inline) }
+            Size { width: block, height: inline }
         }
         Some(Ctx::Text(content)) => {
             // `available.width` is already the content-box constraint (Taffy subtracts this leaf's
@@ -727,13 +808,8 @@ impl TaffyEngine {
             let _ = self.tree.set_style(node, style.clone());
             let max_content = self.measure_extent(node, AvailableSpace::MaxContent, measurer);
             let min_content = self.measure_extent(node, AvailableSpace::MinContent, measurer);
-            // `fit-content(L)` swaps the available width for `L` (percentages of the space the box filled).
-            let cap = match limit {
-                Some(Dim::Px(p)) => p,
-                Some(Dim::Percent(q)) => available * q / 100.0,
-                Some(Dim::Calc(q, p)) => available * q / 100.0 + p,
-                _ => available,
-            };
+            // `fit-content(L)` swaps the available width for `L` (including `calc()` / `clamp()`).
+            let cap = limit.and_then(|l| l.resolve(available)).unwrap_or(available).max(0.0);
             // `size.width` is the content box under `content-box` sizing.
             let extra = if style.box_sizing == BoxSizing::ContentBox {
                 padding.left + padding.right + border.left + border.right
@@ -745,9 +821,9 @@ impl TaffyEngine {
             let target = min_content.max(cap.min(max_content));
             style.size.width = Dimension::length((target - extra).max(0.0));
             let _ = self.tree.set_style(node, style);
-            if self.fit_widths.insert(id, target) != Some(target) {
-                changed = true;
-            }
+            self.fit_widths.insert(id, target);
+            // `measure_extent` solved subtrees at MinContent, so always re-solve cleanly.
+            changed = true;
         }
         changed
     }
@@ -777,6 +853,8 @@ pub fn has_calc_in_style(s: &css::ComputedStyle) -> bool {
         || any(&s.inset)
         || tracks_have_calc(&s.grid_template_columns)
         || tracks_have_calc(&s.grid_template_rows)
+        || s.grid_auto_columns.iter().any(|t| t.has_calc())
+        || s.grid_auto_rows.iter().any(|t| t.has_calc())
 }
 
 fn tracks_have_calc(items: &[TrackItem]) -> bool {
@@ -811,36 +889,61 @@ fn has_calc_in_tree(n: &LayoutNode) -> bool {
     n.children.iter().any(has_calc_in_tree)
 }
 
-fn resolve_calc_dim(d: Dim, basis: f32) -> Dim {
-    match d {
-        Dim::Calc(p, px) => Dim::Px(basis * p / 100.0 + px),
-        Dim::Clamp(..) | Dim::Blend(..) => Dim::Px(d.resolve(basis).unwrap_or(0.0)),
-        d => d,
-    }
+fn resolve_calc_dim(d: Dim, basis: f32, non_neg: bool) -> Dim {
+    let v = match d {
+        Dim::Calc(p, px) => basis * p / 100.0 + px,
+        Dim::Clamp(..) | Dim::Blend(..) => d.resolve(basis).unwrap_or(0.0),
+        d => return d,
+    };
+    Dim::Px(if non_neg { v.max(0.0) } else { v })
 }
 
 /// Replace layout-relevant `Calc` dims with px resolved against the containing block.
-/// Horizontal dims resolve against `parent_w`, vertical against `parent_h`;
-/// margin/padding resolve against the width per CSS.
-fn resolve_style_calcs(s: &css::ComputedStyle, parent_w: f32, parent_h: f32) -> css::ComputedStyle {
+/// Horizontal dims resolve against `parent_w`, vertical against `parent_h`,
+/// margin/padding against `parent_w`, `flex-basis` against the parent's main axis,
+/// and `row-gap`/`column-gap` against the container's own content box (`my_h`/`my_w`).
+fn resolve_style_calcs(
+    s: &css::ComputedStyle,
+    parent_w: f32,
+    parent_h: f32,
+    my_w: f32,
+    my_h: f32,
+    parent_flex_dir: css::FlexDirection,
+) -> css::ComputedStyle {
     let mut out = s.clone();
-    out.width = resolve_calc_dim(s.width, parent_w);
-    out.min_width = resolve_calc_dim(s.min_width, parent_w);
-    out.max_width = resolve_calc_dim(s.max_width, parent_w);
-    out.height = resolve_calc_dim(s.height, parent_h);
-    out.min_height = resolve_calc_dim(s.min_height, parent_h);
-    out.max_height = resolve_calc_dim(s.max_height, parent_h);
-    out.flex_basis = resolve_calc_dim(s.flex_basis, parent_w);
+    out.width = resolve_calc_dim(s.width, parent_w, true);
+    out.min_width = resolve_calc_dim(s.min_width, parent_w, true);
+    out.max_width = resolve_calc_dim(s.max_width, parent_w, true);
+    out.height = resolve_calc_dim(s.height, parent_h, true);
+    out.min_height = resolve_calc_dim(s.min_height, parent_h, true);
+    out.max_height = resolve_calc_dim(s.max_height, parent_h, true);
+    let flex_basis_ref = match parent_flex_dir {
+        css::FlexDirection::Column | css::FlexDirection::ColumnReverse => parent_h,
+        css::FlexDirection::Row | css::FlexDirection::RowReverse => parent_w,
+    };
+    out.flex_basis = resolve_calc_dim(s.flex_basis, flex_basis_ref, true);
     for i in 0..4 {
-        out.margin[i] = resolve_calc_dim(s.margin[i], parent_w);
-        out.padding[i] = resolve_calc_dim(s.padding[i], parent_w);
+        out.margin[i] = resolve_calc_dim(s.margin[i], parent_w, false);
+        out.padding[i] = resolve_calc_dim(s.padding[i], parent_w, true);
     }
-    out.inset[0] = resolve_calc_dim(s.inset[0], parent_h);
-    out.inset[2] = resolve_calc_dim(s.inset[2], parent_h);
-    out.inset[1] = resolve_calc_dim(s.inset[1], parent_w);
-    out.inset[3] = resolve_calc_dim(s.inset[3], parent_w);
-    out.row_gap = resolve_calc_dim(s.row_gap, parent_h);
-    out.column_gap = resolve_calc_dim(s.column_gap, parent_w);
+    out.inset[0] = resolve_calc_dim(s.inset[0], parent_h, false);
+    out.inset[2] = resolve_calc_dim(s.inset[2], parent_h, false);
+    out.inset[1] = resolve_calc_dim(s.inset[1], parent_w, false);
+    out.inset[3] = resolve_calc_dim(s.inset[3], parent_w, false);
+    out.row_gap = resolve_calc_dim(s.row_gap, my_h, true);
+    out.column_gap = resolve_calc_dim(s.column_gap, my_w, true);
+    if tracks_have_calc(&s.grid_template_columns) {
+        out.grid_template_columns = resolve_tracks(&s.grid_template_columns, my_w);
+    }
+    if tracks_have_calc(&s.grid_template_rows) {
+        out.grid_template_rows = resolve_tracks(&s.grid_template_rows, my_h);
+    }
+    if s.grid_auto_columns.iter().any(|t| t.has_calc()) {
+        out.grid_auto_columns = s.grid_auto_columns.iter().map(|t| resolve_track(t, my_w)).collect();
+    }
+    if s.grid_auto_rows.iter().any(|t| t.has_calc()) {
+        out.grid_auto_rows = s.grid_auto_rows.iter().map(|t| resolve_track(t, my_h)).collect();
+    }
     out
 }
 
@@ -850,19 +953,73 @@ fn content_box_size(b: &BoxLayout) -> (f32, f32) {
     (w, h)
 }
 
-fn resolve_tree_calcs(n: &LayoutNode, parent_w: f32, parent_h: f32, boxes: &IdMap<BoxLayout>) -> LayoutNode {
-    let (my_w, my_h) = boxes.get(&n.id).map(content_box_size).unwrap_or((parent_w, parent_h));
-    let mut resolved = resolve_style_calcs(&n.style, parent_w, parent_h);
-    // A grid's own tracks resolve against its content box, not its containing block.
-    if tracks_have_calc(&n.style.grid_template_columns) {
-        resolved.grid_template_columns = resolve_tracks(&n.style.grid_template_columns, my_w);
+fn padding_box_size(b: &BoxLayout) -> (f32, f32) {
+    let w = (b.width - b.border[1] - b.border[3]).max(0.0);
+    let h = (b.height - b.border[0] - b.border[2]).max(0.0);
+    (w, h)
+}
+
+impl TaffyEngine {
+    #[allow(clippy::too_many_arguments)]
+    fn apply_tree_calcs(
+        &mut self,
+        n: &LayoutNode,
+        parent_content_w: f32,
+        parent_content_h: f32,
+        parent_pad_w: f32,
+        parent_pad_h: f32,
+        parent_areas: Option<&Vec<Vec<String>>>,
+        parent_col_stretch: bool,
+        parent_flex_dir: css::FlexDirection,
+        boxes: &IdMap<BoxLayout>,
+        applied: &mut bool,
+    ) {
+        let is_oof = matches!(n.style.position, css::Position::Absolute | css::Position::Fixed);
+        let (cb_w, cb_h) = if is_oof { (parent_pad_w, parent_pad_h) } else { (parent_content_w, parent_content_h) };
+        let (mut my_cw, mut my_ch) = boxes.get(&n.id).map(content_box_size).unwrap_or((cb_w, cb_h));
+        let (mut my_pw, mut my_ph) = boxes.get(&n.id).map(padding_box_size).unwrap_or((cb_w, cb_h));
+        if has_calc_in_style(&n.style) {
+            let resolved = resolve_style_calcs(&n.style, cb_w, cb_h, my_cw, my_ch, parent_flex_dir);
+            if let Some(c) = self.nodes.get(&n.id) {
+                let st = to_taffy_in(&resolved, &n.kind, parent_areas, parent_col_stretch);
+                let _ = self.tree.set_style(c.node, st);
+                self.calc_overridden.push(n.id);
+                *applied = true;
+            }
+            // If this node's own width/height resolved to a definite px value, pass that to
+            // children so nested `calc()` resolves against the resolved parent size.
+            if let Some(b) = boxes.get(&n.id) {
+                if let Dim::Px(w) = resolved.width {
+                    let bh = b.border[1] + b.border[3];
+                    let ph = b.padding[1] + b.padding[3];
+                    if resolved.box_sizing == css::BoxSizing::BorderBox {
+                        my_pw = (w - bh).max(0.0);
+                        my_cw = (w - bh - ph).max(0.0);
+                    } else {
+                        my_cw = w.max(0.0);
+                        my_pw = (w + ph).max(0.0);
+                    }
+                }
+                if let Dim::Px(h) = resolved.height {
+                    let bv = b.border[0] + b.border[2];
+                    let pv = b.padding[0] + b.padding[2];
+                    if resolved.box_sizing == css::BoxSizing::BorderBox {
+                        my_ph = (h - bv).max(0.0);
+                        my_ch = (h - bv - pv).max(0.0);
+                    } else {
+                        my_ch = h.max(0.0);
+                        my_ph = (h + pv).max(0.0);
+                    }
+                }
+            }
+        }
+        let my_areas = if n.style.grid_template_areas.is_empty() { None } else { Some(&n.style.grid_template_areas) };
+        let my_stretch = col_stretch(&n.style);
+        let my_flex_dir = n.style.flex_direction;
+        for c in &n.children {
+            self.apply_tree_calcs(c, my_cw, my_ch, my_pw, my_ph, my_areas, my_stretch, my_flex_dir, boxes, applied);
+        }
     }
-    if tracks_have_calc(&n.style.grid_template_rows) {
-        resolved.grid_template_rows = resolve_tracks(&n.style.grid_template_rows, my_h);
-    }
-    let style = std::sync::Arc::new(resolved);
-    let children = n.children.iter().map(|c| resolve_tree_calcs(c, my_w, my_h, boxes)).collect();
-    LayoutNode { id: n.id, style, kind: n.kind.clone(), children }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -902,12 +1059,12 @@ fn grid_areas_for_taffy(areas: &[Vec<String>]) -> Vec<GridTemplateArea<String>> 
             bounds
                 .entry(name.as_str())
                 .and_modify(|b| {
-                    b.0 = b.0.min(r as u16);
-                    b.1 = b.1.max(r as u16 + 1);
-                    b.2 = b.2.min(c as u16);
-                    b.3 = b.3.max(c as u16 + 1);
+                    b.0 = b.0.min((r as u16).saturating_add(1));
+                    b.1 = b.1.max((r as u16).saturating_add(2));
+                    b.2 = b.2.min((c as u16).saturating_add(1));
+                    b.3 = b.3.max((c as u16).saturating_add(2));
                 })
-                .or_insert((r as u16, r as u16 + 1, c as u16, c as u16 + 1));
+                .or_insert(((r as u16).saturating_add(1), (r as u16).saturating_add(2), (c as u16).saturating_add(1), (c as u16).saturating_add(2)));
         }
     }
     bounds.into_iter().map(|(name, (rs, re, cs, ce))| GridTemplateArea { name: name.to_string(), row_start: rs, row_end: re, column_start: cs, column_end: ce }).collect()
@@ -1089,20 +1246,20 @@ pub(crate) fn to_taffy_in(s: &css::ComputedStyle, kind: &LayoutKind, parent_area
             css::Position::Absolute | css::Position::Fixed => Position::Absolute,
             _ => Position::Relative,
         },
-        // `position: sticky` lays out at its static position: the insets are thresholds
-        // applied as a paint-time clamp in the nearest scrollport (see `sticky_rect`),
-        // not relative offsets. Zeroing them here keeps Taffy from shifting the box.
-        inset: if matches!(s.position, css::Position::Sticky) {
+        // `position: static` ignores insets (CSS Positioned Layout §2), and `position: sticky`
+        // lays out at its static position with insets applied at paint time.
+        inset: if matches!(s.position, css::Position::Static | css::Position::Sticky) {
             Rect { top: lpa(Dim::Auto), right: lpa(Dim::Auto), bottom: lpa(Dim::Auto), left: lpa(Dim::Auto) }
         } else {
             Rect { top: lpa(s.inset[0]), right: lpa(s.inset[1]), bottom: lpa(s.inset[2]), left: lpa(s.inset[3]) }
         },
         size: Size {
             // Taffy 0.9 does not derive the main size of a stretched item from its aspect ratio
-            // in a column flexbox, so it collapses to its content. A stretched item is exactly as
-            // wide as the line, so say so and let the ratio give the height.
+            // in a column flexbox, so it collapses to its content. A stretched in-flow item is
+            // exactly as wide as the line, so say so and let the ratio give the height.
             width: if parent_col_stretch
-                && s.aspect_ratio.is_some()
+                && !matches!(s.position, css::Position::Absolute | css::Position::Fixed)
+                && s.aspect_ratio.is_some_and(|r| r.is_finite() && r > 0.0)
                 && matches!(s.width, Dim::Auto)
                 && matches!(s.height, Dim::Auto)
                 && matches!(s.align_self, css::Align::Auto | css::Align::Stretch | css::Align::Normal)
@@ -1117,7 +1274,7 @@ pub(crate) fn to_taffy_in(s: &css::ComputedStyle, kind: &LayoutKind, parent_area
         },
         min_size: Size { width: dim(s.min_width), height: dim(s.min_height) },
         max_size: Size { width: dim(s.max_width), height: dim(s.max_height) },
-        aspect_ratio: s.aspect_ratio,
+        aspect_ratio: s.aspect_ratio.filter(|r| r.is_finite() && *r > 0.0),
         margin: Rect { top: lpa(s.margin[0]), right: lpa(s.margin[1]), bottom: lpa(s.margin[2]), left: lpa(s.margin[3]) },
         padding: Rect { top: lp(s.padding[0]), right: lp(s.padding[1]), bottom: lp(s.padding[2]), left: lp(s.padding[3]) },
         border: Rect {
@@ -2081,6 +2238,55 @@ mod tests {
         let empty_dirty = HashSet::new();
         let inc = e.layout_incremental(&root, (800.0, 600.0), &mut FixedText, Some(&prev), Some(&empty_dirty));
         assert_eq!(inc.boxes, full.boxes, "calc trees re-collect fully in the second pass");
+    }
+
+    #[test]
+    fn flex_order_reorders_visual_positions() {
+        let root = node(
+            1,
+            &[("display", "flex"), ("width", "300px")],
+            vec![
+                node(2, &[("width", "100px"), ("height", "20px"), ("order", "2")], vec![]),
+                node(3, &[("width", "100px"), ("height", "20px"), ("order", "-1")], vec![]),
+                node(4, &[("width", "100px"), ("height", "20px"), ("order", "0")], vec![]),
+            ],
+        );
+        let res = TaffyEngine::new().layout(&root, (800.0, 600.0), &mut FixedText);
+        assert_eq!(res.boxes[&3].x, 0.0);
+        assert_eq!(res.boxes[&4].x, 100.0);
+        assert_eq!(res.boxes[&2].x, 200.0);
+    }
+
+    #[test]
+    fn fit_content_transition_to_auto_does_not_leak_pinned_width() {
+        let mut e = TaffyEngine::new();
+        let fit = node(
+            1,
+            &[("width", "400px")],
+            vec![node(2, &[("width", "fit-content")], vec![node(3, &[("width", "80px"), ("height", "20px")], vec![])])],
+        );
+        let r1 = e.layout(&fit, (800.0, 600.0), &mut FixedText);
+        assert_eq!(r1.boxes[&2].width, 80.0);
+
+        let auto = node(
+            1,
+            &[("width", "400px")],
+            vec![node(2, &[("width", "auto")], vec![node(3, &[("width", "80px"), ("height", "20px")], vec![])])],
+        );
+        let r2 = e.layout(&auto, (800.0, 600.0), &mut FixedText);
+        assert_eq!(r2.boxes[&2].width, 400.0, "switching fit-content -> auto must expand back to container width");
+    }
+
+    #[test]
+    fn static_position_ignores_insets() {
+        let root = node(
+            1,
+            &[("width", "200px")],
+            vec![node(2, &[("position", "static"), ("top", "50px"), ("left", "40px"), ("width", "50px"), ("height", "20px")], vec![])],
+        );
+        let res = TaffyEngine::new().layout(&root, (800.0, 600.0), &mut FixedText);
+        assert_eq!(res.boxes[&2].x, 0.0);
+        assert_eq!(res.boxes[&2].y, 0.0);
     }
 }
 

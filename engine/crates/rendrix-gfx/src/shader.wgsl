@@ -155,7 +155,11 @@ fn fs_main(v: VOut) -> @location(0) vec4<f32> {
         let ec = inst.clip.xy + inst.clip.zw * 0.5;
         let er = max(inst.clip.zw * 0.5, vec2<f32>(1e-4));
         let q = (v.pos.xy - ec) / er;
-        clip_cov = clamp(0.5 - (length(q) - 1.0) * min(er.x, er.y), 0.0, 1.0);
+        let lq = length(q);
+        // Gradient-normalized ellipse SDF: uniform 1px AA around eccentric ellipses.
+        let grad = max(length(q / er), 1e-4);
+        let ed = lq * (lq - 1.0) / grad;
+        clip_cov = clamp(0.5 - ed, 0.0, 1.0);
     } else {
         let ch = inst.clip.zw * 0.5;
         let cd = sd_rrect(v.pos.xy - (inst.clip.xy + ch), ch, vec4<f32>(inst.extra.z));
@@ -217,16 +221,27 @@ fn fs_main(v: VOut) -> @location(0) vec4<f32> {
                 let phase = fract(tang / period);
                 let e = clamp(aa / period, 0.0, 0.2);
                 dash = 1.0 - smoothstep(0.2 - e, 0.2 + e, abs(phase - 0.5));
+            } else if (bsty > 2.5) {
+                // Double: two 1/3-width outer and inner lines separated by a 1/3-width gap.
+                let dist_in = max(0.0, d_inner);
+                let frac = clamp(dist_in / max(bwid, 1e-3), 0.0, 1.0);
+                let e = clamp(aa / max(bwid, 1e-3), 0.0, 0.15);
+                let inner_line = 1.0 - smoothstep(0.333 - e, 0.333 + e, frac);
+                let outer_line = smoothstep(0.667 - e, 0.667 + e, frac);
+                dash = clamp(inner_line + outer_line, 0.0, 1.0);
             }
             let border_cov = (1.0 - cov_inner) * dash;
-            out = (fill * (1.0 - border_cov) + bcol * border_cov) * cov_outer;
+            // Source-over composite border over fill so semi-transparent borders blend
+            // over the element's background instead of punching a hole through it.
+            let border_src = bcol * border_cov;
+            out = (border_src + fill * (1.0 - border_src.a)) * cov_outer;
         } else {
             out = fill * cov_outer;
         }
     } else if (kind == 1u) {
         // Outer box shadow: soft falloff around the (offset, spread) rounded rect.
         let d = sd_rrect(p - center, half, inst.radii);
-        let blur = max(inst.extra.x, 0.001);
+        let blur = max(inst.extra.x, aa);
         var t = clamp(0.5 - d / blur, 0.0, 1.0);
         t = t * t * (3.0 - 2.0 * t);
         // Nothing under the box that casts it, or it would darken a translucent one.
@@ -240,7 +255,7 @@ fn fs_main(v: VOut) -> @location(0) vec4<f32> {
         let d_box = sd_rrect(p - center, half, inst.radii);
         let hc = inst.border.xy + inst.border.zw * 0.5;
         let d_hole = sd_rrect(p - hc, inst.border.zw * 0.5, inst.bcolor);
-        let blur = max(inst.extra.x, 0.001);
+        let blur = max(inst.extra.x, aa);
         var t = clamp(0.5 + d_hole / blur, 0.0, 1.0);
         t = t * t * (3.0 - 2.0 * t);
         out = premul(inst.c0) * t * coverage(d_box, aa);
@@ -254,12 +269,12 @@ fn fs_main(v: VOut) -> @location(0) vec4<f32> {
         out = vec4<f32>(texel.rgb, max(texel.a, inst.extra.y)) * inst.c0.a * coverage(d, aa);
     }
     // Pointwise `filter` factors (exact for brightness/grayscale; blur is expanded into
-    // offset instances on the CPU side). Applied in premultiplied space: alpha untouched.
+    // offset instances on the CPU side). Applied in premultiplied space: clamp rgb <= alpha.
     {
         let g = clamp(inst.clip_info.y, 0.0, 1.0);
         let b = inst.clip_info.z;
         let l = dot(out.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
-        out = vec4<f32>(mix(out.rgb, vec3<f32>(l), g) * b, out.a);
+        out = vec4<f32>(min(mix(out.rgb, vec3<f32>(l), g) * b, vec3<f32>(out.a)), out.a);
     }
     return out * clip_cov;
 }

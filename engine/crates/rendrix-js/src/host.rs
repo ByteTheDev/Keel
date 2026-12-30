@@ -1045,6 +1045,10 @@ impl DomHost {
         self.media.set_output(output);
     }
 
+    pub fn media_output(&self) -> MediaOutput {
+        self.media.output()
+    }
+
     /// Use a clock that only [`DomHost::media_advance`] moves (tests).
     pub fn set_media_clock(&mut self, clock: MediaClock) {
         self.media.set_clock(clock);
@@ -2457,19 +2461,13 @@ impl Host for DomHost {
                 let q = s(a, 0);
                 let e = doc!();
                 let parsed = rendrix_css::parser::MediaQueryList::parse(&q);
-                let mut matched = parsed.matches(&e.media_context());
-                // The style engine does not track OS accessibility settings; the host owns them.
-                let ql = q.to_ascii_lowercase();
-                if ql.contains("prefers-reduced-motion") {
-                    matched = if ql.contains("reduce") && !ql.contains("no-preference") {
-                        self.prefs_reduced_motion
-                    } else if ql.contains("no-preference") {
-                        !self.prefs_reduced_motion
-                    } else {
-                        matched
-                    };
-                }
-                if ql.contains("prefers-contrast") {
+                let mut mc = e.media_context();
+                mc.reduced_motion = self.prefs_reduced_motion;
+                let mut matched = parsed.matches(&mc);
+                // `prefers-contrast` isn't a MediaContext field yet: only override when it's the
+                // standalone query (never clobber a failing compound query like `(min-width: 99999px) and ...`).
+                let ql = q.trim().to_ascii_lowercase();
+                if ql.contains("prefers-contrast") && !ql.contains(" and ") && !ql.contains(',') {
                     matched = if ql.contains("more") {
                         self.prefs_contrast_more
                     } else if ql.contains("less") {
@@ -3128,7 +3126,7 @@ pub mod a11y {
     }
 
     /// Accessible name: `aria-label` → `aria-labelledby` → `<label>`/`alt`/`title` → text content.
-    fn name_for(doc: &rendrix_dom::Document, id: NodeId, tag: &str) -> Option<String> {
+    fn name_for(doc: &rendrix_dom::Document, id: NodeId, tag: &str, labels_by_for: &std::collections::HashMap<String, NodeId>) -> Option<String> {
         if let Some(label) = doc.get_attr(id, "aria-label").filter(|s| !s.trim().is_empty()) {
             return Some(truncate(label.trim(), 500));
         }
@@ -3146,16 +3144,13 @@ pub mod a11y {
                 return Some(truncate(&parts.join(" "), 500));
             }
         }
-        // <label for=id> or a wrapping <label>.
+        // <label for=id> (O(1) pre-indexed) or a wrapping <label>.
         if matches!(tag, "input" | "textarea" | "select" | "button") {
             if let Some(el_id) = doc.get_attr(id, "id") {
-                let el_id = el_id.to_string();
-                for n in doc.depth_first(doc.root()) {
-                    if doc.tag(n) == Some("label") && doc.get_attr(n, "for") == Some(el_id.as_str()) {
-                        let t = doc.text_content(n);
-                        if !t.trim().is_empty() {
-                            return Some(truncate(t.trim(), 500));
-                        }
+                if let Some(&label_node) = labels_by_for.get(el_id) {
+                    let t = doc.text_content(label_node);
+                    if !t.trim().is_empty() {
+                        return Some(truncate(t.trim(), 500));
                     }
                 }
             }
@@ -3200,21 +3195,27 @@ pub mod a11y {
         let mut included: std::collections::HashSet<u64> = std::collections::HashSet::new();
         // `aria-*` relations, applied once every node id in this update is known.
         let mut relations: Vec<(AId, Rel, Vec<AId>)> = Vec::new();
+        // Pre-index `<label for="...">` in a single O(N) pass so `name_for` is O(1) per control.
+        let mut labels_by_for: std::collections::HashMap<String, NodeId> = std::collections::HashMap::new();
         // Window root.
         let root_aid = AId(0);
         included.insert(root_aid.0);
         let root_dom = doc.document_element().unwrap_or_else(|| doc.root());
+        for n in doc.depth_first(root_dom) {
+            if doc.tag(n) == Some("label") {
+                if let Some(target) = doc.get_attr(n, "for") {
+                    labels_by_for.entry(target.to_string()).or_insert(n);
+                }
+            }
+        }
         let mut root = Node::new(Role::Window);
         root.set_label(&host.app_name);
         nodes.push((root_aid, root));
 
-        // `aria-hidden` subtrees and `hidden` elements are excluded; `display:none` (no rect)
-        // excludes the element itself but the walk continues (cheap, harmless).
-        let mut hidden_subtree: Vec<NodeId> = Vec::new();
-        for n in doc.depth_first(root_dom) {
-            if hidden_subtree.iter().any(|h| doc.event_path(n).contains(h)) {
-                continue;
-            }
+        // Explicit DFS stack skips `aria-hidden`/`hidden`/skipped subtrees in O(N) without
+        // allocating `doc.event_path(n)` for every node × every hidden subtree.
+        let mut stack: Vec<NodeId> = vec![root_dom];
+        while let Some(n) = stack.pop() {
             let Some(tag) = doc.tag(n).map(str::to_string) else {
                 // Text node: expose non-blank text as a run so static content is readable.
                 let t = doc.text_content(n);
@@ -3253,14 +3254,13 @@ pub mod a11y {
                 nodes.push((aid, node));
                 continue;
             };
-            if is_skipped_subtree(&tag) {
-                hidden_subtree.push(n);
+            if is_skipped_subtree(&tag) || doc.has_attr(n, "hidden") || doc.get_attr(n, "aria-hidden") == Some("true") {
                 continue;
             }
-            if doc.has_attr(n, "hidden") || doc.get_attr(n, "aria-hidden") == Some("true") {
-                hidden_subtree.push(n);
-                continue;
-            }
+            // Push children in reverse order so DFS visits them in document order.
+            let ch_start = stack.len();
+            stack.extend(doc.children(n));
+            stack[ch_start..].reverse();
             let input_type = if tag == "input" { doc.get_attr(n, "type").map(|t| t.to_ascii_lowercase()) } else { None };
             let mut role = match doc.get_attr(n, "role") {
                 Some(r) => role_from_aria(&r.to_ascii_lowercase()).unwrap_or_else(|| role_for(&tag, input_type.as_deref())),
@@ -3280,7 +3280,7 @@ pub mod a11y {
                 node.set_html_id(id_attr);
                 node.set_author_id(id_attr);
             }
-            if let Some(name) = name_for(doc, n, &tag) {
+            if let Some(name) = name_for(doc, n, &tag, &labels_by_for) {
                 node.set_label(name);
             }
             let level = doc

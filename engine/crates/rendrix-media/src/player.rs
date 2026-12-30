@@ -249,10 +249,13 @@ impl Player {
             match self.decoder.decode(&mut self.scratch) {
                 Ok(0) => {
                     self.eof = true;
-                    let played = self.base_time + self.sink.frames_played().saturating_sub(self.base_played) as f64 / self.sink.rate().max(1) as f64;
-                    self.decoder.set_duration(played);
+                    let rate = self.sink.rate().max(1) as f64;
+                    let elapsed = self.sink.frames_played().saturating_sub(self.base_played) as f64 / rate;
+                    let remaining = self.sink.frames_queued() as f64 / rate;
+                    let total = self.base_time + (elapsed + remaining) * self.playback_rate;
+                    self.decoder.set_duration(total);
                     if self.info.duration.is_none() {
-                        self.info.duration = self.decoder.info().duration.or(Some(played));
+                        self.info.duration = self.decoder.info().duration.or(Some(total));
                     }
                 }
                 Ok(_) => {

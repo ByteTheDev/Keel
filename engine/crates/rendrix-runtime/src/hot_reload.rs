@@ -219,7 +219,32 @@ pub fn apply_module_update(
 
     // Phase 2 — commit: fresh JS heap on the SAME live engine (DOM preserved by construction),
     // swapped in only after every entry succeeds.
-    let live_perms = session.js.host.borrow().permissions.clone();
+    let (
+        live_perms,
+        media_output,
+        monitors_json,
+        window_state_json,
+        clipboard,
+        gamepads_json,
+        max_touch_points,
+        prefs_reduced_motion,
+        prefs_contrast_more,
+        prefs_contrast_less,
+    ) = {
+        let h = session.js.host.borrow();
+        (
+            h.permissions.clone(),
+            h.media_output(),
+            h.sys_state.monitors_json.clone(),
+            h.window_state_json.clone(),
+            h.clipboard.clone(),
+            h.gamepads_json.clone(),
+            h.max_touch_points,
+            h.prefs_reduced_motion,
+            h.prefs_contrast_more,
+            h.prefs_contrast_less,
+        )
+    };
     let live_network = live_perms.network;
     let mut fresh = JsRuntime::new(
         session.engine.clone(),
@@ -227,7 +252,20 @@ pub fn apply_module_update(
         live_perms,
     )
     .map_err(|e| format!("hot reload: runtime reset failed: {e}"))?;
-    fresh.host.borrow_mut().echo_console = echo;
+    {
+        let mut h = fresh.host.borrow_mut();
+        h.echo_console = echo;
+        h.set_media_output(media_output);
+        h.sys_state.monitors_json = monitors_json;
+        h.window_state_json = window_state_json;
+        h.clipboard = clipboard;
+        h.gamepads_json = gamepads_json;
+        h.max_touch_points = max_touch_points;
+        h.prefs_reduced_motion = prefs_reduced_motion;
+        h.prefs_contrast_more = prefs_contrast_more;
+        h.prefs_contrast_less = prefs_contrast_less;
+    }
+    fresh.sync_gpu_attached();
     fresh.set_worker_modules(changed.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
     fresh.set_worker_network(live_network);
     std::mem::swap(&mut session.js, &mut fresh);

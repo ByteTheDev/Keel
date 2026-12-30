@@ -558,6 +558,17 @@ impl JsRuntime {
         self.finish_task();
     }
 
+    /// Re-expose `navigator.gpu` on a freshly recreated JS runtime when the underlying engine
+    /// already holds a live `GpuContext` (used by hot reload without resetting device state).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn sync_gpu_attached(&mut self) {
+        if self.engine.borrow().gpu.is_some() {
+            let args = vec![Val::Str("attached".into()), Val::List(Vec::new())];
+            self.call("__rendrix_gpuEvent", args);
+            self.finish_task();
+        }
+    }
+
     /// Put what the frame's scripts drew with WebGPU on the page.
     pub fn present_gpu(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]

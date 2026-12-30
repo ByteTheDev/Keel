@@ -56,6 +56,7 @@ class Event {
   composedPath() { return this._path ? this._path.slice() : []; }
   get _stopped() { return this.#stop; }
   get _stoppedImmediate() { return this.#stopImmediate; }
+  _resetStop() { this.#stop = false; this.#stopImmediate = false; }
 }
 
 class CustomEvent extends Event {
@@ -117,7 +118,7 @@ class ErrorEvent extends Event {
   constructor(type, init = {}) { super(type, init); this.message = init.message || ''; this.filename = init.filename || ''; this.lineno = init.lineno || 0; this.colno = init.colno || 0; this.error = init.error; }
 }
 class MessageEvent extends Event {
-  constructor(type, init = {}) { super(type, init); this.data = init.data; this.origin = init.origin || ''; this.source = init.source || null; }
+  constructor(type, init = {}) { super(type, init); this.data = init.data; this.origin = init.origin || ''; this.source = init.source || null; this.lastEventId = init.lastEventId || ''; }
 }
 class PromiseRejectionEvent extends Event {
   constructor(type, init = {}) { super(type, init); this.promise = init.promise; this.reason = init.reason; }
@@ -149,22 +150,25 @@ class EventTarget {
   addEventListener(type, callback, options) {
     if (callback == null) return;
     const opts = typeof options === 'boolean' ? { capture: options } : (options || {});
+    if (opts.signal && opts.signal.aborted) return;
     const map = stateOf(this, true).listeners;
     let list = map.get(type);
     if (!list) { list = []; map.set(type, list); }
     const capture = !!opts.capture;
     if (list.some(l => l.callback === callback && l.capture === capture)) return;
-    const l = { callback, capture, once: !!opts.once, passive: !!opts.passive, removed: false };
-    list.push(l);
+    const l = { callback, capture, once: !!opts.once, passive: !!opts.passive, removed: false, signal: null, onAbort: null };
     if (opts.signal) {
-      if (opts.signal.aborted) { this.removeEventListener(type, callback, { capture }); return; }
       const selfRef = typeof WeakRef === 'function' ? new WeakRef(this) : null;
       const target = selfRef ? null : this;
-      opts.signal.addEventListener('abort', () => {
+      const onAbort = () => {
         const t = selfRef ? selfRef.deref() : target;
         if (t) t.removeEventListener(type, callback, { capture });
-      }, { once: true });
+      };
+      l.signal = opts.signal;
+      l.onAbort = onAbort;
+      opts.signal.addEventListener('abort', onAbort, { once: true });
     }
+    list.push(l);
   }
   removeEventListener(type, callback, options) {
     const capture = typeof options === 'boolean' ? options : !!(options && options.capture);
@@ -172,7 +176,12 @@ class EventTarget {
     const list = st && st.listeners.get(type);
     if (!list) return;
     const i = list.findIndex(l => l.callback === callback && l.capture === capture);
-    if (i >= 0) { list[i].removed = true; list.splice(i, 1); }
+    if (i >= 0) {
+      const removed = list[i];
+      removed.removed = true;
+      list.splice(i, 1);
+      if (removed.signal && removed.onAbort) removed.signal.removeEventListener('abort', removed.onAbort);
+    }
   }
   dispatchEvent(event) {
     if (!(event instanceof Event)) throw new TypeError('dispatchEvent requires an Event');
@@ -185,19 +194,24 @@ class EventTarget {
     for (let t = this; t; t = t._eventParent()) path.push(t);
     event.target = this;
     event._path = path;
-    // Capture phase (root → target's parent).
-    event.eventPhase = 1;
-    for (let i = path.length - 1; i > 0 && !event._stopped; i--) invoke(path[i], event, true);
-    // Target phase: capturing listeners first, then non-capturing.
-    if (!event._stopped) { event.eventPhase = 2; invoke(path[0], event, true); }
-    if (!event._stopped) invoke(path[0], event, false);
-    // Bubble phase.
-    if (event.bubbles) {
-      event.eventPhase = 3;
-      for (let i = 1; i < path.length && !event._stopped; i++) invoke(path[i], event, false);
+    try {
+      // Capture phase (root → target's parent).
+      event.eventPhase = 1;
+      for (let i = path.length - 1; i > 0 && !event._stopped; i--) invoke(path[i], event, true);
+      // Target phase: invoke all target listeners in registration order (capture and bubble alike);
+      // stopPropagation() prevents later phases, only stopImmediatePropagation() stops target peers.
+      if (!event._stopped) { event.eventPhase = 2; invoke(path[0], event, null); }
+      // Bubble phase.
+      if (event.bubbles) {
+        event.eventPhase = 3;
+        for (let i = 1; i < path.length && !event._stopped; i++) invoke(path[i], event, false);
+      }
+    } finally {
+      event.eventPhase = 0;
+      event._path = null;
+      event._resetStop();
+      setCurrentTarget(event, null);
     }
-    event.eventPhase = 0;
-    setCurrentTarget(event, null);
     return !event.defaultPrevented;
   }
 }
@@ -218,7 +232,7 @@ function invoke(target, event, capture) {
   if (!list || list.length === 0) return;
   setCurrentTarget(event, target);
   for (const l of list.slice()) {
-    if (l.removed || l.capture !== capture) continue;
+    if (l.removed || (capture !== null && l.capture !== capture)) continue;
     if (l.once) target.removeEventListener(event.type, l.callback, { capture: l.capture });
     event._inPassive = l.passive;
     try {
