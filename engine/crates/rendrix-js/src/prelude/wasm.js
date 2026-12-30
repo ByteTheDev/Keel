@@ -78,6 +78,7 @@
       const bytes = b64ToBytes(b64);
       if (this._buf.byteLength !== bytes.byteLength) {
         this._buf = new ArrayBuffer(bytes.byteLength);
+        this._dirty = false;
       }
       new Uint8Array(this._buf).set(bytes);
     }
@@ -231,8 +232,10 @@
       const exportsObj = Object.create(null);
 
       const syncMemoriesBeforeCall = () => {
-        for (const m of exportedMemories) if (m._dirty) { m._flushToHost(); m._dirty = false; }
-        for (const m of importedMemories) if (m._dirty) { m._flushToHost(); m._dirty = false; }
+        // Once `.buffer` has been accessed, JS may hold a live TypedArray view across calls,
+        // so keep `_dirty` sticky until `_buf` is replaced (e.g. by grow()).
+        for (const m of exportedMemories) if (m._dirty) m._flushToHost();
+        for (const m of importedMemories) if (m._dirty) m._flushToHost();
       };
       const syncMemoriesAfterCall = () => {
         for (const m of exportedMemories) m._refreshFromHost();
@@ -253,9 +256,11 @@
             syncMemoriesBeforeCall();
             const encoded = args.map(encodeArg);
             let res;
+            let pendingCallId = 0;
             try {
               res = JSON.parse(N('wasm_call', instId, exportName, JSON.stringify(encoded)));
               while (res.state === 'host_call') {
+                pendingCallId = res.callId;
                 syncMemoriesAfterCall();
                 const fn = hostFuncs.get(res.fnId);
                 if (!fn) throw new RuntimeError(`Unknown host import callback #${res.fnId}`);
@@ -267,9 +272,12 @@
                   : res.resultCount === 1
                     ? [encodeArg(ret)]
                     : (Array.isArray(ret) ? ret.map(encodeArg) : [encodeArg(ret)]);
-                res = JSON.parse(N('wasm_resume', res.callId, JSON.stringify(retList)));
+                const cid = pendingCallId;
+                pendingCallId = 0;
+                res = JSON.parse(N('wasm_resume', cid, JSON.stringify(retList)));
               }
             } catch (e) {
+              if (pendingCallId) { try { N('wasm_cancel_call', pendingCallId); } catch (_) {} }
               syncMemoriesAfterCall();
               throw mapError(e);
             }

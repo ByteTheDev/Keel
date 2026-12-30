@@ -2,12 +2,13 @@
 //! custom property resolution, and computed style construction.
 
 use crate::parser::{Declaration, FontFace, Keyframes, MediaContext, MediaQueryList, PropertyRule, Rule, StyleRule, Stylesheet, SupportsCondition};
-use crate::properties::{apply_declaration, StyleContext};
+use crate::properties::{apply_declaration, apply_font_size_only, StyleContext};
 use crate::selector::{PseudoElement, Selector, SelectorElement};
 use crate::style::{ComputedStyle, Display, Position};
 use crate::values::{substitute_env, substitute_vars, value_uses_container_units, value_uses_viewport_units};
+use std::borrow::Cow;
 use std::cell::Cell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -24,8 +25,8 @@ struct IndexedRule {
     order: u32,
     /// Cascade layer index assigned on first appearance; `None` = unlayered.
     layer: Option<u32>,
-    /// Container query gating this rule (name + size condition).
-    container: Option<(String, MediaQueryList)>,
+    /// Container queries gating this rule (outermost to innermost; all must match).
+    container: Vec<(String, MediaQueryList)>,
 }
 
 #[derive(Debug, Default)]
@@ -34,6 +35,7 @@ pub struct RuleSet {
     by_id: HashMap<String, Vec<u32>>,
     by_class: HashMap<String, Vec<u32>>,
     by_tag: HashMap<String, Vec<u32>>,
+    by_attr: HashMap<String, Vec<u32>>,
     universal: Vec<u32>,
     pub keyframes: HashMap<String, Arc<Keyframes>>,
     /// Registered custom properties (`@property`), by name.
@@ -106,7 +108,7 @@ impl RuleSet {
 
     /// Add every rule of `sheet` that applies under `media`.
     pub fn add_stylesheet(&mut self, sheet: &Stylesheet, origin: Origin, media: &MediaContext) {
-        self.add_rules(&sheet.rules, origin, media, None, None);
+        self.add_rules(&sheet.rules, origin, media, None, &[]);
     }
 
     fn layer_id(&mut self, name: &str) -> u32 {
@@ -125,20 +127,20 @@ impl RuleSet {
         origin: Origin,
         media: &MediaContext,
         layer: Option<u32>,
-        container: Option<&(String, MediaQueryList)>,
+        containers: &[(String, MediaQueryList)],
     ) {
         for rule in rules {
             match rule {
-                Rule::Style(r) => self.add_style_rule(r, origin, layer, container),
+                Rule::Style(r) => self.add_style_rule(r, origin, layer, containers),
                 Rule::Media(q, inner) => {
                     self.has_media_rules = true;
                     if q.matches(media) {
-                        self.add_rules(inner, origin, media, layer, container);
+                        self.add_rules(inner, origin, media, layer, containers);
                     }
                 }
                 Rule::Supports(cond, inner) => {
                     if supports_condition_matches(cond) {
-                        self.add_rules(inner, origin, media, layer, container);
+                        self.add_rules(inner, origin, media, layer, containers);
                     }
                 }
                 Rule::LayerStatement(names) => {
@@ -148,7 +150,9 @@ impl RuleSet {
                 }
                 Rule::Container(name, query, inner) => {
                     self.has_container_rules = true;
-                    self.add_rules(inner, origin, media, layer, Some(&(name.clone(), query.clone())));
+                    let mut nested = containers.to_vec();
+                    nested.push((name.clone(), query.clone()));
+                    self.add_rules(inner, origin, media, layer, &nested);
                 }
                 Rule::Layer(name, inner) => {
                     let id = match name {
@@ -159,7 +163,7 @@ impl RuleSet {
                             id
                         }
                     };
-                    self.add_rules(inner, origin, media, Some(id), container);
+                    self.add_rules(inner, origin, media, Some(id), containers);
                 }
                 Rule::Keyframes(k) => {
                     for (_, decls) in &k.frames {
@@ -195,7 +199,7 @@ impl RuleSet {
         }
     }
 
-    fn add_style_rule(&mut self, r: &StyleRule, origin: Origin, layer: Option<u32>, container: Option<&(String, MediaQueryList)>) {
+    fn add_style_rule(&mut self, r: &StyleRule, origin: Origin, layer: Option<u32>, containers: &[(String, MediaQueryList)]) {
         let decls: Arc<[Declaration]> = r.declarations.clone().into();
         self.note_viewport_flags(&r.declarations);
         for sel in &r.selectors {
@@ -253,6 +257,8 @@ impl RuleSet {
                 self.by_class.entry(c.clone()).or_default().push(idx);
             } else if let Some(t) = &subject.tag {
                 self.by_tag.entry(t.clone()).or_default().push(idx);
+            } else if let Some(a) = subject.attrs.first() {
+                self.by_attr.entry(a.name.clone()).or_default().push(idx);
             } else {
                 self.universal.push(idx);
             }
@@ -262,7 +268,7 @@ impl RuleSet {
                 origin,
                 order: self.next_order,
                 layer,
-                container: container.cloned(),
+                container: containers.to_vec(),
             });
             self.next_order += 1;
         }
@@ -306,10 +312,17 @@ impl RuleSet {
         if let Some(v) = self.by_tag.get(el.tag()) {
             candidates.extend_from_slice(v);
         }
+        if !self.by_attr.is_empty() {
+            for (attr_name, v) in &self.by_attr {
+                if el.attr(attr_name).is_some() {
+                    candidates.extend_from_slice(v);
+                }
+            }
+        }
         candidates.extend_from_slice(&self.universal);
         candidates.sort_unstable();
         candidates.dedup();
-        let mut hits: Vec<&IndexedRule> = candidates
+        candidates
             .into_iter()
             .map(|i| &self.rules[i as usize])
             .filter(|r| {
@@ -320,41 +333,35 @@ impl RuleSet {
                 if !base {
                     return false;
                 }
-                match &r.container {
-                    None => true,
-                    Some((name, query)) => {
-                        let mut cur = el.parent_element();
-                        while let Some(a) = cur {
-                            if let Some(ci) = sc.container_sizes.get(&a.node_id()) {
-                                // An unnamed query matches the nearest container of any name.
-                                if name.is_empty() || &ci.name == name {
-                                    let mc = MediaContext {
-                                        width: ci.width,
-                                        height: ci.height,
-                                        dpr: 1.0,
-                                        dark: false,
-                                        reduced_motion: false,
-                                        reduced_transparency: false,
-                                    };
-                                    return query.matches(&mc);
-                                }
+                r.container.iter().all(|(name, query)| {
+                    let mut cur = el.parent_element();
+                    while let Some(a) = cur {
+                        if let Some(ci) = sc.container_sizes.get(&a.node_id()) {
+                            // An unnamed query matches the nearest container of any name.
+                            if name.is_empty() || &ci.name == name {
+                                let mc = MediaContext {
+                                    width: ci.width,
+                                    height: ci.height,
+                                    dpr: 1.0,
+                                    dark: false,
+                                    reduced_motion: false,
+                                    reduced_transparency: false,
+                                };
+                                return query.matches(&mc);
                             }
-                            cur = a.parent_element();
                         }
-                        false
+                        cur = a.parent_element();
                     }
-                }
+                    false
+                })
             })
-            .collect();
-        // Unlayered rules outrank layered ones for normal declarations; `compute_style`
-        // applies the reversed layer order for `!important` declarations.
-        hits.sort_by_key(|r| (r.origin, r.layer.unwrap_or(u32::MAX), r.selector.specificity, r.order));
-        hits
+            .collect()
     }
 }
 
-/// Full cascade key: (tier, layer rank, id, class, type, source order, inline).
-/// Layer order is reversed for `!important` declarations per CSS Cascade 5.
+/// Full cascade key: (tier, inline, layer rank, id, class, type, source order).
+/// Element-attached (`style=""`) styles outrank cascade layers per CSS Cascade 5 §6.1,
+/// and layer order is reversed for `!important` declarations.
 fn declaration_key(
     origin: Origin,
     important: bool,
@@ -376,12 +383,12 @@ fn declaration_key(
     };
     (
         tier,
+        inline as u32,
         layer_rank,
         specificity.0,
         specificity.1,
         specificity.2,
         order,
-        inline as u32,
     )
 }
 
@@ -552,6 +559,7 @@ fn cascade<E: SelectorElement>(
                 };
             }
         }
+        let mut declared_names: Vec<String> = Vec::new();
         for d in &ordered {
             if d.name.starts_with("--") {
                 let v = d.value.trim();
@@ -573,6 +581,9 @@ fn cascade<E: SelectorElement>(
                     }
                     _ => {
                         m.insert(d.name.clone(), d.value.clone());
+                        if !declared_names.contains(&d.name) {
+                            declared_names.push(d.name.clone());
+                        }
                     }
                 };
             }
@@ -580,6 +591,31 @@ fn cascade<E: SelectorElement>(
         if let Some(o) = &sc.custom_overrides {
             for (k, v) in o.iter() {
                 m.insert(k.clone(), v.clone());
+                if !declared_names.contains(k) {
+                    declared_names.push(k.clone());
+                }
+            }
+        }
+        // CSS Custom Properties Level 1 §2: substitute `var()` on the declaring element so
+        // children inherit computed values (not raw `var()` references that would re-resolve
+        // against the child's overrides or create false cycles).
+        if declared_names.iter().any(|k| m.get(k).is_some_and(|v| contains_ascii_ci(v, b"var("))) {
+            let mut resolved_cache: HashMap<String, Option<String>> = HashMap::new();
+            let mut visiting: HashSet<String> = HashSet::new();
+            for name in &declared_names {
+                resolve_custom_entry(name, &m, &mut resolved_cache, &mut visiting);
+            }
+            for name in &declared_names {
+                match resolved_cache.get(name) {
+                    Some(Some(val)) => {
+                        m.insert(name.clone(), val.clone());
+                    }
+                    Some(None) => {
+                        // Guaranteed-invalid or cyclic: remove so `var(--name, fallback)` uses fallback.
+                        m.remove(name);
+                    }
+                    None => {}
+                }
             }
         }
         owned_custom = Some(m);
@@ -589,31 +625,10 @@ fn cascade<E: SelectorElement>(
     let mut style = ComputedStyle::inherit_from(parent_style);
     // Un-inherit nothing else: inherit_from already gave initial values for non-inherited props.
 
-    let attr_of = |n: &str| el.attr(n).map(str::to_string);
-    // `dark` picks the side of `light-dark()`; it is known once `color-scheme` is applied.
-    let value_of = |d: &Declaration, dark: bool, accent: Option<crate::color::Color>| -> Option<String> {
-        let mut v = if d.value.contains("env(") { substitute_env(&d.value, sc.safe_area, sc.keyboard_h)? } else { d.value.clone() };
-        if v.contains("var(") {
-            v = substitute_vars(&v, custom)?;
-        }
-        if v.contains("attr(") {
-            own.set(true);
-            v = crate::custom::substitute_attr(&v, &attr_of)?;
-        }
-        if v.len() > 11 && v.to_ascii_lowercase().contains("light-dark(") {
-            v = crate::custom::substitute_light_dark(&v, dark)?;
-        }
-        // The `AccentColor`/`AccentColorText` system colours follow `accent-color`.
-        if v.len() >= 11 && (v.contains("ccentColor") || v.contains("ccentcolor")) {
-            v = crate::custom::substitute_accent(&v, accent.unwrap_or(crate::style::DEFAULT_ACCENT));
-        }
-        Some(v)
-    };
-
     // Pass 0: `color-scheme`, which decides `light-dark()` in every other value.
     for d in &ordered {
         if d.name == "color-scheme" {
-            if let Some(v) = value_of(d, false, None) {
+            if let Some(v) = resolve_decl_value(el, d, custom, sc, false, None, own) {
                 apply_declaration(&mut style, parent_style, &d.name, &v, sc);
             }
         }
@@ -621,23 +636,29 @@ fn cascade<E: SelectorElement>(
     let dark = style.color_scheme.is_dark(sc.dark);
 
     // Pass 1: properties others depend on (font-size → em, color → currentcolor).
+    // For the `font` shorthand, only extract `font-size` here so Pass 2 applies its
+    // other longhands (font-weight, font-style, font-family, line-height) in cascade order.
     for d in &ordered {
         if d.name.starts_with("--") {
             continue;
         }
-        if crate::properties::is_early_property(&d.name) {
-            if let Some(v) = value_of(d, dark, None) {
+        if d.name == "font" {
+            if let Some(v) = resolve_decl_value(el, d, custom, sc, dark, None, own) {
+                apply_font_size_only(&mut style, parent_style, &v, sc);
+            }
+        } else if crate::properties::is_early_property(&d.name) {
+            if let Some(v) = resolve_decl_value(el, d, custom, sc, dark, None, own) {
                 apply_declaration(&mut style, parent_style, &d.name, &v, sc);
             }
         }
     }
     let accent = style.accent_color;
-    // Pass 2: everything else, in cascade order.
+    // Pass 2: everything else, in cascade order (including `font` shorthand alongside its longhands).
     for d in &ordered {
-        if d.name.starts_with("--") || d.name == "color-scheme" || crate::properties::is_early_property(&d.name) {
+        if d.name.starts_with("--") || d.name == "color-scheme" || (d.name != "font" && crate::properties::is_early_property(&d.name)) {
             continue;
         }
-        if let Some(v) = value_of(d, dark, accent) {
+        if let Some(v) = resolve_decl_value(el, d, custom, sc, dark, accent, own) {
             apply_declaration(&mut style, parent_style, &d.name, &v, sc);
         }
     }
@@ -692,6 +713,170 @@ fn cascade<E: SelectorElement>(
         style.custom = Arc::new(m);
     }
     style
+}
+
+fn resolve_decl_value<'a, E: SelectorElement>(
+    el: &E,
+    d: &'a Declaration,
+    custom: &BTreeMap<String, String>,
+    sc: &StyleContext,
+    dark: bool,
+    accent: Option<crate::color::Color>,
+    own: &Cell<bool>,
+) -> Option<Cow<'a, str>> {
+    let mut v: Cow<'a, str> = if d.value.contains("env(") {
+        Cow::Owned(substitute_env(&d.value, sc.safe_area, sc.keyboard_h)?)
+    } else {
+        Cow::Borrowed(d.value.as_str())
+    };
+    if contains_ascii_ci(&v, b"var(") {
+        v = Cow::Owned(substitute_vars(&v, custom)?);
+    }
+    if v.contains("attr(") {
+        own.set(true);
+        let attr_of = |n: &str| el.attr(n).map(str::to_string);
+        v = Cow::Owned(crate::custom::substitute_attr(&v, &attr_of)?);
+    }
+    if v.len() > 11 && contains_ascii_ci(&v, b"light-dark(") {
+        v = Cow::Owned(crate::custom::substitute_light_dark(&v, dark)?);
+    }
+    if v.len() >= 11 && contains_ascii_ci(&v, b"accentcolor") {
+        v = Cow::Owned(crate::custom::substitute_accent(&v, accent.unwrap_or(crate::style::DEFAULT_ACCENT)));
+    }
+    Some(v)
+}
+
+/// Zero-allocation ASCII case-insensitive substring check.
+fn contains_ascii_ci(hay: &str, needle_lower: &[u8]) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    hay.as_bytes().windows(needle_lower.len()).any(|w| w.eq_ignore_ascii_case(needle_lower))
+}
+
+/// Resolve a custom property's `var()` references eagerly against `raw` (with cycle detection
+/// across variables declared on the same element). Returns `None` if cyclic or invalid.
+fn resolve_custom_entry(
+    name: &str,
+    raw: &BTreeMap<String, String>,
+    cache: &mut HashMap<String, Option<String>>,
+    visiting: &mut HashSet<String>,
+) -> Option<String> {
+    if let Some(cached) = cache.get(name) {
+        return cached.clone();
+    }
+    let val = raw.get(name)?;
+    if !contains_ascii_ci(val, b"var(") {
+        cache.insert(name.to_string(), Some(val.clone()));
+        return Some(val.clone());
+    }
+    if !visiting.insert(name.to_string()) {
+        // Cycle detected!
+        return None;
+    }
+    let resolved = resolve_custom_value(val, raw, cache, visiting, 0);
+    visiting.remove(name);
+    cache.insert(name.to_string(), resolved.clone());
+    resolved
+}
+
+fn resolve_custom_value(
+    value: &str,
+    raw: &BTreeMap<String, String>,
+    cache: &mut HashMap<String, Option<String>>,
+    visiting: &mut HashSet<String>,
+    depth: u32,
+) -> Option<String> {
+    if depth > 16 {
+        return None;
+    }
+    let mut out = String::new();
+    let mut rest = value;
+    while let Some(pos) = find_var_call_ci(rest) {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos + 4..];
+        let mut level = 1i32;
+        let mut quote: Option<char> = None;
+        let mut escaped = false;
+        let mut end = None;
+        let mut comma = None;
+        for (i, c) in after.char_indices() {
+            if let Some(q) = quote {
+                if escaped {
+                    escaped = false;
+                } else if c == '\\' {
+                    escaped = true;
+                } else if c == q {
+                    quote = None;
+                }
+                continue;
+            }
+            match c {
+                '"' | '\'' => quote = Some(c),
+                '(' => level += 1,
+                ')' => {
+                    level -= 1;
+                    if level == 0 {
+                        end = Some(i);
+                        break;
+                    }
+                }
+                ',' if level == 1 && comma.is_none() => comma = Some(i),
+                _ => {}
+            }
+        }
+        let end = end?;
+        let inner = &after[..end];
+        let (target, fallback) = match comma {
+            Some(c) => (inner[..c].trim(), Some(inner[c + 1..].trim())),
+            None => (inner.trim(), None),
+        };
+        let resolved = match resolve_custom_entry(target, raw, cache, visiting) {
+            Some(r) => r,
+            None => resolve_custom_value(fallback?, raw, cache, visiting, depth + 1)?,
+        };
+        out.push_str(&resolved);
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
+fn find_var_call_ci(s: &str) -> Option<usize> {
+    let b = s.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut escaped = false;
+    let mut i = 0;
+    while i < b.len() {
+        let ch = b[i];
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == b'\\' {
+                escaped = true;
+            } else if ch == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if ch == b'"' || ch == b'\'' {
+            quote = Some(ch);
+            i += 1;
+            continue;
+        }
+        if i + 4 <= b.len() && b[i..i + 4].eq_ignore_ascii_case(b"var(") {
+            let prev_ok = i == 0 || {
+                let p = b[i - 1];
+                !(p.is_ascii_alphanumeric() || p == b'-' || p == b'_' || p >= 0x80)
+            };
+            if prev_ok {
+                return Some(i);
+            }
+        }
+        i += 1;
+    }
+    None
 }
 
 /// Styles are computed on several threads at once from these shared inputs.

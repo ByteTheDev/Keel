@@ -126,29 +126,145 @@ class TextEncoder {
     }
     return new Uint8Array(out);
   }
-  encodeInto(str, dest) { const b = this.encode(str); const n = Math.min(b.length, dest.length); dest.set(b.subarray(0, n)); return { read: str.length, written: n }; }
+  encodeInto(str, dest) {
+    str = String(str);
+    let read = 0, written = 0;
+    const len = dest.length;
+    for (let i = 0; i < str.length; i++) {
+      let c = str.codePointAt(i);
+      const step = c > 0xffff ? 2 : 1;
+      if (c >= 0xd800 && c <= 0xdfff) c = 0xfffd;
+      const need = c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+      if (written + need > len) break;
+      if (need === 1) dest[written++] = c;
+      else if (need === 2) { dest[written++] = 0xc0 | (c >> 6); dest[written++] = 0x80 | (c & 63); }
+      else if (need === 3) { dest[written++] = 0xe0 | (c >> 12); dest[written++] = 0x80 | ((c >> 6) & 63); dest[written++] = 0x80 | (c & 63); }
+      else { dest[written++] = 0xf0 | (c >> 18); dest[written++] = 0x80 | ((c >> 12) & 63); dest[written++] = 0x80 | ((c >> 6) & 63); dest[written++] = 0x80 | (c & 63); }
+      read += step;
+      if (step === 2) i++;
+    }
+    return { read, written };
+  }
 }
 class TextDecoder {
-  constructor(label = 'utf-8', opts = {}) { this.encoding = String(label).toLowerCase().replace('utf8', 'utf-8'); this.fatal = !!opts.fatal; this.ignoreBOM = !!opts.ignoreBOM; }
-  decode(buf) {
-    if (buf === undefined) return '';
-    const b = buf instanceof ArrayBuffer ? new Uint8Array(buf) : new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
-    if (this.encoding === 'latin1' || this.encoding === 'iso-8859-1' || this.encoding === 'ascii') { let s = ''; for (const x of b) s += String.fromCharCode(x); return s; }
+  constructor(label = 'utf-8', opts = {}) {
+    this.encoding = String(label).toLowerCase().replace('utf8', 'utf-8');
+    this.fatal = !!opts.fatal;
+    this.ignoreBOM = !!opts.ignoreBOM;
+    this._pending = null;
+    this._bomSeen = false;
+  }
+  decode(buf, opts = {}) {
+    const stream = !!(opts && opts.stream);
+    let raw;
+    if (buf === undefined) raw = new Uint8Array(0);
+    else raw = buf instanceof ArrayBuffer ? new Uint8Array(buf) : new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+    if (this.encoding === 'latin1' || this.encoding === 'iso-8859-1' || this.encoding === 'ascii') {
+      let s = '';
+      for (let i = 0; i < raw.length; i += 4096) s += String.fromCharCode.apply(null, raw.subarray(i, i + 4096));
+      return s;
+    }
+    let b = raw;
+    if (this._pending && this._pending.length) {
+      b = new Uint8Array(this._pending.length + raw.length);
+      b.set(this._pending, 0);
+      b.set(raw, this._pending.length);
+      this._pending = null;
+    }
     let s = '', i = 0;
-    if (!this.ignoreBOM && b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf) i = 3;
+    if (!this._bomSeen) {
+      if (stream && b.length > 0 && b.length < 3 && b[0] === 0xef && (b.length === 1 || b[1] === 0xbb)) {
+        this._pending = b.slice();
+        return '';
+      }
+      this._bomSeen = true;
+      if (!this.ignoreBOM && b.length >= 3 && b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf) i = 3;
+    }
+    const invalid = () => {
+      if (this.fatal) {
+        this._pending = null;
+        this._bomSeen = false;
+        throw new TypeError('The encoded data was not valid utf-8');
+      }
+      return 0xfffd;
+    };
     while (i < b.length) {
-      const c = b[i++]; let cp;
-      if (c < 0x80) cp = c;
-      else if (c >= 0xc2 && c < 0xe0 && (b[i] & 0xc0) === 0x80) cp = (c & 31) << 6 | b[i++] & 63;
-      else if (c >= 0xe0 && c < 0xf0 && (b[i] & 0xc0) === 0x80 && (b[i + 1] & 0xc0) === 0x80) { cp = (c & 15) << 12 | (b[i] & 63) << 6 | b[i + 1] & 63; i += 2; }
-      else if (c >= 0xf0 && c < 0xf5 && (b[i] & 0xc0) === 0x80 && (b[i + 1] & 0xc0) === 0x80 && (b[i + 2] & 0xc0) === 0x80) { cp = (c & 7) << 18 | (b[i] & 63) << 12 | (b[i + 1] & 63) << 6 | b[i + 2] & 63; i += 3; }
-      else { if (this.fatal) throw new TypeError('The encoded data was not valid utf-8'); cp = 0xfffd; }
+      const c = b[i];
+      if (c < 0x80) { s += String.fromCharCode(c); i++; continue; }
+      let need = 0;
+      if (c >= 0xc2 && c <= 0xdf) need = 2;
+      else if (c >= 0xe0 && c <= 0xef) need = 3;
+      else if (c >= 0xf0 && c <= 0xf4) need = 4;
+      else { s += String.fromCodePoint(invalid()); i++; continue; }
+      if (i + need > b.length) {
+        // Validate the available prefix so invalid leading bytes aren't buffered across chunks.
+        let validPrefix = true;
+        if (i + 1 < b.length) {
+          const b1 = b[i + 1];
+          if (need === 3 && c === 0xe0) validPrefix = b1 >= 0xa0 && b1 <= 0xbf;
+          else if (need === 3 && c === 0xed) validPrefix = b1 >= 0x80 && b1 <= 0x9f;
+          else if (need === 4 && c === 0xf0) validPrefix = b1 >= 0x90 && b1 <= 0xbf;
+          else if (need === 4 && c === 0xf4) validPrefix = b1 >= 0x80 && b1 <= 0x8f;
+          else validPrefix = (b1 & 0xc0) === 0x80;
+        }
+        if (validPrefix && i + 2 < b.length && (b[i + 2] & 0xc0) !== 0x80) validPrefix = false;
+        if (stream && validPrefix) {
+          this._pending = b.slice(i);
+          break;
+        }
+        if (!validPrefix) { s += String.fromCodePoint(invalid()); i++; continue; }
+        // Non-streaming truncated valid prefix: emit one U+FFFD (or throw if fatal) and consume it.
+        s += String.fromCodePoint(invalid());
+        i = b.length;
+        break;
+      }
+      const b1 = b[i + 1];
+      let cp = -1;
+      if (need === 2) {
+        if ((b1 & 0xc0) === 0x80) { cp = ((c & 0x1f) << 6) | (b1 & 0x3f); i += 2; }
+      } else if (need === 3) {
+        const b2 = b[i + 2];
+        const b1Ok = c === 0xe0 ? (b1 >= 0xa0 && b1 <= 0xbf)
+          : c === 0xed ? (b1 >= 0x80 && b1 <= 0x9f)
+          : (b1 & 0xc0) === 0x80;
+        if (b1Ok && (b2 & 0xc0) === 0x80) {
+          cp = ((c & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f);
+          i += 3;
+        }
+      } else {
+        const b2 = b[i + 2], b3 = b[i + 3];
+        const b1Ok = c === 0xf0 ? (b1 >= 0x90 && b1 <= 0xbf)
+          : c === 0xf4 ? (b1 >= 0x80 && b1 <= 0x8f)
+          : (b1 & 0xc0) === 0x80;
+        if (b1Ok && (b2 & 0xc0) === 0x80 && (b3 & 0xc0) === 0x80) {
+          cp = ((c & 0x07) << 18) | ((b1 & 0x3f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f);
+          i += 4;
+        }
+      }
+      if (cp < 0) {
+        // Consume only the maximal valid subpart (at least the lead byte).
+        let skip = 1;
+        if (need === 3) {
+          const b1Ok = c === 0xe0 ? (b1 >= 0xa0 && b1 <= 0xbf) : c === 0xed ? (b1 >= 0x80 && b1 <= 0x9f) : (b1 & 0xc0) === 0x80;
+          if (b1Ok) skip = 2;
+        } else if (need === 4) {
+          const b1Ok = c === 0xf0 ? (b1 >= 0x90 && b1 <= 0xbf) : c === 0xf4 ? (b1 >= 0x80 && b1 <= 0x8f) : (b1 & 0xc0) === 0x80;
+          if (b1Ok) { skip = (b[i + 2] & 0xc0) === 0x80 ? 3 : 2; }
+        }
+        cp = invalid();
+        i += skip;
+      }
       s += String.fromCodePoint(cp);
     }
+    if (!stream) { this._pending = null; this._bomSeen = false; }
     return s;
   }
 }
 const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+const B64_LUT = new Int8Array(128).fill(-1);
+for (let i = 0; i < 64; i++) B64_LUT[B64.charCodeAt(i)] = i;
+B64_LUT[45] = 62; // '-' (base64url)
+B64_LUT[95] = 63; // '_' (base64url)
 function bytesToB64(b) {
   let s = '';
   for (let i = 0; i < b.length; i += 3) {
@@ -158,13 +274,31 @@ function bytesToB64(b) {
   return s;
 }
 function b64ToBytes(s) {
-  s = String(s).replace(/[\s=]/g, '').replace(/-/g, '+').replace(/_/g, '/');
-  const out = []; let acc = 0, bits = 0;
-  for (const ch of s) { const v = B64.indexOf(ch); if (v < 0) throw new DOMException('The string to be decoded is not correctly encoded.', 'InvalidCharacterError'); acc = acc << 6 | v; bits += 6; if (bits >= 8) { bits -= 8; out.push(acc >> bits & 255); acc &= (1 << bits) - 1; } }
-  return new Uint8Array(out);
+  s = String(s).replace(/[\s=]/g, '');
+  const len = s.length;
+  const out = new Uint8Array((len * 3) >> 2);
+  let acc = 0, bits = 0, o = 0;
+  for (let i = 0; i < len; i++) {
+    const cc = s.charCodeAt(i);
+    const v = cc < 128 ? B64_LUT[cc] : -1;
+    if (v < 0) throw new DOMException('The string to be decoded is not correctly encoded.', 'InvalidCharacterError');
+    acc = (acc << 6) | v;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out[o++] = (acc >> bits) & 255;
+      acc &= (1 << bits) - 1;
+    }
+  }
+  return o === out.length ? out : out.subarray(0, o);
 }
 const btoa = s => { s = String(s); const b = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) { if (s.charCodeAt(i) > 255) throw new DOMException('Invalid character', 'InvalidCharacterError'); b[i] = s.charCodeAt(i); } return bytesToB64(b); };
-const atob = s => { let o = ''; for (const x of b64ToBytes(s)) o += String.fromCharCode(x); return o; };
+const atob = s => {
+  const bytes = b64ToBytes(s);
+  let o = '';
+  for (let i = 0; i < bytes.length; i += 4096) o += String.fromCharCode.apply(null, bytes.subarray(i, i + 4096));
+  return o;
+};
 
 // ----- URL ------------------------------------------------------------------------------------
 
@@ -249,7 +383,19 @@ class URL {
     const auth = this._username ? this._username + (this._password ? ':' + this._password : '') + '@' : '';
     return this._protocol + '//' + auth + this.host + this._pathname + this._search + this._hash;
   }
-  set href(v) { Object.assign(this, new URL(v)); }
+  set href(v) {
+    const u = new URL(v);
+    this._protocol = u._protocol;
+    this._username = u._username;
+    this._password = u._password;
+    this._hostname = u._hostname;
+    this._port = u._port;
+    this._pathname = u._pathname;
+    this._search = u._search;
+    this._hash = u._hash;
+    this._opaque = u._opaque;
+    this._params._parse(this._search);
+  }
   toString() { return this.href; } toJSON() { return this.href; }
 }
 
@@ -348,7 +494,8 @@ class Response extends Body {
 }
 class Blob {
   constructor(parts = [], opts = {}) {
-    const bufs = parts.map(bodyToBytes); const n = bufs.reduce((a, b) => a + b.length, 0);
+    const bufs = parts.map(p => bodyToBytes(p === null || p === undefined ? String(p) : p));
+    const n = bufs.reduce((a, b) => a + b.length, 0);
     this._bytes = new Uint8Array(n); let o = 0; for (const b of bufs) { this._bytes.set(b, o); o += b.length; }
     this.type = opts.type || '';
   }
@@ -743,7 +890,7 @@ const mutationObservers = new Set();
 class MutationObserver {
   constructor(cb) { this._cb = cb; this._targets = []; this._queue = []; }
   observe(target, opts = {}) {
-    if (!opts.childList && !opts.attributes && !opts.characterData && !(opts.attributeFilter || opts.attributeOldValue)) throw new TypeError("The options object must set at least one of 'attributes', 'characterData', or 'childList' to true.");
+    if (!opts.childList && !opts.attributes && !opts.characterData && !(opts.attributeFilter || opts.attributeOldValue || opts.characterDataOldValue)) throw new TypeError("The options object must set at least one of 'attributes', 'characterData', or 'childList' to true.");
     const o = { ...opts }; if (o.attributeOldValue || o.attributeFilter) o.attributes = o.attributes !== false;
     if (o.characterDataOldValue) o.characterData = o.characterData !== false;
     this._targets = this._targets.filter(t => t.target !== target); this._targets.push({ target, opts: o });
@@ -1492,9 +1639,19 @@ function structuredCloneImpl(v, seen = new Map()) {
   if (v instanceof RegExp) return new RegExp(v.source, v.flags);
   if (v instanceof Map) { out = new Map(); seen.set(v, out); for (const [k, x] of v) out.set(structuredCloneImpl(k, seen), structuredCloneImpl(x, seen)); return out; }
   if (v instanceof Set) { out = new Set(); seen.set(v, out); for (const x of v) out.add(structuredCloneImpl(x, seen)); return out; }
-  if (ArrayBuffer.isView(v)) return new v.constructor(v);
-  if (v instanceof ArrayBuffer) return v.slice(0);
-  if (v instanceof Error) { const e = new v.constructor(v.message); e.stack = v.stack; return e; }
+  if (v instanceof DataView) { out = new DataView(v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength)); seen.set(v, out); return out; }
+  if (ArrayBuffer.isView(v)) { out = new v.constructor(v); seen.set(v, out); return out; }
+  if (v instanceof ArrayBuffer) { out = v.slice(0); seen.set(v, out); return out; }
+  if (v instanceof Blob) {
+    out = (typeof File !== 'undefined' && v instanceof File)
+      ? new File([v._bytes], v.name, { type: v.type, lastModified: v.lastModified })
+      : new Blob([v._bytes], { type: v.type });
+    seen.set(v, out);
+    return out;
+  }
+  if (v instanceof URL) { out = new URL(v.href); seen.set(v, out); return out; }
+  if (v instanceof URLSearchParams) { out = new URLSearchParams(v.toString()); seen.set(v, out); return out; }
+  if (v instanceof Error) { const e = new v.constructor(v.message); e.stack = v.stack; seen.set(v, e); return e; }
   if (v instanceof Node) throw new DOMException('Nodes cannot be cloned.', 'DataCloneError');
   out = Array.isArray(v) ? [] : {}; seen.set(v, out);
   for (const k of Object.keys(v)) out[k] = structuredCloneImpl(v[k], seen);

@@ -725,6 +725,9 @@ impl Document {
         if self.node(old).parent != Some(parent) {
             return Err(DomError::NotFound);
         }
+        if new == old {
+            return Ok(old);
+        }
         let next = self.node(old).next;
         self.insert_before(parent, new, Some(old))?;
         let _ = next;
@@ -763,8 +766,7 @@ impl Document {
 
     pub fn get_attr(&self, id: NodeId, name: &str) -> Option<&str> {
         let e = self.element(id)?;
-        let name = name.to_ascii_lowercase();
-        e.attrs.iter().find(|(k, _)| *k == name).map(|(_, v)| v.as_str())
+        e.attrs.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
     }
 
     pub fn has_attr(&self, id: NodeId, name: &str) -> bool {
@@ -908,10 +910,19 @@ impl Document {
     }
 
     pub fn set_selection(&mut self, id: NodeId, start: usize, end: usize) {
+        let val = self.value(id);
+        let clamp_boundary = |mut i: usize| -> usize {
+            i = i.min(val.len());
+            while i > 0 && !val.is_char_boundary(i) {
+                i -= 1;
+            }
+            i
+        };
+        let s = clamp_boundary(start);
+        let e_pos = clamp_boundary(end);
         if let Some(e) = self.element_mut(id) {
-            let len = e.form.value.len();
-            e.form.selection_start = start.min(len);
-            e.form.selection_end = end.min(len);
+            e.form.selection_start = s;
+            e.form.selection_end = e_pos;
         }
         self.dirty.paint = true;
     }
@@ -1247,6 +1258,16 @@ impl Document {
                     freed.push(n);
                 }
             }
+        }
+        if !freed.is_empty() {
+            let freed_set: HashSet<NodeId> = freed.iter().copied().collect();
+            if self.focused_node.is_some_and(|n| freed_set.contains(&n)) {
+                self.focused_node = None;
+            }
+            self.focus_trail.retain(|n| !freed_set.contains(n));
+            self.hover_path.retain(|n| !freed_set.contains(n));
+            self.active_path.retain(|n| !freed_set.contains(n));
+            self.focus_path.retain(|n| !freed_set.contains(n));
         }
         self.freed.extend(freed.iter().copied());
         freed
@@ -1585,5 +1606,37 @@ mod tests {
         assert_eq!(d.outer_html(copy), d.outer_html(div));
         assert!(!d.element(copy).unwrap().flags.hover);
         assert!(d.parent(copy).is_none());
+    }
+
+    #[test]
+    fn replace_child_with_self_is_noop() {
+        let mut d = Document::new();
+        let body = d.body().unwrap();
+        let a = d.create_element("div");
+        d.append_child(body, a).unwrap();
+        assert_eq!(d.replace_child(body, a, a).unwrap(), a);
+        assert_eq!(d.parent(a), Some(body));
+        assert_eq!(d.children(body).collect::<Vec<_>>(), vec![a]);
+    }
+
+    #[test]
+    fn set_selection_clamps_unedited_textarea_utf8_safely() {
+        let d_html = "<textarea>héllo</textarea>";
+        let mut d = Document::parse(d_html);
+        let ta = d.query_selector(d.root(), "textarea").unwrap().unwrap();
+        // Byte 2 splits 'é' (bytes 1..3); set_selection must clamp to a valid char boundary against value(ta).
+        d.set_selection(ta, 2, 100);
+        let el = d.element(ta).unwrap();
+        let v = d.value(ta);
+        assert!(v.is_char_boundary(el.form.selection_start));
+        assert_eq!(el.form.selection_end, v.len());
+    }
+
+    #[test]
+    fn raw_text_script_ignores_prefix_closing_tags() {
+        let d = Document::parse("<script>const s = '</script-foo>';</script><p>ok</p>");
+        let sc = d.query_selector(d.root(), "script").unwrap().unwrap();
+        assert_eq!(d.text_content(sc), "const s = '</script-foo>';");
+        assert!(d.query_selector(d.root(), "p").unwrap().is_some());
     }
 }

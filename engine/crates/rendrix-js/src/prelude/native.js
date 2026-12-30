@@ -92,16 +92,41 @@ const fsExt = Object.freeze({
       });
     } catch (e) { rej(e); }
   }),
-  watch: (p, opts, cb) => {
-    if (typeof opts === 'function') { cb = opts; opts = {}; }
-    opts = opts || {};
-    const id = N('fs_watch', String(p), !!opts.recursive, opts.intervalMs ?? 200);
-    const timer = setInterval(() => {
-      const evs = JSON.parse(N('fs_poll_events'));
-      for (const ev of evs) if (ev.id === id && typeof cb === 'function') cb(ev);
-    }, opts.intervalMs ?? 200);
-    return { id, close() { clearInterval(timer); return N('fs_unwatch', id); } };
-  },
+  watch: (() => {
+    const handlers = new Map();
+    let timer = null;
+    let currentMs = 200;
+    const restart = () => {
+      if (timer) { clearInterval(timer); timer = null; }
+      if (!handlers.size) return;
+      let minMs = Infinity;
+      for (const h of handlers.values()) if (h.ms < minMs) minMs = h.ms;
+      currentMs = Math.max(15, minMs);
+      timer = setInterval(() => {
+        const evs = JSON.parse(N('fs_poll_events'));
+        for (const ev of evs) {
+          const h = handlers.get(ev.id);
+          if (h && typeof h.cb === 'function') h.cb(ev);
+        }
+      }, currentMs);
+    };
+    return (p, opts, cb) => {
+      if (typeof opts === 'function') { cb = opts; opts = {}; }
+      opts = opts || {};
+      const ms = opts.intervalMs ?? 200;
+      const id = N('fs_watch', String(p), !!opts.recursive, ms);
+      handlers.set(id, { cb, ms });
+      if (!timer || ms < currentMs) restart();
+      return {
+        id,
+        close() {
+          handlers.delete(id);
+          restart();
+          return N('fs_unwatch', id);
+        },
+      };
+    };
+  })(),
   cancel: opId => N('fs_cancel', Number(opId)),
 });
 
@@ -127,44 +152,72 @@ const envApi = Object.freeze({
   list: () => JSON.parse(N('sys_env_list')),
 });
 
+const __procHandlers = new Map();
+let __procTimer = null;
+function __addProcHandler(id, fn) {
+  __procHandlers.set(id, fn);
+  if (!__procTimer) {
+    __procTimer = setInterval(() => {
+      const evs = JSON.parse(N('sys_process_poll'));
+      for (const ev of evs) {
+        const h = __procHandlers.get(ev.id);
+        if (h) h(ev);
+      }
+    }, 25);
+  }
+}
+function __removeProcHandler(id) {
+  __procHandlers.delete(id);
+  if (__procHandlers.size === 0 && __procTimer) { clearInterval(__procTimer); __procTimer = null; }
+}
+
 const processApi = Object.freeze({
   spawn(program, args = [], opts = {}) {
     const info = JSON.parse(N('sys_process_spawn', String(program), JSON.stringify(args), String(opts.cwd || ''), opts.env ? JSON.stringify(opts.env) : ''));
     const target = new EventTarget();
-    const timer = setInterval(() => {
-      const evs = JSON.parse(N('sys_process_poll'));
-      for (const ev of evs) {
-        if (ev.id !== info.id) continue;
-        if (ev.event === 'exit') { clearInterval(timer); target.dispatchEvent(new CustomEvent('exit', { detail: { code: ev.code } })); }
-        else target.dispatchEvent(new CustomEvent(ev.event, { detail: ev.data }));
-      }
-    }, 25);
+    __addProcHandler(info.id, ev => {
+      if (ev.event === 'exit') { __removeProcHandler(info.id); target.dispatchEvent(new CustomEvent('exit', { detail: { code: ev.code } })); }
+      else target.dispatchEvent(new CustomEvent(ev.event, { detail: ev.data }));
+    });
     return Object.assign(target, {
       id: info.id,
       pid: info.pid,
       writeStdin: data => N('sys_process_stdin', info.id, String(data)),
-      kill: () => { clearInterval(timer); return N('sys_process_kill', info.id); },
+      kill: () => { __removeProcHandler(info.id); return N('sys_process_kill', info.id); },
     });
   },
   list: () => JSON.parse(N('sys_process_list')),
 });
 
+const __ipcHandlers = new Map();
+let __ipcTimer = null;
+function __addIpcHandler(id, fn) {
+  __ipcHandlers.set(id, fn);
+  if (!__ipcTimer) {
+    __ipcTimer = setInterval(() => {
+      const evs = JSON.parse(N('sys_ipc_poll'));
+      for (const ev of evs) {
+        const h = __ipcHandlers.get(ev.id);
+        if (h) h(ev);
+      }
+    }, 25);
+  }
+}
+function __removeIpcHandler(id) {
+  __ipcHandlers.delete(id);
+  if (__ipcHandlers.size === 0 && __ipcTimer) { clearInterval(__ipcTimer); __ipcTimer = null; }
+}
+
 const ipcApi = Object.freeze({
   listen(name, onMessage) {
     const info = JSON.parse(N('sys_ipc_listen', String(name)));
-    const timer = setInterval(() => {
-      const evs = JSON.parse(N('sys_ipc_poll'));
-      for (const ev of evs) if (ev.id === info.id && typeof onMessage === 'function') onMessage(ev.data);
-    }, 25);
-    return { ...info, close() { clearInterval(timer); return N('sys_ipc_close', info.id); } };
+    if (typeof onMessage === 'function') __addIpcHandler(info.id, ev => onMessage(ev.data));
+    return { ...info, close() { __removeIpcHandler(info.id); return N('sys_ipc_close', info.id); } };
   },
   connect(name, onMessage) {
     const id = N('sys_ipc_connect', String(name));
-    const timer = onMessage ? setInterval(() => {
-      const evs = JSON.parse(N('sys_ipc_poll'));
-      for (const ev of evs) if (ev.id === id) onMessage(ev.data);
-    }, 25) : null;
-    return { id, send: msg => N('sys_ipc_send', id, String(msg)), close() { if (timer) clearInterval(timer); return N('sys_ipc_close', id); } };
+    if (typeof onMessage === 'function') __addIpcHandler(id, ev => onMessage(ev.data));
+    return { id, send: msg => N('sys_ipc_send', id, String(msg)), close() { __removeIpcHandler(id); return N('sys_ipc_close', id); } };
   },
 });
 
@@ -356,67 +409,72 @@ const indexedDBImpl = Object.freeze({
 
 // ----- Native Networking ----------------------------------------------------------------------
 const __netInterceptors = [];
+const __netHandlers = new Map();
+let __netTimer = null;
+function __addNetHandler(id, fn) {
+  __netHandlers.set(id, fn);
+  if (!__netTimer) {
+    __netTimer = setInterval(() => {
+      const evs = JSON.parse(N('net_poll_events'));
+      for (const ev of evs) {
+        const h = __netHandlers.get(ev.id);
+        if (h) h(ev);
+      }
+    }, 15);
+  }
+}
+function __removeNetHandler(id) {
+  __netHandlers.delete(id);
+  if (__netHandlers.size === 0 && __netTimer) { clearInterval(__netTimer); __netTimer = null; }
+}
+
 const netApi = Object.freeze({
   lookup: (host, port = 80) => __asyncCall(rid => N('net_lookup', String(host), Number(port), rid)),
   connect(opts) {
     const info = JSON.parse(N('net_tcp_connect', String(opts.host), Number(opts.port), opts.timeoutMs ?? 30000));
     const target = new EventTarget();
-    const timer = setInterval(() => {
-      const evs = JSON.parse(N('net_poll_events'));
-      for (const ev of evs) {
-        if (ev.id !== info.id) continue;
-        if (ev.event === 'data') target.dispatchEvent(new CustomEvent('data', { detail: b64ToBytes(ev.data) }));
-        else if (ev.event === 'close') { clearInterval(timer); target.dispatchEvent(new Event('close')); }
-        else if (ev.event === 'error') { clearInterval(timer); target.dispatchEvent(new CustomEvent('error', { detail: ev.error })); }
-      }
-    }, 15);
+    __addNetHandler(info.id, ev => {
+      if (ev.event === 'data') target.dispatchEvent(new CustomEvent('data', { detail: b64ToBytes(ev.data) }));
+      else if (ev.event === 'close') { __removeNetHandler(info.id); target.dispatchEvent(new Event('close')); }
+      else if (ev.event === 'error') { __removeNetHandler(info.id); target.dispatchEvent(new CustomEvent('error', { detail: ev.error })); }
+    });
     return Object.assign(target, {
       id: info.id,
       remoteAddress: info.remoteAddress,
       write: data => N('net_tcp_send', info.id, bytesToB64(bodyToBytes(data) || new Uint8Array(0))),
-      close() { clearInterval(timer); return N('net_tcp_close', info.id); },
+      close() { __removeNetHandler(info.id); return N('net_tcp_close', info.id); },
     });
   },
   createServer(opts = {}, onConn) {
     if (typeof opts === 'function') { onConn = opts; opts = {}; }
     const info = JSON.parse(N('net_tcp_listen', String(opts.host || '127.0.0.1'), Number(opts.port || 0)));
-    const timer = setInterval(() => {
-      const evs = JSON.parse(N('net_poll_events'));
-      for (const ev of evs) if (ev.id === info.id && typeof onConn === 'function') onConn(ev);
-    }, 15);
-    return { ...info, close() { clearInterval(timer); return N('net_server_close', info.id); } };
+    if (typeof onConn === 'function') __addNetHandler(info.id, ev => onConn(ev));
+    return { ...info, close() { __removeNetHandler(info.id); return N('net_server_close', info.id); } };
   },
   createUdpSocket(opts = {}) {
     const info = JSON.parse(N('net_udp_bind', String(opts.host || '127.0.0.1'), Number(opts.port || 0)));
     const target = new EventTarget();
-    const timer = setInterval(() => {
-      const evs = JSON.parse(N('net_poll_events'));
-      for (const ev of evs) {
-        if (ev.id === info.id && ev.event === 'udp_message') {
-          target.dispatchEvent(new CustomEvent('message', { detail: { from: ev.from, data: b64ToBytes(ev.data) } }));
-        }
+    __addNetHandler(info.id, ev => {
+      if (ev.event === 'udp_message') {
+        target.dispatchEvent(new CustomEvent('message', { detail: { from: ev.from, data: b64ToBytes(ev.data) } }));
       }
-    }, 15);
+    });
     return Object.assign(target, {
       ...info,
       send: (data, host, port) => N('net_udp_send', info.id, String(host), Number(port), bytesToB64(bodyToBytes(data) || new Uint8Array(0))),
-      close() { clearInterval(timer); return N('net_udp_close', info.id); },
+      close() { __removeNetHandler(info.id); return N('net_udp_close', info.id); },
     });
   },
   download(url, dest, opts = {}) {
     let rid;
-    let progTimer;
     const promise = __asyncCall(id => {
       rid = id;
       if (opts.signal) opts.signal.addEventListener('abort', () => N('net_download_cancel', rid), { once: true });
       if (typeof opts.onProgress === 'function') {
-        progTimer = setInterval(() => {
-          const evs = JSON.parse(N('net_poll_events'));
-          for (const ev of evs) if (ev.id === rid && ev.event === 'download_progress') opts.onProgress(ev);
-        }, 50);
+        __addNetHandler(rid, ev => { if (ev.event === 'download_progress') opts.onProgress(ev); });
       }
       N('net_download', id, String(url), String(dest));
-    }).finally(() => { if (progTimer) clearInterval(progTimer); });
+    }).finally(() => { if (rid !== undefined) __removeNetHandler(rid); });
     return Object.assign(promise, { cancel: () => N('net_download_cancel', rid) });
   },
   setCache: (enabled, maxEntries = 64) => N('net_set_cache', !!enabled, Number(maxEntries)),
@@ -430,24 +488,21 @@ const netApi = Object.freeze({
 const httpServerApi = Object.freeze({
   createServer(handler, opts = {}) {
     const info = JSON.parse(N('net_http_listen', String(opts.host || '127.0.0.1'), Number(opts.port || 0)));
-    const timer = setInterval(async () => {
-      const evs = JSON.parse(N('net_poll_events'));
-      for (const ev of evs) {
-        if (ev.id !== info.id || ev.event !== 'request') continue;
-        const req = { method: ev.method, path: ev.path, peer: ev.peer, headers: ev.headers, body: b64ToBytes(ev.body) };
-        try {
-          const res = await handler(req);
-          const status = res && res.status || 200;
-          const statusText = res && res.statusText || 'OK';
-          const headers = res && res.headers ? Object.entries(res.headers) : [['content-type', 'text/plain; charset=utf-8']];
-          const body = bodyToBytes(res && res.body !== undefined ? res.body : '') || new Uint8Array(0);
-          N('net_http_respond', ev.reqId, status, statusText, JSON.stringify(headers), bytesToB64(body));
-        } catch (e) {
-          N('net_http_respond', ev.reqId, 500, 'Internal Server Error', JSON.stringify([['content-type', 'text/plain']]), bytesToB64(new TextEncoder().encode(String(e))));
-        }
+    __addNetHandler(info.id, async ev => {
+      if (ev.event !== 'request') return;
+      const req = { method: ev.method, path: ev.path, peer: ev.peer, headers: ev.headers, body: b64ToBytes(ev.body) };
+      try {
+        const res = await handler(req);
+        const status = res && res.status || 200;
+        const statusText = res && res.statusText || 'OK';
+        const headers = res && res.headers ? Object.entries(res.headers) : [['content-type', 'text/plain; charset=utf-8']];
+        const body = bodyToBytes(res && res.body !== undefined ? res.body : '') || new Uint8Array(0);
+        N('net_http_respond', ev.reqId, status, statusText, JSON.stringify(headers), bytesToB64(body));
+      } catch (e) {
+        N('net_http_respond', ev.reqId, 500, 'Internal Server Error', JSON.stringify([['content-type', 'text/plain']]), bytesToB64(new TextEncoder().encode(String(e))));
       }
-    }, 15);
-    return { ...info, close() { clearInterval(timer); return N('net_server_close', info.id); } };
+    });
+    return { ...info, close() { __removeNetHandler(info.id); return N('net_server_close', info.id); } };
   },
 });
 
@@ -455,11 +510,8 @@ const wsServerApi = Object.freeze({
   createServer(opts = {}, onEvent) {
     if (typeof opts === 'function') { onEvent = opts; opts = {}; }
     const info = JSON.parse(N('net_ws_listen', String(opts.host || '127.0.0.1'), Number(opts.port || 0)));
-    const timer = setInterval(() => {
-      const evs = JSON.parse(N('net_poll_events'));
-      for (const ev of evs) if (ev.id === info.id && typeof onEvent === 'function') onEvent(ev);
-    }, 15);
-    return { ...info, close() { clearInterval(timer); return N('net_server_close', info.id); } };
+    if (typeof onEvent === 'function') __addNetHandler(info.id, ev => onEvent(ev));
+    return { ...info, close() { __removeNetHandler(info.id); return N('net_server_close', info.id); } };
   },
 });
 

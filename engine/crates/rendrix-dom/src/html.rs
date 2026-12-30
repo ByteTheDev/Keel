@@ -120,12 +120,29 @@ impl<'a> Parser<'a> {
             return Token::Eof;
         }
         if let Some(tag) = raw_for {
-            // Raw text / RCDATA: consume until the matching end tag.
-            let lower = self.rest().to_ascii_lowercase();
-            let close = format!("</{tag}");
-            let end = lower.find(&close).unwrap_or(lower.len());
+            // Raw text / RCDATA: consume until a real matching end tag (`</tag` followed by
+            // ASCII whitespace, `/`, `>`, or EOF) without cloning the remaining document.
+            let rest = self.rest();
+            let rb = rest.as_bytes();
+            let tb = tag.as_bytes();
+            let needle_len = 2 + tb.len();
+            let mut end = rest.len();
+            let mut scan = 0;
+            while scan + needle_len <= rb.len() {
+                if rb[scan] == b'<'
+                    && rb[scan + 1] == b'/'
+                    && rb[scan + 2..scan + needle_len].eq_ignore_ascii_case(tb)
+                {
+                    let after = rb.get(scan + needle_len).copied();
+                    if after.is_none() || matches!(after, Some(b'>' | b'/' | b' ' | b'\t' | b'\n' | b'\r' | 0x0c)) {
+                        end = scan;
+                        break;
+                    }
+                }
+                scan += 1;
+            }
             if end > 0 {
-                let text = self.rest()[..end].to_string();
+                let text = rest[..end].to_string();
                 self.pos += end;
                 return Token::Text(text);
             }

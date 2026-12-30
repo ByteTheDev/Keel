@@ -771,7 +771,7 @@ fn accessor_bytes<'a>(file: &File, buffers: &'a [Vec<u8>], index: usize) -> Resu
     let view = file.buffer_views.get(view_index).ok_or_else(|| format!("glTF: bufferView {view_index} is missing"))?;
     let buf = buffers.get(view.buffer).ok_or_else(|| format!("glTF: buffer {} is missing", view.buffer))?;
     let start = view.byte_offset.checked_add(acc.byte_offset).ok_or_else(|| "glTF: accessor offset overflow".to_string())?;
-    let end = start.checked_add(view.byte_length).filter(|e| *e <= buf.len()).ok_or_else(|| "glTF: bufferView runs past its buffer".to_string())?;
+    let end = view.byte_offset.checked_add(view.byte_length).filter(|e| *e <= buf.len()).ok_or_else(|| "glTF: bufferView runs past its buffer".to_string())?;
     if start > end {
         return Err(format!("glTF: accessor {index} starts past its bufferView"));
     }

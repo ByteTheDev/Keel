@@ -361,7 +361,7 @@ fn expand_nested(parent: &str, body: &str) -> Vec<Rule> {
                             if selectors.is_empty() {
                                 continue;
                             }
-                            let declarations = parse_declarations(inner);
+                            let declarations = parse_declarations(&strip_nested(inner));
                             if !declarations.is_empty() {
                                 out.push(Rule::Style(StyleRule { selectors, declarations }));
                             }
@@ -416,8 +416,21 @@ fn strip_nested(body: &str) -> String {
 
 /// Scope the top-level style preludes inside a nested at-rule body with `parent`.
 /// `parent .child` (or `&`-substituted) so `@media` inside a rule keeps its scope.
+/// Bare declarations inside a nested conditional at-rule (e.g. `.card { @media (...) { color: blue; } }`)
+/// are wrapped in `parent { ... }` per CSS Nesting.
 fn scope_nested_at_inner(parent: &str, inner: &str) -> String {
     let mut out = String::new();
+    let mut bare_decls = String::new();
+    let flush_bare = |bare: &mut String, out: &mut String| {
+        let trimmed = bare.trim();
+        if !trimmed.is_empty() {
+            out.push_str(parent);
+            out.push_str(" {");
+            out.push_str(trimmed);
+            out.push_str("} ");
+        }
+        bare.clear();
+    };
     let mut i = 0;
     while i < inner.len() {
         let rest = &inner[i..];
@@ -425,22 +438,21 @@ fn scope_nested_at_inner(parent: &str, inner: &str) -> String {
         let semi = find_unquoted(rest, ';');
         match (brace, semi) {
             (Some(_), Some(sp)) if brace.is_none_or(|b| sp < b) => {
-                // Declaration (only valid if the at-rule accepts them, e.g. @font-face):
-                // keep verbatim.
-                out.push_str(&inner[i..i + sp + 1]);
-                out.push(' ');
+                bare_decls.push_str(&inner[i..i + sp + 1]);
+                bare_decls.push(' ');
                 i += sp + 1;
             }
             (None, Some(sp)) => {
-                out.push_str(&inner[i..i + sp + 1]);
-                out.push(' ');
+                bare_decls.push_str(&inner[i..i + sp + 1]);
+                bare_decls.push(' ');
                 i += sp + 1;
             }
             (None, None) => {
-                out.push_str(&inner[i..]);
+                bare_decls.push_str(&inner[i..]);
                 break;
             }
             (Some(bp), _) => {
+                flush_bare(&mut bare_decls, &mut out);
                 let open = i + bp;
                 let prelude = inner[i..open].trim();
                 let Some(close) = matching_brace(inner, open) else { break };
@@ -475,15 +487,21 @@ fn scope_nested_at_inner(parent: &str, inner: &str) -> String {
             }
         }
     }
+    flush_bare(&mut bare_decls, &mut out);
     out
 }
 
 fn find_unquoted(s: &str, target: char) -> Option<usize> {
     let mut quote: Option<char> = None;
+    let mut escaped = false;
     let mut depth = 0;
     for (i, c) in s.char_indices() {
         if let Some(q) = quote {
-            if c == q {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == q {
                 quote = None;
             }
             continue;
@@ -504,6 +522,7 @@ fn split_keyword(s: &str, kw: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut depth = 0i32;
     let mut quote: Option<char> = None;
+    let mut escaped = false;
     let mut cur = String::new();
     let mut i = 0usize;
     while i < s.len() {
@@ -511,7 +530,11 @@ fn split_keyword(s: &str, kw: &str) -> Vec<String> {
         let clen = c.len_utf8();
         if let Some(q) = quote {
             cur.push(c);
-            if c == q {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == q {
                 quote = None;
             }
             i += clen;
@@ -536,7 +559,8 @@ fn split_keyword(s: &str, kw: &str) -> Vec<String> {
             _ => {
                 let after = i + kw.len();
                 if depth == 0
-                    && s[i..].to_ascii_lowercase().starts_with(kw)
+                    && s.as_bytes().len() >= after
+                    && s.as_bytes()[i..after].eq_ignore_ascii_case(kw.as_bytes())
                     && (cur.is_empty() || cur.ends_with(char::is_whitespace))
                     && (after >= s.len() || s[after..].starts_with(char::is_whitespace) || s[after..].starts_with('('))
                 {
@@ -566,9 +590,14 @@ fn outer_parens(s: &str) -> Option<&str> {
     }
     let mut depth = 0i32;
     let mut quote: Option<char> = None;
+    let mut escaped = false;
     for (i, c) in t.char_indices() {
         if let Some(q) = quote {
-            if c == q {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == q {
                 quote = None;
             }
             continue;
@@ -588,6 +617,32 @@ fn outer_parens(s: &str) -> Option<&str> {
     if depth == 0 { Some(&t[1..t.len() - 1]) } else { None }
 }
 
+/// Find a top-level `:` before any `(` so `(prop: oklch(...))` is recognised as a declaration
+/// rather than a parenthesised boolean group like `((a: 1) and (b: 2))`.
+fn top_level_decl_colon(s: &str) -> Option<usize> {
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (i, c) in s.char_indices() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '"' | '\'' => quote = Some(c),
+            '(' => return None,
+            ':' => return Some(i),
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Parse an `@supports` prelude into a boolean condition tree.
 pub fn parse_supports_condition(s: &str) -> SupportsCondition {
     let s = s.trim();
@@ -599,13 +654,27 @@ pub fn parse_supports_condition(s: &str) -> SupportsCondition {
     if ands.len() > 1 {
         return SupportsCondition::And(ands.iter().map(|p| parse_supports_condition(p)).collect());
     }
-    if let Some(rest) = s.strip_prefix("not ").or_else(|| s.strip_prefix("NOT ")) {
-        return SupportsCondition::Not(Box::new(parse_supports_condition(rest)));
+    if s.len() >= 4 && s.as_bytes()[..3].eq_ignore_ascii_case(b"not") {
+        let next = s.as_bytes()[3];
+        if next.is_ascii_whitespace() || next == b'(' {
+            return SupportsCondition::Not(Box::new(parse_supports_condition(&s[3..])));
+        }
+    }
+    if let Some(inner) = crate::values::strip_func(s, "selector") {
+        return SupportsCondition::Selector(inner.trim().to_string());
     }
     if let Some(inner) = outer_parens(s) {
         let inner = inner.trim();
-        if let Some(rest) = inner.strip_prefix("selector(").or_else(|| inner.strip_prefix("SELECTOR(")) {
-            return rest.strip_suffix(')').map(|r| SupportsCondition::Selector(r.to_string())).unwrap_or(SupportsCondition::Unsupported);
+        if let Some(sel) = crate::values::strip_func(inner, "selector") {
+            return SupportsCondition::Selector(sel.trim().to_string());
+        }
+        // Distinguish `(prop: func(...))` from nested boolean groups `((a: 1) and (b: 2))` or `(not (a: 1))`.
+        if let Some(colon) = top_level_decl_colon(inner) {
+            let name = inner[..colon].trim();
+            let value = inner[colon + 1..].trim();
+            if !name.is_empty() && !name.contains(char::is_whitespace) {
+                return SupportsCondition::Declaration(name.to_ascii_lowercase(), value.to_string());
+            }
         }
         // A nested condition group (contains another parenthesised term).
         if inner.contains('(') {
@@ -769,12 +838,13 @@ impl MediaQueryList {
             }
             let mut media_type = "all".to_string();
             let mut features = Vec::new();
-            for tok in q.split(" and ") {
+            for tok in split_keyword(&q, "and") {
                 let tok = tok.trim();
-                if let Some(inner) = tok.strip_prefix('(').and_then(|t| t.strip_suffix(')')) {
+                if let Some(inner) = outer_parens(tok) {
+                    let inner = inner.trim();
                     match inner.split_once(':') {
                         Some((k, v)) => features.push((k.trim().to_string(), Some(v.trim().to_string()))),
-                        None => features.push((inner.trim().to_string(), None)),
+                        None => features.push((inner.to_string(), None)),
                     }
                 } else if !tok.is_empty() {
                     media_type = tok.to_string();
@@ -808,14 +878,105 @@ fn px(v: &str, cx: &MediaContext) -> Option<f32> {
     }
 }
 
+fn parse_resolution(v: &str) -> Option<f32> {
+    let v = v.trim();
+    if let Some(n) = v.strip_suffix("dppx").or_else(|| v.strip_suffix('x')) {
+        n.trim().parse().ok()
+    } else if let Some(n) = v.strip_suffix("dpi") {
+        n.trim().parse::<f32>().ok().map(|x| x / 96.0)
+    } else if let Some(n) = v.strip_suffix("dpcm") {
+        n.trim().parse::<f32>().ok().map(|x| x * 2.54 / 96.0)
+    } else {
+        v.parse().ok()
+    }
+}
+
+/// Evaluate Media Queries Level 4 range syntax, e.g. `width >= 600px`, `600px <= width <= 900px`,
+/// `height < 500px`, `inline-size > 400px`.
+fn range_feature_matches(expr: &str, cx: &MediaContext) -> bool {
+    #[derive(Clone, Copy)]
+    enum Op { Lt, Le, Gt, Ge, Eq }
+    let cmp = |lhs: f32, op: Op, rhs: f32| match op {
+        Op::Lt => lhs < rhs,
+        Op::Le => lhs <= rhs,
+        Op::Gt => lhs > rhs,
+        Op::Ge => lhs >= rhs,
+        Op::Eq => (lhs - rhs).abs() < 0.5,
+    };
+    let mut parts: Vec<String> = Vec::new();
+    let mut ops: Vec<Op> = Vec::new();
+    let b = expr.as_bytes();
+    let mut i = 0;
+    let mut start = 0;
+    while i < b.len() {
+        let matched = if i + 1 < b.len() && &b[i..i + 2] == b"<=" {
+            Some((Op::Le, 2))
+        } else if i + 1 < b.len() && &b[i..i + 2] == b">=" {
+            Some((Op::Ge, 2))
+        } else if b[i] == b'<' {
+            Some((Op::Lt, 1))
+        } else if b[i] == b'>' {
+            Some((Op::Gt, 1))
+        } else if b[i] == b'=' {
+            Some((Op::Eq, 1))
+        } else {
+            None
+        };
+        if let Some((op, len)) = matched {
+            parts.push(expr[start..i].trim().to_string());
+            ops.push(op);
+            i += len;
+            start = i;
+        } else {
+            i += 1;
+        }
+    }
+    if ops.is_empty() {
+        return false;
+    }
+    parts.push(expr[start..].trim().to_string());
+    let feature_val = |name: &str| -> Option<f32> {
+        match name {
+            "width" | "inline-size" => Some(cx.width),
+            "height" | "block-size" => Some(cx.height),
+            "resolution" => Some(cx.dpr),
+            _ => None,
+        }
+    };
+    let parse_rhs = |feat: &str, val: &str| -> Option<f32> {
+        if feat == "resolution" { parse_resolution(val) } else { px(val, cx) }
+    };
+    match (parts.as_slice(), ops.as_slice()) {
+        ([a, b], [op]) => {
+            if let Some(fv) = feature_val(a) {
+                parse_rhs(a, b).is_some_and(|rv| cmp(fv, *op, rv))
+            } else if let Some(fv) = feature_val(b) {
+                parse_rhs(b, a).is_some_and(|lv| cmp(lv, *op, fv))
+            } else {
+                false
+            }
+        }
+        ([a, mid, c], [op1, op2]) => {
+            if let Some(fv) = feature_val(mid) {
+                let left_ok = parse_rhs(mid, a).is_some_and(|lv| cmp(lv, *op1, fv));
+                let right_ok = parse_rhs(mid, c).is_some_and(|rv| cmp(fv, *op2, rv));
+                left_ok && right_ok
+            } else {
+                false
+            }
+        }
+        _ => false,
+    }
+}
+
 fn feature_matches(k: &str, v: Option<&str>, cx: &MediaContext) -> bool {
     match (k, v) {
-        ("min-width", Some(v)) => px(v, cx).is_some_and(|x| cx.width >= x),
-        ("max-width", Some(v)) => px(v, cx).is_some_and(|x| cx.width <= x),
-        ("width", Some(v)) => px(v, cx).is_some_and(|x| (cx.width - x).abs() < 0.5),
-        ("min-height", Some(v)) => px(v, cx).is_some_and(|x| cx.height >= x),
-        ("max-height", Some(v)) => px(v, cx).is_some_and(|x| cx.height <= x),
-        ("height", Some(v)) => px(v, cx).is_some_and(|x| (cx.height - x).abs() < 0.5),
+        ("min-width", Some(v)) | ("min-inline-size", Some(v)) => px(v, cx).is_some_and(|x| cx.width >= x),
+        ("max-width", Some(v)) | ("max-inline-size", Some(v)) => px(v, cx).is_some_and(|x| cx.width <= x),
+        ("width", Some(v)) | ("inline-size", Some(v)) => px(v, cx).is_some_and(|x| (cx.width - x).abs() < 0.5),
+        ("min-height", Some(v)) | ("min-block-size", Some(v)) => px(v, cx).is_some_and(|x| cx.height >= x),
+        ("max-height", Some(v)) | ("max-block-size", Some(v)) => px(v, cx).is_some_and(|x| cx.height <= x),
+        ("height", Some(v)) | ("block-size", Some(v)) => px(v, cx).is_some_and(|x| (cx.height - x).abs() < 0.5),
         ("orientation", Some("landscape")) => cx.width >= cx.height,
         ("orientation", Some("portrait")) => cx.width < cx.height,
         ("prefers-color-scheme", Some("dark")) => cx.dark,
@@ -825,11 +986,14 @@ fn feature_matches(k: &str, v: Option<&str>, cx: &MediaContext) -> bool {
         ("prefers-reduced-transparency", Some("reduce")) => cx.reduced_transparency,
         ("prefers-reduced-transparency", Some("no-preference")) => !cx.reduced_transparency,
         ("min-resolution", Some(v)) | ("-webkit-min-device-pixel-ratio", Some(v)) => {
-            let n = v.trim_end_matches("dppx").trim_end_matches('x').parse::<f32>().unwrap_or(f32::MAX);
-            cx.dpr >= n
+            parse_resolution(v).is_some_and(|n| cx.dpr >= n)
+        }
+        ("max-resolution", Some(v)) | ("-webkit-max-device-pixel-ratio", Some(v)) => {
+            parse_resolution(v).is_some_and(|n| cx.dpr <= n)
         }
         ("hover", Some("hover")) | ("pointer", Some("fine")) => true,
         ("color", None) => true,
+        (expr, None) if expr.contains('<') || expr.contains('>') || expr.contains('=') => range_feature_matches(expr, cx),
         _ => false,
     }
 }
@@ -960,5 +1124,60 @@ mod tests {
     fn semicolons_inside_url_survive() {
         let d = parse_declarations("background: url(\"data:image/png;base64,AAA\"); color: red");
         assert_eq!(d.len(), 2);
+    }
+
+    #[test]
+    fn supports_functions_selector_and_not_without_space() {
+        let sheet = Stylesheet::parse(
+            "@supports (color: oklch(0.7 0.2 120)) { .ok { color: green; } }
+             @supports selector(:has(*)) { .has { color: blue; } }
+             @supports not(display: bogus-xyz) { .neg { color: red; } }",
+        );
+        assert_eq!(sheet.rules.len(), 3);
+        assert!(matches!(&sheet.rules[0], Rule::Supports(SupportsCondition::Declaration(n, v), inner) if n == "color" && v == "oklch(0.7 0.2 120)" && inner.len() == 1));
+        assert!(matches!(&sheet.rules[1], Rule::Supports(SupportsCondition::Selector(s), inner) if s == ":has(*)" && inner.len() == 1));
+        assert!(matches!(&sheet.rules[2], Rule::Supports(SupportsCondition::Not(inner_c), inner) if matches!(inner_c.as_ref(), SupportsCondition::Declaration(n, v) if n == "display" && v == "bogus-xyz") && inner.len() == 1));
+        assert!(crate::cascade::supports_declaration("color", "oklch(0.7 0.2 120)"));
+        assert!(!crate::cascade::supports_declaration("display", "bogus-xyz"));
+    }
+
+    #[test]
+    fn mq4_range_syntax_and_dpi_resolution() {
+        let r = MediaQueryList::parse("(600px <= width <= 900px) and (min-resolution: 192dpi)");
+        assert!(r.matches(&MediaContext { width: 700.0, dpr: 2.0, ..Default::default() }));
+        assert!(!r.matches(&MediaContext { width: 599.0, dpr: 2.0, ..Default::default() }));
+        assert!(!r.matches(&MediaContext { width: 700.0, dpr: 1.0, ..Default::default() }));
+    }
+
+    #[test]
+    fn doubly_nested_rules_do_not_leak_declarations() {
+        let sheet = Stylesheet::parse(".a { .b { color: red; .c { background: blue; } } }");
+        let styles: Vec<&StyleRule> = sheet.rules.iter().filter_map(|r| match r { Rule::Style(s) => Some(s), _ => None }).collect();
+        let b_rule = styles.iter().find(|r| r.declarations.iter().any(|d| d.name == "color")).expect(".b rule");
+        assert_eq!(b_rule.declarations.len(), 1, "nested .c must not leak into .b declarations");
+        assert!(styles.iter().any(|r| r.declarations.iter().any(|d| d.name == "background")));
+    }
+
+    #[test]
+    fn utf8_in_func_and_calc_inside_min_max_clamp() {
+        let cx = crate::LengthContext { font_size: 16.0, root_font_size: 16.0, viewport_w: 1000.0, viewport_h: 800.0, container_w: 1000.0, container_h: 800.0, vertical: false };
+        // Must not panic on multibyte UTF-8 inside function calls.
+        assert!(crate::values::parse_length("calc(é)", &cx).is_none());
+        // Math expressions inside min()/max()/clamp() evaluate properly.
+        let v = crate::values::parse_length("min(100% - 2rem, 640px)", &cx).expect("min with calc");
+        assert!((v.resolve(1000.0).unwrap() - 640.0).abs() < 0.01);
+        assert!((v.resolve(500.0).unwrap() - 468.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn attribute_selectors_with_brackets_and_operators_in_quotes() {
+        let s1 = Selector::parse_list(r#"input[name="user[email]"]"#);
+        assert_eq!(s1.len(), 1);
+        let s2 = Selector::parse_list(r#"[data-x="a*=b"]"#);
+        assert_eq!(s2.len(), 1);
+        let s3 = Selector::parse_list("#a#b");
+        assert_eq!(s3.len(), 1);
+        assert_eq!(s3[0].compounds[0].id.as_deref(), Some("a"));
+        assert_eq!(s3[0].compounds[0].extra_ids, vec!["b"]);
     }
 }

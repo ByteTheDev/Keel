@@ -3220,3 +3220,99 @@ fn scroll_events_fire_on_element_and_document_scroll() {
     run(&mut r, "window.scrollTo(0, 120);");
     assert_eq!(s(&mut r, "log"), r#"["el:60:false","doc:120:true","win:120"]"#);
 }
+
+#[test]
+fn prelude_and_web_api_bugfix_regressions() {
+    let mut r = rt("<div id=root><span id=a>one</span><span id=b>two</span></div><textarea id=ta required></textarea><select id=ms multiple><option value=x>X</option><option value=y>Y</option></select>");
+    run(
+        &mut r,
+        r#"
+        // 1. Intl.NumberFormat roundAt carry must not multiply by 10.
+        globalThis.nfCarry = new Intl.NumberFormat('en-US', { maximumSignificantDigits: 1 }).format(99);
+        // 2. Intl.Collator sensitivity:'case' ignores accents, and caseFirst:'upper' works on multi-char strings.
+        globalThis.colCase = new Intl.Collator('en', { sensitivity: 'case' }).compare('é', 'e');
+        globalThis.colUpper = new Intl.Collator('en', { caseFirst: 'upper' }).compare('Ab', 'ab');
+        // 3. TextDecoder streaming multi-byte UTF-8 and >0x10FFFF invalid sequence safety.
+        const dec = new TextDecoder();
+        const emojiBytes = new TextEncoder().encode('😀');
+        globalThis.streamDec = dec.decode(emojiBytes.subarray(0, 2), { stream: true }) + dec.decode(emojiBytes.subarray(2));
+        globalThis.invalidUtf8Ok = new TextDecoder().decode(new Uint8Array([0xf4, 0x90, 0x80, 0x80])) === '\uFFFD\uFFFD\uFFFD\uFFFD';
+        // 4. TextEncoder.encodeInto reports exact code units read & bytes written.
+        const dest = new Uint8Array(5);
+        globalThis.encInto = new TextEncoder().encodeInto('a😀b', dest);
+        // 5. URL.href setter preserves [SameObject] searchParams and live link.
+        const u = new URL('https://example.com/?a=1');
+        const sp = u.searchParams;
+        u.href = 'https://example.com/?b=2';
+        sp.set('c', '3');
+        globalThis.urlSync = [u.searchParams === sp, u.search];
+        // 6. Blob coerces null/undefined parts to strings.
+        globalThis.blobSize = new Blob([null, undefined, 'x']).size;
+        // 7. BroadcastChannel delivers onmessage once (not twice).
+        let bcCount = 0;
+        const bc1 = new BroadcastChannel('ch1');
+        const bc2 = new BroadcastChannel('ch1');
+        bc2.onmessage = () => { bcCount++; };
+        bc1.postMessage('hi');
+        globalThis.getBcCount = () => bcCount;
+        // 8. EventTarget AT_TARGET runs all target listeners in registration order despite stopPropagation().
+        const et = new EventTarget();
+        const etLog = [];
+        et.addEventListener('x', e => { etLog.push('1'); e.stopPropagation(); }, true);
+        et.addEventListener('x', () => { etLog.push('2'); }, false);
+        et.dispatchEvent(new Event('x', { bubbles: true }));
+        globalThis.etLog = etLog;
+        // 9. CSSStyleDeclaration preserves case on --* custom properties in getPropertyPriority/removeProperty.
+        const a = document.getElementById('a');
+        a.style.setProperty('--MyVar', '42px', 'important');
+        globalThis.cssCustom = [a.style.getPropertyPriority('--MyVar'), a.style.removeProperty('--MyVar'), a.style.getPropertyValue('--MyVar')];
+        // 10. compareDocumentPosition works on Text nodes and detached nodes.
+        const b = document.getElementById('b');
+        globalThis.cmpText = a.firstChild.compareDocumentPosition(b.firstChild);
+        // 11. document.textContent = ... is a no-op; Element lacks getElementById; fragment scopes getElementById.
+        document.textContent = 'wipe';
+        const frag = document.createDocumentFragment();
+        const fdiv = document.createElement('div');
+        fdiv.id = 'inside';
+        frag.appendChild(fdiv);
+        globalThis.docSafe = [
+          document.getElementById('root') !== null,
+          typeof a.getElementById,
+          frag.getElementById('inside') === fdiv,
+          frag.getElementById('root') === null,
+        ];
+        // 12. <select multiple> and textarea validationMessage.
+        const ms = document.getElementById('ms');
+        const ta = document.getElementById('ta');
+        ms.options[0].selected = true;
+        ms.options[1].selected = true;
+        globalThis.formFix = [ms.type, ms.selectedOptions.length, ta.validationMessage.length > 0];
+        // 13. Nested structuredClone of Blob, URL, DataView.
+        const cloned = structuredClone({ b: new Blob(['ok']), u: new URL('https://x.test/p'), dv: new DataView(new Uint8Array([1, 2, 3, 4]).buffer) });
+        globalThis.cloneNested = [cloned.b instanceof Blob, cloned.b.size, cloned.u instanceof URL, cloned.u.href, cloned.dv instanceof DataView, cloned.dv.getUint8(2)];
+        // 14. Animation cancel() then play() resets finished promise cleanly.
+        const anim = a.animate([{ opacity: 0 }, { opacity: 1 }], 10);
+        anim.cancel();
+        anim.play();
+        globalThis.animReplayed = false;
+        anim.finished.then(() => { globalThis.animReplayed = true; });
+        anim.finish();
+        "#,
+    );
+    assert_eq!(s(&mut r, "nfCarry"), "100");
+    assert_eq!(s(&mut r, "colCase"), "0");
+    assert_eq!(s(&mut r, "colUpper"), "-1");
+    assert_eq!(s(&mut r, "streamDec"), "😀");
+    assert_eq!(s(&mut r, "invalidUtf8Ok"), "true");
+    assert_eq!(s(&mut r, "encInto"), r#"{"read":3,"written":5}"#);
+    assert_eq!(s(&mut r, "urlSync"), r#"[true,"?b=2&c=3"]"#);
+    assert_eq!(s(&mut r, "blobSize"), "14");
+    assert_eq!(s(&mut r, "getBcCount()"), "1");
+    assert_eq!(s(&mut r, "etLog"), r#"["1","2"]"#);
+    assert_eq!(s(&mut r, "cssCustom"), r#"["important","42px",""]"#);
+    assert_eq!(s(&mut r, "cmpText"), "4");
+    assert_eq!(s(&mut r, "docSafe"), r#"[true,"undefined",true,true]"#);
+    assert_eq!(s(&mut r, "formFix"), r#"["select-multiple",2,true]"#);
+    assert_eq!(s(&mut r, "cloneNested"), r#"[true,2,true,"https://x.test/p",true,3]"#);
+    assert_eq!(s(&mut r, "animReplayed"), "true");
+}
