@@ -1412,7 +1412,7 @@ impl<'a> Painter<'a> {
                 }
                 if is_textarea && visible && textarea_max_y > 0.5 && style.scrollbar_width != rendrix_css::ScrollbarWidth::None {
                     let track = (content_h - 4.0).max(1.0);
-                    let thumb = (content_h / textarea_para_h * track).clamp(20.0, track);
+                    let thumb = (content_h / textarea_para_h * track).clamp(20.0_f32.min(track), track);
                     let ty = content_y_base + 2.0 + (ty_scroll / textarea_max_y) * (track - thumb);
                     let sw = if style.scrollbar_width == rendrix_css::ScrollbarWidth::Thin { 4.0 } else { 6.0 };
                     let dark = style.color_scheme.is_dark(engine.dark);
@@ -1773,7 +1773,7 @@ impl<'a> Painter<'a> {
             let (sx, sy) = engine.scroll_offset(node.id as NodeId, max_x, max_y);
             if scrollable_y && max_y > 0.5 && inner[3] > 8.0 {
                 let track = inner[3] - 4.0;
-                let thumb = (inner[3] / content_h.max(1.0) * track).clamp(24.0, track);
+                let thumb = (inner[3] / content_h.max(1.0) * track).clamp(24.0_f32.min(track), track);
                 let ty = inner[1] + 2.0 + (sy / max_y) * (track - thumb);
                 let x = inner[0] + inner[2] - w - 2.0;
                 if track_c.a > 0.0 {
@@ -1784,7 +1784,7 @@ impl<'a> Painter<'a> {
             if scrollable_x && max_x > 0.5 && inner[2] > 8.0 {
                 let track = inner[2] - 4.0 - if scrollable_y && max_y > 0.5 { w + 4.0 } else { 0.0 };
                 if track > 8.0 {
-                    let thumb = (inner[2] / content_w.max(1.0) * track).clamp(24.0, track);
+                    let thumb = (inner[2] / content_w.max(1.0) * track).clamp(24.0_f32.min(track), track);
                     let tx = inner[0] + 2.0 + (sx / max_x) * (track - thumb);
                     let y = inner[1] + inner[3] - w - 2.0;
                     if track_c.a > 0.0 {
