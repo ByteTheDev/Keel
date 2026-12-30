@@ -1,5 +1,6 @@
 //! Abstract syntax tree.
 use crate::span::Span;
+use std::sync::Arc;
 
 pub type NodeId = u32;
 
@@ -30,7 +31,8 @@ impl Mode {
 pub struct File {
     pub file: u32,
     pub module: String,
-    pub items: Vec<Item>,
+    /// Shared, so that passes can hold an item while they change the program around it.
+    pub items: Vec<Arc<Item>>,
 }
 
 #[derive(Clone, Debug)]

@@ -11,6 +11,8 @@ pub mod iface;
 pub mod ir;
 pub mod lexer;
 pub mod lower;
+pub mod map;
+pub mod nav;
 pub mod ownck;
 pub mod parser;
 pub mod span;

@@ -31,6 +31,8 @@ pub struct Func {
     pub noreturn: bool,
     /// Keel name, for a comment in the output.
     pub origin: String,
+    /// Module that defines it; large programs are compiled one module at a time.
+    pub module: String,
 }
 
 #[derive(Default, Debug)]
@@ -50,6 +52,8 @@ pub struct Module {
     pub tests: Vec<(String, String)>,
     pub uses_db: bool,
     pub uses_net: bool,
+    /// Some loop calls `k_axpy_prefix`.
+    pub uses_axpy: bool,
     /// C libraries named by `extern "c:lib"` declarations.
     pub links: Vec<String>,
 }

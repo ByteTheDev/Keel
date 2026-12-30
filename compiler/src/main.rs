@@ -4,18 +4,24 @@ use keel::driver::{self, Checked};
 use std::process::exit;
 
 mod app;
+mod pkg;
+mod lsp;
 
 const USAGE: &str = "usage: keel <command> [path] [flags]
   build [path] [-o out] [--size]  compile to native code (--size favors smaller binaries)
+  wasm [path] [-o out] [--size]   compile a WASI Preview 1 command
   run [path] [args...]       compile and run
   test [path]                compile and run the tests in *.test.kl (with contracts)
   check [path] [--json]      report diagnostics only
-  fmt [paths...] [--check]   format files in place (--check: list unformatted files, exit 1)
+  fmt [paths...] [--compact] [--check]   format files in place (--check: list unformatted files, exit 1)
   audit [path] [--json]      list every unsafe block, extern fn and +unsafe function
   iface [path] [--check]     write x.kli interface files (--check: exit 1 if any is stale)
   emit-c [path] [--test]     print the generated C
   app <command> [dir]        apps with a Rendrix front end: new, dev, run, build, package,
                              check, setup, doctor (`keel app help`)
+  lsp [project]              serve editor requests over standard I/O
+  pkg add|update|remove|list|verify   vendor packages from a directory or git
+  guide [module|list]        show the agent guide or a standard module API
   version                    print the compiler version
 path is a .kl file or a project directory (sources in dir/src, or dir); default '.'";
 
@@ -27,6 +33,7 @@ struct Args {
     check: bool,
     test: bool,
     size: bool,
+    compact: bool,
     out: Option<String>,
 }
 
@@ -43,7 +50,7 @@ fn parse_args() -> Args {
     if raw[0] == "app" {
         app::main(&raw[1..])
     }
-    let mut a = Args { cmd: raw[0].clone(), pos: vec![], json: false, check: false, test: false, size: false, out: None };
+    let mut a = Args { cmd: raw[0].clone(), pos: vec![], json: false, check: false, test: false, size: false, compact: false, out: None };
     let mut i = 1;
     // `run` passes everything after the program path to the program unchanged
     if a.cmd == "run" {
@@ -61,9 +68,10 @@ fn parse_args() -> Args {
     }
     while i < raw.len() {
         match raw[i].as_str() {
+            "--compact" if a.cmd == "fmt" => a.compact = true,
             "--json" => a.json = true,
             "--check" => a.check = true,
-            "--size" if a.cmd == "build" => a.size = true,
+            "--size" if matches!(a.cmd.as_str(), "build" | "wasm") => a.size = true,
             "--test" => a.test = true,
             "-o" => {
                 i += 1;
@@ -147,13 +155,25 @@ fn write_ifaces(c: &Checked, check: bool) -> Result<Vec<String>, String> {
 fn build(path: &str, args: &Args, out: &std::path::Path) {
     let tests = args.cmd == "test";
     let c = front(path, tests, false, !tests);
-    let (src, mut link) = driver::emit_c(&c, tests);
-    link.c_files = driver::c_sources_for(path);
-    let result = if args.cmd == "run" {
-        driver::compile_run(path, &src, &link, out)
+    let c_files = driver::c_sources_for(path);
+    let result = if args.cmd == "wasm" || args.size {
+        let (src, mut link) = driver::emit_c(&c, tests);
+        link.c_files = c_files;
+        if args.cmd == "wasm" {
+            driver::compile_wasm(&src, &link, out, args.size)
+        } else {
+            driver::compile_with_size(&src, &link, out, true)
+        }
     } else {
-        driver::compile_with_size(&src, &link, out, args.size)
+        let (units, mut link) = driver::emit_units(&c, tests);
+        link.c_files = c_files;
+        match args.cmd.as_str() {
+            "run" => driver::compile_run(path, &units, &link, out),
+            "build" => driver::compile_build(path, &units, &link, out),
+            _ => driver::compile_any(path, &units, &link, out),
+        }
     };
+    std::mem::forget(c);
     if let Err(e) = result {
         eprintln!("error: {}", e);
         exit(3)
@@ -249,7 +269,8 @@ fn fmt_cmd(a: &Args) {
             bad += 1;
             continue;
         }
-        match keel::fmt::format(&src) {
+        let format = if a.compact { keel::fmt::compact } else { keel::fmt::format };
+        match format(&src) {
             Some(out) if out == src => {}
             Some(out) => {
                 changed += 1;
@@ -271,11 +292,37 @@ fn fmt_cmd(a: &Args) {
     }
 }
 
+fn guide(args: &[String]) {
+    let topic = match args {
+        [] => return print!("{}", include_str!("../../AGENT_GUIDE.md")),
+        [name] => name.as_str(),
+        _ => fail_input("usage: keel guide [module|list]"),
+    };
+    if topic == "list" {
+        for (name, _) in driver::STD_FILES { println!("{name}"); }
+        return;
+    }
+    let Some((name, src)) = driver::STD_FILES.iter().find(|(name, _)| *name == topic) else {
+        fail_input("unknown module, use keel guide list");
+    };
+    let mut diags = Diags::default();
+    let parsed = keel::parser::parse_file(src, 0, name, true, &keel::parser::IdGen::new(), &mut diags);
+    if diags.has_errors() { fail_input("could not parse the embedded standard module"); }
+    print!("{}", keel::iface::declarations(&parsed.file, src));
+}
+
 fn main() {
     let a = parse_args();
     let path = a.pos.first().cloned().unwrap_or_else(|| ".".into());
     let path = path.as_str();
     match a.cmd.as_str() {
+        "lsp" => lsp::run(a.pos.first().map(String::as_str)).unwrap_or_else(|e| fail_input(&e.to_string())),
+        "pkg" => pkg::run(&a.pos).unwrap_or_else(|e| fail_input(&e.to_string())),
+        "guide" => guide(&a.pos),
+        "wasm" => {
+            let out = a.out.clone().unwrap_or_else(|| format!("{}.wasm", program_name(path)));
+            build(path, &a, std::path::Path::new(&out));
+        }
         "build" => {
             let out = a.out.clone().unwrap_or_else(|| {
                 if std::path::Path::new(path).is_dir() {
@@ -303,7 +350,8 @@ fn main() {
             run_exe(&exe, &a.pos[1.min(a.pos.len())..])
         }
         "check" => {
-            front(path, true, a.json, false);
+            // exiting is cheaper than freeing the program piece by piece
+            std::mem::forget(front(path, true, a.json, false));
         }
         "fmt" => fmt_cmd(&a),
         "audit" => {

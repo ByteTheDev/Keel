@@ -1,0 +1,1 @@
+for e in math.frequencies(input.lines) { print(e.count, e.value) }

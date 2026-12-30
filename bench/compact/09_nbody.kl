@@ -1,0 +1,71 @@
+struct Body { x, y, z, vx, vy, vz, m float }
+
+solar := 4.0 * math.pi * math.pi
+year := 365.24
+
+fn body(x, y, z, vx, vy, vz, m float) Body { Body(x, y, z, vx * year, vy * year, vz * year, m * 4.0 * math.pi * math.pi) }
+
+fn energy(bs Vec<Body>) float {
+  e := 0.0
+  for i in bs.len {
+    b := bs[i]
+    e += 0.5 * b.m * (b.vx * b.vx + b.vy * b.vy + b.vz * b.vz)
+    for j in i + 1..bs.len {
+      c := bs[j]
+      dx := b.x - c.x
+      dy := b.y - c.y
+      dz := b.z - c.z
+      e -= b.m * c.m / math.sqrt(dx * dx + dy * dy + dz * dz)
+    }
+  }
+  e
+}
+
+fn advance(mut bs Vec<Body>, dt float) {
+  n := bs.len
+  for i in n {
+    for j in i + 1..n {
+      dx := bs[i].x - bs[j].x
+      dy := bs[i].y - bs[j].y
+      dz := bs[i].z - bs[j].z
+      d2 := dx * dx + dy * dy + dz * dz
+      mag := dt / (d2 * math.sqrt(d2))
+      mi := bs[i].m * mag
+      mj := bs[j].m * mag
+      bs[i].vx -= dx * mj
+      bs[i].vy -= dy * mj
+      bs[i].vz -= dz * mj
+      bs[j].vx += dx * mi
+      bs[j].vy += dy * mi
+      bs[j].vz += dz * mi
+    }
+  }
+  for b in n {
+    bs[b].x += dt * bs[b].vx
+    bs[b].y += dt * bs[b].vy
+    bs[b].z += dt * bs[b].vz
+  }
+}
+
+steps := input.int!
+bs := [
+  body(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0),
+  body(4.841431442464721, -1.1603200440274284, -0.10362204447112311, 0.001660076642744037, 0.007699011184197404, -6.90460016972063e-05, 0.0009547919384243266),
+  body(8.34336671824458, 4.124798564124305, -0.4035234171143214, -0.002767425107268624, 0.004998528012349172, 2.3041729757376393e-05, 0.0002858859806661308),
+  body(12.894369562139131, -15.111151401698631, -0.22330757889265573, 0.002964601375647616, 0.0023784717395948095, -2.9658956854023756e-05, 4.366244043351563e-05),
+  body(15.379697114850917, -25.919314609987964, 0.17925877295037118, 0.0026806777249038932, 0.001628241700382423, -9.515922545197159e-05, 5.1513890204661145e-05),
+]
+px := 0.0
+py := 0.0
+pz := 0.0
+for b in bs {
+  px += b.vx * b.m
+  py += b.vy * b.m
+  pz += b.vz * b.m
+}
+bs[0].vx = -px / solar
+bs[0].vy = -py / solar
+bs[0].vz = -pz / solar
+print(fmt.fixed(energy(bs), 9))
+for _ in steps { advance(mut bs, 0.01) }
+print(fmt.fixed(energy(bs), 9))

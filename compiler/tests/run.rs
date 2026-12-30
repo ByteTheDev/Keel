@@ -104,7 +104,18 @@ fn work_dir() -> PathBuf {
     d
 }
 
-fn run_case(c: &Case) -> Result<(), String> {
+/// Programs that were compiled as several units.
+static SPLIT: AtomicUsize = AtomicUsize::new(0);
+
+#[derive(Clone, Copy, PartialEq)]
+enum Target {
+    Native,
+    /// Native, split into translation units like a large program.
+    Split,
+    Wasi { size: bool },
+}
+
+fn run_case(c: &Case, target: Target) -> Result<(), String> {
     // Inputs carry bare file names, as `keel run NAME.kl` from the file's directory shows them.
     let fname = c.src.file_name().unwrap().to_string_lossy().to_string();
     let mut inputs = driver::inputs_for(&c.src.display().to_string(), c.tests)?;
@@ -122,8 +133,28 @@ fn run_case(c: &Case) -> Result<(), String> {
     link.c_files = driver::c_sources_for(&c.src.display().to_string());
     let dir = work_dir();
     let exe = dir.join("prog");
-    driver::compile_c(&csrc, &link, &exe)?;
-    let mut child = Command::new(&exe)
+    let mut command = match target {
+        Target::Native => {
+            driver::compile_c(&csrc, &link, &exe)?;
+            Command::new(&exe)
+        }
+        Target::Split => {
+            let (units, mut link) = driver::emit_split(&checked, c.tests);
+            // programs made only of tiny functions still fit one unit
+            SPLIT.fetch_add((units.len() > 1) as usize, Ordering::SeqCst);
+            link.c_files = driver::c_sources_for(&c.src.display().to_string());
+            driver::compile_any(&c.src.display().to_string(), &units, &link, &exe)?;
+            Command::new(&exe)
+        }
+        Target::Wasi { size } => {
+            driver::compile_wasm(&csrc, &link, &exe, size)?;
+            let mut node = Command::new("node");
+            node.arg("--no-warnings").arg(root().join("bench/workloads/wasi.cjs")).arg(&exe);
+            node.env("WASI_PREOPEN", std::env::join_paths([&dir, &root()]).unwrap());
+            node
+        }
+    };
+    let mut child = command
         .args(&c.args)
         .env("KEEL_TEST_DIR", &dir)
         .current_dir(c.src.parent().unwrap())
@@ -163,7 +194,7 @@ fn run_case(c: &Case) -> Result<(), String> {
     }
 }
 
-fn run_all(cases: Vec<Case>) {
+fn run_all(cases: Vec<Case>, target: Target) {
     let n = cases.len();
     let next = AtomicUsize::new(0);
     let failures = Mutex::new(vec![]);
@@ -175,7 +206,7 @@ fn run_all(cases: Vec<Case>) {
                 if i >= n {
                     break;
                 }
-                if let Err(e) = run_case(&cases[i]) {
+                if let Err(e) = run_case(&cases[i], target) {
                     failures.lock().unwrap().push(format!("{}: {}", cases[i].name, e));
                 }
             });
@@ -187,12 +218,49 @@ fn run_all(cases: Vec<Case>) {
 
 #[test]
 fn run_programs() {
-    run_all(run_cases());
+    run_all(run_cases(), Target::Native);
 }
 
 #[test]
 fn run_examples() {
-    run_all(example_cases());
+    run_all(example_cases(), Target::Native);
+}
+
+#[test]
+fn run_split_programs() {
+    run_all(run_cases(), Target::Split);
+    assert!(SPLIT.load(Ordering::SeqCst) > 10);
+}
+
+#[test]
+fn run_split_examples() {
+    run_all(example_cases(), Target::Split);
+}
+
+/// The same programs as WebAssembly, for those that need no threads, processes or C code.
+/// Needs Node and WASI_SDK_PATH; without the variable these two tests do nothing.
+fn run_wasi(size: bool) {
+    if std::env::var_os("WASI_SDK_PATH").is_none() {
+        eprintln!("skipped: WASI_SDK_PATH is not set");
+        return;
+    }
+    let native_only = |c: &Case| {
+        let src = std::fs::read_to_string(&c.src).unwrap();
+        c.tests || ["spawn", "Lock.new", "Lock<", "Chan", "extern", "http.", "tcp.", "db."].iter().any(|s| src.contains(s))
+    };
+    let cases: Vec<Case> = run_cases().into_iter().chain(example_cases()).filter(|c| !native_only(c)).collect();
+    assert!(cases.len() > 20);
+    run_all(cases, Target::Wasi { size });
+}
+
+#[test]
+fn run_wasi_speed() {
+    run_wasi(false);
+}
+
+#[test]
+fn run_wasi_size() {
+    run_wasi(true);
 }
 
 /// Sends one HTTP/1.1 request and returns (status line, body).

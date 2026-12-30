@@ -1,0 +1,252 @@
+{
+  "sparse": {
+    "Keel": {
+      "bytes": 35656,
+      "check_ms": 3.693625,
+      "check_mib": 4.5625,
+      "build_ms": 4.250875,
+      "build_mib": 5.0625,
+      "ms": 1.69225,
+      "mib": 5.421875
+    },
+    "Blood": {
+      "bytes": 152466,
+      "check_ms": 4.597917,
+      "check_mib": 13.40625,
+      "build_ms": 8.331625,
+      "build_mib": 15.46875,
+      "ms": 1.859958,
+      "mib": 5.484375
+    }
+  },
+  "sieve": {
+    "Keel": {
+      "bytes": 35848,
+      "check_ms": 3.046833,
+      "check_mib": 4.5625,
+      "build_ms": 4.042917,
+      "build_mib": 4.984375,
+      "ms": 9.409666,
+      "mib": 6.1875
+    },
+    "Blood": {
+      "bytes": 152450,
+      "check_ms": 4.024125,
+      "check_mib": 13.40625,
+      "build_ms": 8.327875,
+      "build_mib": 15.46875,
+      "ms": 9.532584,
+      "mib": 6.25
+    }
+  },
+  "split": {
+    "Keel": {
+      "bytes": 37176,
+      "check_ms": 3.237083,
+      "check_mib": 4.484375,
+      "build_ms": 4.276667,
+      "build_mib": 5.015625,
+      "ms": 5.264459,
+      "mib": 33.484375
+    },
+    "Blood": {
+      "bytes": 202146,
+      "check_ms": 3.867792,
+      "check_mib": 13.390625,
+      "build_ms": 7.977083,
+      "build_mib": 15.5,
+      "ms": 6.796625,
+      "mib": 45.359375
+    }
+  },
+  "collatz": {
+    "Keel": {
+      "bytes": 34952,
+      "check_ms": 2.874,
+      "check_mib": 4.53125,
+      "build_ms": 3.771125,
+      "build_mib": 5.09375,
+      "ms": 33.560042,
+      "mib": 1.390625
+    },
+    "Blood": {
+      "bytes": 152354,
+      "check_ms": 4.437125,
+      "check_mib": 13.40625,
+      "build_ms": 8.434208,
+      "build_mib": 15.4375,
+      "ms": 33.609333,
+      "mib": 1.46875
+    }
+  },
+  "matrix": {
+    "Keel": {
+      "bytes": 36152,
+      "check_ms": 3.234209,
+      "check_mib": 4.5625,
+      "build_ms": 3.775291,
+      "build_mib": 5.109375,
+      "ms": 3.931917,
+      "mib": 2.9375
+    },
+    "Blood": {
+      "bytes": 168994,
+      "check_ms": 4.946875,
+      "check_mib": 13.390625,
+      "build_ms": 9.58725,
+      "build_mib": 15.453125,
+      "ms": 4.6035,
+      "mib": 3.03125
+    }
+  },
+  "parallel": {
+    "Keel": {
+      "bytes": 35976,
+      "check_ms": 2.86575,
+      "check_mib": 4.5,
+      "build_ms": 3.8065,
+      "build_mib": 5.09375,
+      "ms": 4.150209,
+      "mib": 1.421875
+    },
+    "Blood": {
+      "bytes": 386498,
+      "check_ms": 4.182375,
+      "check_mib": 13.40625,
+      "build_ms": 9.717875,
+      "build_mib": 15.59375,
+      "ms": 4.420167,
+      "mib": 1.78125
+    }
+  },
+  "sort": {
+    "Keel": {
+      "bytes": 36072,
+      "check_ms": 3.624291,
+      "check_mib": 4.515625,
+      "build_ms": 4.367208,
+      "build_mib": 5.0625,
+      "ms": 6.389916,
+      "mib": 4.40625
+    },
+    "Blood": {
+      "bytes": 168994,
+      "check_ms": 4.26525,
+      "check_mib": 13.390625,
+      "build_ms": 9.562833,
+      "build_mib": 15.453125,
+      "ms": 9.865792,
+      "mib": 5.5
+    }
+  },
+  "map": {
+    "Keel": {
+      "bytes": 35848,
+      "check_ms": 3.235,
+      "check_mib": 4.5,
+      "build_ms": 3.925042,
+      "build_mib": 5.03125,
+      "ms": 4.88725,
+      "mib": 3.453125
+    },
+    "Blood": {
+      "bytes": 169042,
+      "check_ms": 4.095375,
+      "check_mib": 13.390625,
+      "build_ms": 8.142625,
+      "build_mib": 15.453125,
+      "ms": 5.309709,
+      "mib": 3.78125
+    }
+  },
+  "lines": {
+    "Keel": {
+      "bytes": 35464,
+      "check_ms": 3.109291,
+      "check_mib": 4.53125,
+      "build_ms": 3.914542,
+      "build_mib": 5.0,
+      "ms": 2.573542,
+      "mib": 5.4375
+    },
+    "Blood": {
+      "bytes": 169058,
+      "check_ms": 4.07225,
+      "check_mib": 13.390625,
+      "build_ms": 8.66725,
+      "build_mib": 15.5,
+      "ms": 4.575917,
+      "mib": 19.609375
+    }
+  },
+  "parse": {
+    "Keel": {
+      "bytes": 35544,
+      "check_ms": 3.795125,
+      "check_mib": 4.515625,
+      "build_ms": 4.140542,
+      "build_mib": 5.078125,
+      "ms": 3.987959,
+      "mib": 3.0
+    },
+    "Blood": {
+      "bytes": 185586,
+      "check_ms": 4.694959,
+      "check_mib": 13.375,
+      "build_ms": 8.055541,
+      "build_mib": 15.5,
+      "ms": 4.049709,
+      "mib": 12.671875
+    }
+  },
+  "base64": {
+    "Keel": {
+      "bytes": 35400,
+      "check_ms": 2.969417,
+      "check_mib": 4.5625,
+      "build_ms": 3.711709,
+      "build_mib": 4.96875,
+      "ms": 2.0395,
+      "mib": 6.171875
+    },
+    "Blood": {
+      "bytes": 152450,
+      "check_ms": 4.436,
+      "check_mib": 13.40625,
+      "build_ms": 7.650792,
+      "build_mib": 15.484375,
+      "ms": 2.213416,
+      "mib": 7.265625
+    }
+  },
+  "replace": {
+    "Keel": {
+      "bytes": 35368,
+      "check_ms": 3.034125,
+      "check_mib": 4.53125,
+      "build_ms": 3.60175,
+      "build_mib": 4.921875,
+      "ms": 6.483958,
+      "mib": 9.265625
+    },
+    "Blood": {
+      "bytes": 185570,
+      "check_ms": 4.694084,
+      "check_mib": 13.390625,
+      "build_ms": 7.744709,
+      "build_mib": 15.5,
+      "ms": 15.099916,
+      "mib": 14.046875
+    }
+  },
+  "edit": {
+    "Keel": {
+      "build_ms": 41.962292,
+      "build_mib": 43.015625
+    },
+    "Blood": {
+      "build_ms": 100.440625,
+      "build_mib": 80.453125
+    }
+  }
+}

@@ -3,7 +3,10 @@
 </p>
 
 # Keel
-Kill us a programming language meant for the AI agent era. It’s supposed to cut down token used by a lot while being memory safe like rust builds entirely in low level C.
+Keel compiles to native code through C. Its syntax is designed to keep programs short
+for AI agents. Use `keel fmt --compact` on a copy to reduce prompt size.
+Run `keel guide` for examples, `keel guide list` for modules and `keel guide fmt` for the formatting API.
+See the [token measurements and Blood comparison](bench/reports/blood/README.md).
 
 ```keel
 seen := {}

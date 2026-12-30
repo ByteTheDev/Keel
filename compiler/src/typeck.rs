@@ -9,7 +9,7 @@ use crate::diag::{closest, Diag, Diags};
 use crate::resolve::*;
 use crate::span::Span;
 use crate::types::*;
-use std::collections::{HashMap, HashSet};
+use crate::map::{HashMap, HashSet, NodeMap};
 
 // ============================================================================ results
 
@@ -81,11 +81,11 @@ pub enum IndexKind {
 #[derive(Default, Debug)]
 pub struct TypeInfo {
     /// Type of every expression (before coercion into its context).
-    pub ty: HashMap<NodeId, Ty>,
+    pub ty: NodeMap<Ty>,
     /// Type of every local: parameters, `:=`/for/view binders, pattern bindings, `result`.
     pub locals: HashMap<NodeId, Ty>,
     pub calls: HashMap<NodeId, Callee>,
-    pub values: HashMap<NodeId, ValRef>,
+    pub values: NodeMap<ValRef>,
     pub fields: HashMap<NodeId, usize>,
     pub tries: HashMap<NodeId, TryKind>,
     /// Pattern id -> scrutinee type at that pattern.
@@ -422,8 +422,9 @@ pub struct Checker<'a> {
 }
 
 pub fn check(p: &Program, diags: &mut Diags) -> TypeInfo {
-    let info = TypeInfo { boxed: compute_boxed(p), ..Default::default() };
-    let mut c = Checker { p, diags, info, cx: FnCx::default(), const_state: HashMap::new() };
+    let ids = p.ids.0.get();
+    let info = TypeInfo { boxed: compute_boxed(p), ty: NodeMap::with_capacity(ids, ids as usize), ..Default::default() };
+    let mut c = Checker { p, diags, info, cx: FnCx::default(), const_state: HashMap::default() };
     c.run();
     c.info
 }
@@ -505,7 +506,7 @@ impl<'a> Checker<'a> {
                 let item = &self.p.files[fi].items[ii];
                 match &item.kind {
                     ItemKind::Fn(f) => {
-                        let fid = self.p.fns.iter().position(|d| d.loc == Some((fi, ii)));
+                        let fid = self.p.fn_locs.get(&(fi, ii)).copied();
                         if let Some(fid) = fid {
                             self.check_fn(fid as FnId, f);
                         }
@@ -1964,7 +1965,7 @@ impl<'a> Checker<'a> {
         let ty = self.with_hint_args(ty, hint.map(|h| self.res(h)).as_ref());
         let Ty::Adt(_, args) = &ty else { unreachable!() };
         let args = args.clone();
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         for (f, v) in fields {
             if !seen.insert(f.name.clone()) {
                 self.err(Diag::new("E108", f.span, format!("field '{}' given twice", f.name)));

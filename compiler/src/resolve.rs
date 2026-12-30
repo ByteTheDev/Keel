@@ -5,7 +5,7 @@ use crate::diag::{closest, Diag, Diags};
 use crate::lexer::Comment;
 use crate::span::{SourceMap, Span};
 use crate::types::*;
-use std::collections::{HashMap, HashSet};
+use crate::map::{HashMap, HashSet, NodeMap};
 
 pub const PRELUDE: &str = "prelude";
 pub const STD_MODULES: &[&str] = &["io", "fs", "time", "json", "tcp", "http", "db", "os", "fmt", "math", "net", "ui"];
@@ -207,13 +207,15 @@ pub struct Program {
     pub comments: Vec<Vec<Comment>>,
     pub adts: Vec<AdtDef>,
     pub fns: Vec<FnDef>,
+    /// The function declared by an item: (file index, item index).
+    pub fn_locs: HashMap<(usize, usize), FnId>,
     pub traits: Vec<TraitDef>,
     pub consts: Vec<ConstDef>,
     pub aliases: Vec<AliasDef>,
     pub params: Vec<ParamDef>,
     pub modules: HashMap<String, ModScope>,
     pub methods: HashMap<(TyKey, String), Vec<FnId>>,
-    pub res: HashMap<NodeId, Res>,
+    pub res: NodeMap<Res>,
     pub tests: Vec<TestRef>,
     pub contracts: Vec<ContractRef>,
     /// binder ids of locals that are `self`
@@ -507,16 +509,17 @@ pub fn build(sm: SourceMap, files: Vec<ast::File>, comments: Vec<Vec<Comment>>, 
         comments,
         adts: vec![],
         fns: vec![],
+        fn_locs: HashMap::default(),
         traits: vec![],
         consts: vec![],
         aliases: vec![],
         params: vec![],
-        modules: HashMap::new(),
-        methods: HashMap::new(),
-        res: HashMap::new(),
+        modules: HashMap::default(),
+        methods: HashMap::default(),
+        res: NodeMap::default(),
         tests: vec![],
         contracts: vec![],
-        self_binders: HashMap::new(),
+        self_binders: HashMap::default(),
         ids,
     };
     let mut c = Collector { p, diags };
@@ -660,7 +663,7 @@ impl<'a> Collector<'a> {
                         self.resolve_bounds(&module, &s.generics, &params);
                         let gs: GScope = s.generics.iter().map(|g| g.name.name.clone()).zip(params).collect();
                         let mut fields = vec![];
-                        let mut seen = HashSet::new();
+                        let mut seen = HashSet::default();
                         for (f, t) in &s.fields {
                             if !seen.insert(f.name.clone()) {
                                 self.err(Diag::new("E108", f.span, format!("duplicate field '{}'", f.name)));
@@ -874,7 +877,7 @@ impl<'a> Collector<'a> {
         let mut self_mode = None;
         let mut self_id = None;
         let mut params = vec![];
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         for (i, p) in sig.params.iter().enumerate() {
             if p.name.name == "self" {
                 if i != 0 || owner.is_none() {
@@ -930,6 +933,9 @@ impl<'a> Collector<'a> {
         };
         self.p.fns.push(def);
         let id = (self.p.fns.len() - 1) as FnId;
+        if let Some(loc) = loc {
+            self.p.fn_locs.insert(loc, id);
+        }
         if let Some(sid) = self_id {
             self.p.self_binders.insert(sid, id);
         }

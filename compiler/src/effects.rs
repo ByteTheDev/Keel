@@ -29,7 +29,7 @@ pub fn check(p: &Program, info: &TypeInfo, diags: &mut Diags) {
         for (ii, item) in f.items.iter().enumerate() {
             match &item.kind {
                 ItemKind::Fn(fd) => {
-                    let Some(fid) = p.fns.iter().position(|d| d.loc == Some((fi, ii))) else { continue };
+                    let Some(fid) = p.fn_locs.get(&(fi, ii)).copied() else { continue };
                     let def = p.func(fid as FnId);
                     let is_main = def.name == "main" && def.owner.is_none() && def.module == "main";
                     let allowed = if is_main { E_ALL } else { def.effects };

@@ -1,0 +1,2 @@
+top := math.frequencies(input.lower.alpha_words)
+for i in top.len.min(10) { print(top[i].count, top[i].value) }

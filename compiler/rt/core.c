@@ -3,10 +3,15 @@
 #define _GNU_SOURCE
 #include "keel.h"
 
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 #include <dirent.h>
 #include <errno.h>
 #include <math.h>
+#ifndef __wasi__
 #include <pthread.h>
+#endif
 #include <stdarg.h>
 #include <stdio.h>
 #include <sys/stat.h>
@@ -22,8 +27,14 @@
 #include <direct.h>
 #include <process.h>
 #include <wchar.h>
+#elif defined(__wasi__)
+#include "wasi.h"
 #else
 #include <sys/wait.h>
+#endif
+#ifndef __wasi__
+#define k_errno(e) (e)
+#define k_native_errno(e) ((int)(e))
 #endif
 
 const KType k_type_unit0 = {0, 1, NULL, NULL, NULL, NULL, NULL, NULL, "()"};
@@ -49,11 +60,31 @@ static void k_panic_write(const char *msg, int64_t n, KLoc loc) {
 
 _Noreturn void k_panic(const char *msg, KLoc loc) { k_panic_write(msg, (int64_t)strlen(msg), loc); for (;;) {} }
 
+static inline char *k_digits(char *end, uint64_t v, unsigned base, bool negative);
+
 _Noreturn void k_panicf(KLoc loc, const char *fmt, ...) {
   char buf[512];
   va_list ap;
   va_start(ap, fmt);
+#ifdef __wasi__
+  // The single-threaded runtime only formats signed bounds here. Avoid pulling
+  // floating-point printf into integer-only WebAssembly programs.
+  size_t used = 0;
+  while (*fmt && used < sizeof buf - 1) {
+    if (strncmp(fmt, "%lld", 4) != 0) {
+      buf[used++] = *fmt++;
+      continue;
+    }
+    fmt += 4;
+    long long n = va_arg(ap, long long);
+    char digits[21], *end = digits + sizeof digits;
+    char *p = k_digits(end, n < 0 ? 0 - (uint64_t)n : (uint64_t)n, 10, n < 0);
+    while (p < end && used < sizeof buf - 1) buf[used++] = *p++;
+  }
+  buf[used] = 0;
+#else
   vsnprintf(buf, sizeof buf, fmt, ap);
+#endif
   va_end(ap);
   k_panic(buf, loc);
 }
@@ -61,12 +92,14 @@ _Noreturn void k_panicf(KLoc loc, const char *fmt, ...) {
 _Noreturn void rt_panic(KStr msg, KLoc loc) { k_panic_write((const char *)k_str_data(&msg), msg.n, loc); for (;;) {} }
 
 void *k_alloc(int64_t n) {
+  if (n < 0 || (uint64_t)n > SIZE_MAX) k_panic("allocation too large", "");
   void *p = malloc(n > 0 ? (size_t)n : 1);
   if (!p) k_panic("out of memory", "");
   return p;
 }
 
 void *k_realloc(void *p, int64_t n) {
+  if (n < 0 || (uint64_t)n > SIZE_MAX) k_panic("allocation too large", "");
   p = realloc(p, n > 0 ? (size_t)n : 1);
   if (!p) k_panic("out of memory", "");
   return p;
@@ -113,7 +146,11 @@ void k_init(int argc, char **argv) {
   /* stdout is line-buffered on a terminal and block-buffered otherwise (pipes, files), so
      output-heavy programs do not pay a write(2) per line. It is flushed at exit, before a
      panic message, before any stderr write, and by io.flush(). */
+#ifdef __wasi__
+  stdout->line = k_tty_out;
+#else
   setvbuf(stdout, NULL, k_tty_out ? _IOLBF : _IOFBF, 1 << 16);
+#endif
 }
 
 int k_finish(int code) {
@@ -397,15 +434,22 @@ void k_box_drop(KBox *b, const KType *t) {
 
 /* ------------------------------------------------------------------ Vec */
 
-static KVec k_vec_alloc(int64_t cap, int64_t size) {
+static KVec k_vec_storage(int64_t cap, int64_t size, bool zero) {
   if (cap < 4) cap = 4;
   if (!size) size = 1;
   if (cap > (INT64_MAX - (int64_t)sizeof(KVecB)) / size) k_panic("vector too large", "");
-  KVec v = k_alloc((int64_t)sizeof(KVecB) + cap * size);
+  int64_t bytes = (int64_t)sizeof(KVecB) + cap * size;
+  if ((uint64_t)bytes > SIZE_MAX) k_panic("vector too large", "");
+  KVec v = zero ? calloc(1, (size_t)bytes) : k_alloc(bytes);
+  if (!v) k_panic("out of memory", "");
   atomic_init(&v->rc, 1);
   v->len = 0;
   v->cap = cap;
   return v;
+}
+
+static KVec k_vec_alloc(int64_t cap, int64_t size) {
+  return k_vec_storage(cap, size, false);
 }
 
 KVec k_vec_new(int64_t cap, const KType *t) { return k_vec_alloc(cap, t->size); }
@@ -413,10 +457,14 @@ KVec k_vec_new(int64_t cap, const KType *t) { return k_vec_alloc(cap, t->size); 
 KVec rt_Vec_fill(int64_t n, const void *x, const KType *T, KLoc l) {
   (void)l;
   if (n <= 0) return NULL;
-  KVec v = k_vec_alloc(n, T->size);
+  /* Let the allocator supply lazy zero pages. Check the representation, so
+     -0.0 and values with copy hooks retain their exact fill semantics. */
+  bool zero = !T->copy && n >= 64;
+  for (int64_t i = 0; zero && i < T->size; i++) zero = ((const uint8_t *)x)[i] == 0;
+  KVec v = k_vec_storage(n, T->size, zero);
   if (T->copy) {
     for (int64_t i = 0; i < n; i++) T->copy(v->data + i * T->size, x);
-  } else {
+  } else if (!zero) {
     k_fill_bytes(v->data, x, T->size, n);
   }
   v->len = n;
@@ -447,13 +495,15 @@ static void k_vec_reserve(KVec *vp, int64_t extra, const KType *t) {
   }
   k_vec_unique(vp, t);
   KVec v = *vp;
-  if (v->len + extra > v->cap) {
-    int64_t cap = v->cap * 2;
-    if (cap < v->len + extra) cap = v->len + extra;
-    v = k_realloc(v, (int64_t)sizeof(KVecB) + cap * (t->size ? t->size : 1));
-    v->cap = cap;
-    *vp = v;
-  }
+  if (extra <= v->cap - v->len) return;
+  int64_t size = t->size ? t->size : 1;
+  int64_t limit = (INT64_MAX - (int64_t)sizeof(KVecB)) / size;
+  if (extra > limit - v->len) k_panic("vector too large", "");
+  int64_t cap = v->cap > limit / 2 ? limit : v->cap * 2;
+  if (cap < v->len + extra) cap = v->len + extra;
+  v = k_realloc(v, (int64_t)sizeof(KVecB) + cap * size);
+  v->cap = cap;
+  *vp = v;
 }
 
 void k_vec_push(KVec *vp, const void *elem, const KType *t) {
@@ -463,9 +513,26 @@ void k_vec_push(KVec *vp, const void *elem, const KType *t) {
   v->len++;
 }
 
+void k_str_drop_elem(void *p) { k_str_drop(*(KStr *)p); }
+
+/* Consecutive views often share a buffer after split/words/lines. Elements
+   can have been replaced or moved since then, so inspect every live slot. */
+static void k_drop_strings(KStr *parts, int64_t n) {
+  for (int64_t i = 0; i < n;) {
+    KStrB *buf = k_str_buf(&parts[i++]);
+    if (!buf) continue;
+    int64_t first = i - 1;
+    while (i < n && k_str_buf(&parts[i]) == buf) i++;
+    int64_t count = i - first;
+    if (count == 1) k_str_drop(parts[first]);
+    else if (atomic_fetch_sub_explicit(&buf->rc, count, memory_order_acq_rel) == count) free(buf);
+  }
+}
+
 void k_vec_drop(KVec v, const KType *t) {
   if (v && k_rc_release(&v->rc)) {
-    if (t->drop)
+    if (t->drop == k_str_drop_elem) k_drop_strings((KStr *)v->data, v->len);
+    else if (t->drop)
       for (int64_t i = 0; i < v->len; i++) t->drop(v->data + i * t->size);
     free(v);
   }
@@ -608,6 +675,61 @@ void rt_Vec_extend(KVec *self, KVec other, const KType *T, KLoc l) {
   v->len += n;
 }
 
+/* In-place MSD radix sort. Flipping the sign bit orders signed values as
+   unsigned digits. Each recursive level consumes one byte (at most eight). */
+static unsigned k_digit(int64_t x, unsigned shift) {
+  return (unsigned)((((uint64_t)x ^ (UINT64_C(1) << 63)) >> shift) & 255);
+}
+
+static void k_radix_i64(int64_t *a, int64_t n, unsigned shift) {
+  if (n < 48) {
+    for (int64_t i = 1; i < n; i++) {
+      int64_t x = a[i], j = i;
+      while (j && a[j - 1] > x) { a[j] = a[j - 1]; j--; }
+      a[j] = x;
+    }
+    return;
+  }
+  int64_t end[256] = {0}, next[256];
+  for (int64_t i = 0; i < n; i++) end[k_digit(a[i], shift)]++;
+  if (end[k_digit(a[0], shift)] == n) {
+    if (shift) k_radix_i64(a, n, shift - 8);
+    return;
+  }
+  int64_t pos = 0;
+  for (int b = 0; b < 256; b++) {
+    next[b] = pos;
+    pos += end[b];
+    end[b] = pos;
+  }
+  for (unsigned b = 0; b < 256; b++) {
+    while (next[b] < end[b]) {
+      int64_t i = next[b], x = a[i];
+      unsigned dest = k_digit(x, shift);
+      int64_t j = next[dest]++;
+      a[i] = a[j];
+      a[j] = x;
+    }
+  }
+  if (!shift) return;
+  pos = 0;
+  for (int b = 0; b < 256; b++) {
+    if (end[b] - pos > 1) k_radix_i64(a + pos, end[b] - pos, shift - 8);
+    pos = end[b];
+  }
+}
+
+void k_sort_i64(KSlice s) {
+  if (s.n < 2) return;
+  int64_t *a = s.p;
+  uint64_t diff = 0;
+  for (int64_t i = 1; i < s.n; i++) diff |= (uint64_t)(a[i] ^ a[0]);
+  if (!diff) return;
+  unsigned shift = 0;
+  while (diff >>= 8) shift += 8;
+  k_radix_i64(a, s.n, shift);
+}
+
 void k_slice_swap_big(KSlice self, int64_t i, int64_t j, const KType *T) {
   uint8_t tmp[256];
   uint8_t *a = (uint8_t *)self.p + i * T->size, *b = (uint8_t *)self.p + j * T->size;
@@ -627,12 +749,8 @@ void k_slice_swap_big(KSlice self, int64_t i, int64_t j, const KType *T) {
 
 /* Keep the low hash bits for probing and reserve zero for removed entries.
    Entry numbers use half-width storage until a table needs wider indices. */
-#define K_ENT_HDR 8
 static inline uint64_t k_live_hash(uint64_t h) { return h | (UINT64_C(1) << 63); }
 static inline size_t k_index_width(int64_t n) { return n <= UINT32_MAX ? sizeof(uint32_t) : sizeof(int64_t); }
-static inline int64_t k_index_get(KMap m, int64_t s) {
-  return m->nidx <= UINT32_MAX ? ((uint32_t *)m->idx)[s] : ((int64_t *)m->idx)[s];
-}
 static inline void k_index_set(KMap m, int64_t s, int64_t value) {
   if (m->nidx <= UINT32_MAX) ((uint32_t *)m->idx)[s] = (uint32_t)value;
   else ((int64_t *)m->idx)[s] = value;
@@ -927,6 +1045,10 @@ KVec rt_Set_items(KMap self, const KType *T, KLoc l) { return rt_Map_keys(self, 
 static int64_t k_find(const uint8_t *h, int64_t hn, const uint8_t *n, int64_t nn) {
   if (nn == 0) return 0;
   if (nn > hn) return -1;
+  if (nn == 1) {
+    const uint8_t *at = memchr(h, *n, (size_t)hn);
+    return at ? at - h : -1;
+  }
 #ifdef _WIN32
   const uint8_t *base = h;
   while (hn >= nn) {
@@ -948,17 +1070,65 @@ int64_t rt__str_find(KStr s, KStr sub, KLoc l) {
   (void)l;
   return k_find(k_str_data(&s), s.n, k_str_data(&sub), sub.n);
 }
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#define K_WORDS 1
+static inline uint64_t k_load8(const uint8_t *p) {
+  uint64_t x;
+  memcpy(&x, p, 8);
+  return x;
+}
+/* The top bit of every byte of the result is set where that byte of x equals c. */
+static inline uint64_t k_match8(uint64_t x, uint8_t c) {
+  const uint64_t low = UINT64_C(0x7f7f7f7f7f7f7f7f);
+  x ^= c * UINT64_C(0x0101010101010101);
+  return ~(((x & low) + low) | x | low);
+}
+#endif
+
+static int64_t k_count_byte(const uint8_t *p, int64_t n, uint8_t c) {
+  int64_t count = 0, i = 0;
+#ifdef __wasm__ /* native compilers vectorize the simple loop */
+  for (; i + 8 <= n; i += 8) count += __builtin_popcountll(k_match8(k_load8(p + i), c));
+#endif
+  for (; i < n; i++) count += p[i] == c;
+  return count;
+}
+
 int64_t rt_Str_count(KStr self, KStr sub, KLoc l) {
   if (sub.n == 0) k_panic("count of an empty string", l);
   if (sub.n > self.n) return 0;
   int64_t c = 0, i = 0;
-  if (sub.n == 1) {
-    for (; i < self.n; i++) c += k_str_data(&self)[i] == k_str_data(&sub)[0];
-    return c;
-  }
+  if (sub.n == 1) return k_count_byte(k_str_data(&self), self.n, k_str_data(&sub)[0]);
   for (int64_t k; (k = k_find(k_str_data(&self) + i, self.n - i, k_str_data(&sub), sub.n)) >= 0; i += k + sub.n) c++;
   return c;
 }
+/* Byte Levenshtein distance. Keep one row along the shorter dimension. */
+int64_t rt_Str_edit_distance(KStr a, KStr b, KLoc l) {
+  if (a.n < b.n) { KStr tmp = a; a = b; b = tmp; }
+  const uint8_t *x = k_str_data(&a), *y = k_str_data(&b);
+  int64_t m = a.n, n = b.n;
+  while (n && *x == *y) { x++; y++; m--; n--; }
+  while (n && x[m - 1] == y[n - 1]) { m--; n--; }
+  if (!n) return m;
+  if (n >= INT64_MAX / (int64_t)sizeof(int64_t)) k_panic("distance input too large", l);
+  int64_t *row = k_alloc((n + 1) * (int64_t)sizeof(int64_t));
+  for (int64_t j = 0; j <= n; j++) row[j] = j;
+  for (int64_t i = 0; i < m; i++) {
+    int64_t diagonal = i, left = i + 1;
+    row[0] = left;
+    for (int64_t j = 1; j <= n; j++) {
+      int64_t above = row[j];
+      int64_t change = diagonal + (x[i] != y[j - 1]);
+      int64_t gap = 1 + (left < above ? left : above);
+      row[j] = left = change < gap ? change : gap;
+      diagonal = above;
+    }
+  }
+  int64_t distance = row[n];
+  free(row);
+  return distance;
+}
+
 bool rt_Str_starts_with(KStr self, KStr p, KLoc l) {
   (void)l;
   return p.n <= self.n && (p.n == 0 || memcmp(k_str_data(&self), k_str_data(&p), (size_t)p.n) == 0);
@@ -978,23 +1148,49 @@ KStr rt_Str_trim(KStr self, KLoc l) {
 static const KType k_type_str_rt = {sizeof(KStr), 8, NULL, NULL, NULL, NULL, NULL, NULL, "Str"};
 
 KVec rt_Str_split(KStr self, KStr sep, KLoc l) {
-  KVec v = NULL;
-  if (sep.n == 0) {
-    for (int64_t i = 0; i < self.n; i++) {
-      KStr part = k_str_slice(self, i, i + 1, l);
-      k_vec_push(&v, &part, &k_type_str_rt);
-    }
-    return v;
-  }
+  if (!sep.n && !self.n) return NULL;
+  // Exact sizing for byte splits avoids repeated growth on large delimited inputs.
+  int64_t cap = !sep.n ? self.n : sep.n == 1 ? rt_Str_count(self, sep, l) + 1 : 4;
+  KVec v = k_vec_new(cap, &k_type_str_rt);
+  const uint8_t *p = k_str_data(&self), *delimiter = k_str_data(&sep);
   int64_t start = 0;
-  for (;;) {
-    int64_t i = k_find(k_str_data(&self) + start, self.n - start, k_str_data(&sep), sep.n);
-    int64_t end = i < 0 ? self.n : start + i;
-    KStr part = k_str_slice(self, start, end, l);
-    k_vec_push(&v, &part, &k_type_str_rt);
-    if (i < 0) break;
-    start = end + sep.n;
+  if (!sep.n) {
+    for (int64_t i = 0; i < self.n; i++) ((KStr *)v->data)[i] = k_str_view(self, i, 1);
+    v->len = self.n;
+  } else if (sep.n == 1) {
+    KStr *part = (KStr *)v->data;
+    const uint8_t c = *delimiter;
+    int64_t i = 0;
+#ifdef K_WORDS
+    if (self.external) {
+      for (; i + 8 <= self.n; i += 8) {
+        for (uint64_t hit = k_match8(k_load8(p + i), c); hit; hit &= hit - 1) {
+          int64_t at = i + (__builtin_ctzll(hit) >> 3);
+          *part++ = (KStr){.b = self.b, .external = p + start, .n = at - start};
+          start = at + 1;
+        }
+      }
+    }
+#endif
+    for (; i < self.n; i++) {
+      if (p[i] != c) continue;
+      *part++ = k_str_view(self, start, i - start);
+      start = i + 1;
+    }
+    *part++ = k_str_view(self, start, self.n - start);
+    v->len = part - (KStr *)v->data;
+  } else {
+    for (;;) {
+      int64_t i = k_find(p + start, self.n - start, delimiter, sep.n);
+      if (v->len == v->cap) k_vec_reserve(&v, 1, &k_type_str_rt);
+      ((KStr *)v->data)[v->len++] = k_str_view(self, start, i < 0 ? self.n - start : i);
+      if (i < 0) break;
+      start += i + sep.n;
+    }
   }
+  // As in k_collect_parts, retain all shared views together.
+  KStrB *buf = k_str_buf(&self);
+  if (buf) atomic_fetch_add_explicit(&buf->rc, v->len, memory_order_relaxed);
   return v;
 }
 
@@ -1135,6 +1331,18 @@ int64_t rt__str_int(KStr s, bool *ok, KLoc l) {
     i++;
   }
   if (i == n) return 0;
+  // Up to 18 decimal digits always fit. Keep the general path for separators.
+  if (n - i <= 18) {
+    int64_t value = 0;
+    for (int64_t j = i; j < n; j++) {
+      unsigned digit = (unsigned)(p[j] - '0');
+      if (digit > 9) goto general;
+      value = value * 10 + digit;
+    }
+    *ok = true;
+    return neg ? -value : value;
+  }
+general:;
   uint64_t v = 0;
   for (; i < n; i++) {
     uint8_t c = p[i];
@@ -1205,6 +1413,7 @@ KStr rt__utf8(KSlice b, bool *ok, KLoc l) {
   return k_str_from(b.p, b.n);
 }
 
+#ifndef __wasi__
 /* ------------------------------------------------------------------ concurrency */
 
 static _Atomic uint64_t k_thread_counter = 1;
@@ -1545,6 +1754,8 @@ void k_task_drop(KTask t, const KType *r) {
   k_task_release(t);
 }
 
+#endif
+
 /* ------------------------------------------------------------------ io, os, fs, time */
 
 void rt__out(int64_t fd, KStr s, KLoc l) {
@@ -1601,7 +1812,7 @@ KStr rt__strerror(int64_t code, KLoc l) {
     }
   }
 #endif
-  return k_str_from_c(strerror((int)code));
+  return k_str_from_c(strerror(k_native_errno(code)));
 }
 
 KStr rt_io__read_line(bool *ok, KLoc l) {
@@ -1620,14 +1831,33 @@ KStr rt_io__read_line(bool *ok, KLoc l) {
   return s;
 }
 
-KStr rt_io_read_all(KLoc l) {
-  (void)l;
+/* Use the remaining regular file size as a hint, never as an EOF condition.
+   Limit speculative allocation for sparse or changing files. */
+static KStr k_read_stream(FILE *f) {
   KStr s = {0};
+#ifndef _WIN32
+  struct stat info;
+  if (!fstat(fileno(f), &info) && S_ISREG(info.st_mode) && info.st_size > 65536) {
+    off_t pos = ftello(f);
+    if (pos >= 0 && pos < info.st_size) {
+      int64_t hint = info.st_size - pos;
+      if (hint > 64 * 1024 * 1024) hint = 64 * 1024 * 1024;
+      s = k_str_with_cap(hint);
+      s.n = s.b->len = (int64_t)fread(s.b->data, 1, (size_t)hint, f);
+      if (ferror(f) || feof(f)) return s;
+    }
+  }
+#endif
   char buf[65536];
   size_t n;
-  k_before_block();
-  while ((n = fread(buf, 1, sizeof buf, stdin)) > 0) k_str_append(&s, buf, (int64_t)n);
+  while ((n = fread(buf, 1, sizeof buf, f)) > 0) k_str_append(&s, buf, (int64_t)n);
   return s;
+}
+
+KStr rt_io_read_all(KLoc l) {
+  (void)l;
+  k_before_block();
+  return k_read_stream(stdin);
 }
 
 void rt_io_write(KStr s, KLoc l) { rt__out(1, s, l); }
@@ -1678,6 +1908,8 @@ _Noreturn void rt_os_exit(int64_t code, KLoc l) {
   _exit((int)code);
 }
 
+/* `keel wasm` leaves file access out of programs that never use it. */
+#ifndef K_NO_FS
 /* File calls that take a UTF-8 path. */
 #ifdef _WIN32
 static FILE *k_fopen(const char *path, const char *mode) {
@@ -1699,7 +1931,9 @@ static int k_remove(const char *path) {
   return r;
 }
 #else
+#ifndef __wasi__
 #define k_fopen fopen
+#endif
 #define k_remove remove
 #endif
 
@@ -1709,14 +1943,11 @@ static KStr k_read_file(KStr path, int64_t *err) {
   free(c);
   *err = 0;
   if (!f) {
-    *err = errno;
+    *err = k_errno(errno);
     return (KStr){0};
   }
-  KStr s = {0};
-  char buf[65536];
-  size_t n;
-  while ((n = fread(buf, 1, sizeof buf, f)) > 0) k_str_append(&s, buf, (int64_t)n);
-  if (ferror(f)) *err = errno ? errno : EIO;
+  KStr s = k_read_stream(f);
+  if (ferror(f)) *err = k_errno(errno ? errno : EIO);
   fclose(f);
   return s;
 }
@@ -1726,7 +1957,7 @@ KStr rt_fs__read(KStr path, int64_t *err, KLoc l) {
   KStr s = k_read_file(path, err);
   if (!*err && !k_utf8_valid(k_str_data(&s), s.n)) {
     k_str_drop(s);
-    *err = EILSEQ;
+    *err = k_errno(EILSEQ);
     return (KStr){0};
   }
   return s;
@@ -1738,11 +1969,11 @@ static void k_write_file(KStr path, const void *p, int64_t n, const char *mode, 
   free(c);
   *err = 0;
   if (!f) {
-    *err = errno;
+    *err = k_errno(errno);
     return;
   }
-  if (n && fwrite(p, 1, (size_t)n, f) != (size_t)n) *err = errno ? errno : EIO;
-  if (fclose(f) != 0 && !*err) *err = errno;
+  if (n && fwrite(p, 1, (size_t)n, f) != (size_t)n) *err = k_errno(errno ? errno : EIO);
+  if (fclose(f) != 0 && !*err) *err = k_errno(errno);
 }
 
 void rt_fs__write(KStr path, KStr data, bool append, int64_t *err, KLoc l) {
@@ -1771,7 +2002,7 @@ void rt_fs__write_bytes(KStr path, KSlice data, int64_t *err, KLoc l) {
 void rt_fs__remove(KStr path, int64_t *err, KLoc l) {
   (void)l;
   char *c = k_cstr(path);
-  *err = k_remove(c) == 0 ? 0 : errno;
+  *err = k_remove(c) == 0 ? 0 : k_errno(errno);
   free(c);
 }
 
@@ -1790,7 +2021,7 @@ KVec rt_fs__list(KStr dir, int64_t *err, KLoc l) {
   free(c);
   *err = 0;
   if (!d) {
-    *err = errno;
+    *err = k_errno(errno);
     return NULL;
   }
   KVec v = NULL;
@@ -1831,6 +2062,7 @@ bool rt_fs_exists(KStr path, KLoc l) {
   free(c);
   return r;
 }
+#endif /* K_NO_FS */
 
 int64_t rt_time_now(KLoc l) {
   (void)l;
@@ -1864,6 +2096,60 @@ KStr rt_fmt_fixed(double x, int64_t digits, KLoc l) {
   return k_str_from(buf, n);
 }
 
+KStr rt_fmt_base64(KStr s, KLoc l) {
+  static const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  if (s.n > (INT64_MAX - (int64_t)sizeof(KStrB)) / 4 * 3) k_panic("string too large", l);
+  KStr out = k_str_uninit((s.n + 2) / 3 * 4);
+  uint8_t *dst = k_str_fresh_data(&out);
+  const uint8_t *src = k_str_data(&s);
+  int64_t i = 0;
+#if defined(__aarch64__) && defined(__ARM_NEON)
+  // Deinterleave 16 triples. Each table lookup translates one six-bit digit.
+  uint8x16x4_t table = vld1q_u8_x4((const uint8_t *)alphabet);
+  uint8x16_t mask = vdupq_n_u8(63);
+  for (; i + 48 <= s.n; i += 48, dst += 64) {
+    uint8x16x3_t x = vld3q_u8(src + i);
+    uint8x16x4_t y;
+    y.val[0] = vqtbl4q_u8(table, vshrq_n_u8(x.val[0], 2));
+    y.val[1] = vqtbl4q_u8(table, vandq_u8(mask, vsriq_n_u8(vshlq_n_u8(x.val[0], 4), x.val[1], 4)));
+    y.val[2] = vqtbl4q_u8(table, vandq_u8(mask, vsriq_n_u8(vshlq_n_u8(x.val[1], 2), x.val[2], 6)));
+    y.val[3] = vqtbl4q_u8(table, vandq_u8(mask, x.val[2]));
+    vst4q_u8(dst, y);
+  }
+#elif defined(K_WORDS)
+  // Six bytes at a time: spread two triples into eight 6-bit digits, one per byte, then
+  // turn the digits into characters by adding the offset of each alphabet range.
+  for (; i + 8 <= s.n; i += 6, dst += 8) {
+    const uint64_t ones = UINT64_C(0x0101010101010101);
+    uint64_t x = k_load8(src + i);
+    x = (x & 0xffffff) | (x << 8 & UINT64_C(0xffffff00000000));
+    x = (x >> 2 & UINT64_C(0x0000003f0000003f)) | (x << 12 & UINT64_C(0x0000300000003000)) |
+        (x >> 4 & UINT64_C(0x00000f0000000f00)) | (x << 10 & UINT64_C(0x003c0000003c0000)) |
+        (x >> 6 & UINT64_C(0x0003000000030000)) | (x << 8 & UINT64_C(0x3f0000003f000000));
+#define K_FROM(digit) (((x + (128 - (digit)) * ones) >> 7) & ones) /* 1 in bytes >= digit */
+    uint64_t y = x + 'A' * ones + K_FROM(26) * 6 - K_FROM(52) * 75 - K_FROM(62) * 15 + K_FROM(63) * 3;
+#undef K_FROM
+    memcpy(dst, &y, 8);
+  }
+#endif
+  for (; i + 3 <= s.n; i += 3, dst += 4) {
+    uint32_t v = (src[i] << 16) | (src[i + 1] << 8) | src[i + 2];
+    dst[0] = alphabet[v >> 18];
+    dst[1] = alphabet[(v >> 12) & 63];
+    dst[2] = alphabet[(v >> 6) & 63];
+    dst[3] = alphabet[v & 63];
+  }
+  if (i < s.n) {
+    bool pair = i + 1 < s.n;
+    uint32_t v = (src[i] << 8) | (pair ? src[i + 1] : 0);
+    dst[0] = alphabet[v >> 10];
+    dst[1] = alphabet[(v >> 4) & 63];
+    dst[2] = pair ? alphabet[(v & 15) << 2] : '=';
+    dst[3] = '=';
+  }
+  return out;
+}
+
 KStr rt_fmt_hex(int64_t n, KLoc l) {
   (void)l;
   char buf[17], *end = buf + sizeof buf;
@@ -1881,6 +2167,7 @@ double rt_math_exp(double x, KLoc l) { (void)l; return exp(x); }
 double rt_math_sin(double x, KLoc l) { (void)l; return sin(x); }
 double rt_math_cos(double x, KLoc l) { (void)l; return cos(x); }
 
+#ifndef __wasi__
 /* ------------------------------------------------------------------ tests */
 
 /* Runs one test in a child process; true if it passed. */
@@ -1944,3 +2231,5 @@ int k_run_tests(int n, const char **names, void (**fns)(void), int argc, char **
   fflush(stdout);
   return failed ? 1 : 0;
 }
+
+#endif /* native test runner */

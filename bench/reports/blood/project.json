@@ -1,0 +1,18 @@
+{
+  "Keel": {
+    "first_build_ms": 1271.305583,
+    "first_build_mib": 84.640625,
+    "check_ms": 22.564083,
+    "check_mib": 26.34375,
+    "build_ms": 115.155458,
+    "build_mib": 51.125
+  },
+  "Blood": {
+    "first_build_ms": 376.569083,
+    "first_build_mib": 297.453125,
+    "check_ms": 27.524667,
+    "check_mib": 36.6875,
+    "build_ms": 110.694,
+    "build_mib": 115.890625
+  }
+}

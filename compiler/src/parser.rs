@@ -31,7 +31,7 @@ pub fn parse_file(src: &str, file: u32, module: &str, is_std: bool, ids: &IdGen,
     let lexed = lex(src, file, 0, diags);
     let mut p = Parser { toks: lexed.tokens, pos: 0, src, file, ids, diags, no_struct: false, is_std, comments: &lexed.comments, script: vec![], module: module.to_string() };
     let items = p.items();
-    ParseResult { file: File { file, module: module.to_string(), items }, comments: lexed.comments }
+    ParseResult { file: File { file, module: module.to_string(), items: items.into_iter().map(std::sync::Arc::new).collect() }, comments: lexed.comments }
 }
 
 /// Parses a single expression (used by tests and tools).
@@ -919,6 +919,8 @@ impl<'a> Parser<'a> {
                 }
             }
         }
+        // Vectors start with room for four, and statements are large.
+        stmts.shrink_to_fit();
         Ok(Block { stmts, tail, span: lo.to(hi) })
     }
 
@@ -1320,6 +1322,7 @@ impl<'a> Parser<'a> {
                 (Mode::Read, None)
             };
             let expr = self.expr_range()?;
+            args.reserve_exact(1);
             args.push(Arg { mode, mode_span, expr });
             if !self.eat(&T::Comma) {
                 break;

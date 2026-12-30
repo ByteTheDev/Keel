@@ -13,7 +13,8 @@ use crate::resolve::Program;
 use crate::types::FnId;
 use crate::span::{SourceMap, Span};
 use crate::typeck::{walk_children, Callee, TypeInfo};
-use std::collections::{HashMap, VecDeque};
+use crate::map::HashMap;
+use std::collections::VecDeque;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
@@ -90,7 +91,7 @@ fn jstr(s: &str) -> String {
 }
 
 pub fn audit(p: &Program, info: &TypeInfo) -> Vec<AuditItem> {
-    let mut graph: HashMap<FnId, Vec<FnId>> = HashMap::new();
+    let mut graph: HashMap<FnId, Vec<FnId>> = HashMap::default();
     let mut blocks: Vec<(FnId, Span, Option<String>)> = vec![];
     let mut main = None;
     for (fid, f) in p.fns.iter().enumerate() {
@@ -111,7 +112,7 @@ pub fn audit(p: &Program, info: &TypeInfo) -> Vec<AuditItem> {
         graph.insert(fid, callees);
     }
     // shortest call chains from main
-    let mut prev: HashMap<FnId, FnId> = HashMap::new();
+    let mut prev: HashMap<FnId, FnId> = HashMap::default();
     if let Some(m) = main {
         let mut q = VecDeque::from([m]);
         prev.insert(m, m);

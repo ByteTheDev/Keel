@@ -83,6 +83,23 @@ extern "rt" fn Str.split(self, sep Str) Vec<Str>
 extern "rt" fn Str.lines(self) Vec<Str>
 // Splits on runs of spaces, tabs and newlines; no empty pieces.
 extern "rt" fn Str.words(self) Vec<Str>
+// Levenshtein distance over bytes, with unit edit costs.
+extern "rt" fn Str.edit_distance(self, other Str) i64
+// Maximal runs of ASCII letters, preserving case.
+fn Str.alpha_words(self) Vec<Str> {
+  parts := []
+  i := 0
+  while i < self.len {
+    if !self[i].is_alpha {
+      i++
+      continue
+    }
+    start := i
+    while i < self.len && self[i].is_alpha { i++ }
+    parts.push(self[start..i])
+  }
+  parts
+}
 extern "rt" fn Str.upper(self) Str
 extern "rt" fn Str.lower(self) Str
 extern "rt" fn Str.replace(self, from Str, to Str) Str

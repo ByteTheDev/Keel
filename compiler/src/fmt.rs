@@ -166,6 +166,27 @@ enum Elem<'a> {
 /// Formats a source file that lexes and parses cleanly. Returns None if the result would not
 /// be token-for-token equivalent (a formatter bug; the caller keeps the original).
 pub fn format(src: &str) -> Option<String> {
+    layout(src, false)
+}
+
+/// Compact prompt representation. Keep line boundaries and literal text intact.
+pub fn compact(src: &str) -> Option<String> {
+    layout(src, true)
+}
+
+fn compact_space(prev: &Token, next: &Token, src: &str) -> bool {
+    // The lexer requires spaces around ?? and the parser uses adjacency for unwrap.
+    if prev.t == T::QQ || next.t == T::QQ { return true; }
+    if next.t == T::Bang { return prev.span.hi != next.span.lo; }
+    let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let a = src.as_bytes()[prev.span.hi as usize - 1];
+    let b = src.as_bytes()[next.span.lo as usize];
+    (word(a) && word(b)) || matches!((a, b),
+        (b'/', b'/') | (b'>', b'>' | b'=') | (b'<', b'<' | b'=') | (b'!', b'=')
+        | (b'-', b'-' | b'>') | (b'+', b'+') | (b'&', b'&') | (b'|', b'|') | (b'?', b'?'))
+}
+
+fn layout(src: &str, compact: bool) -> Option<String> {
     let mut d = Diags::default();
     let lx = lex(src, 0, 0, &mut d);
     let toks: Vec<&Token> = lx.tokens.iter().filter(|t| !matches!(t.t, T::Newline | T::Eof)).collect();
@@ -218,7 +239,7 @@ pub fn format(src: &str) -> Option<String> {
                 let after_open = prev_line_last.is_some_and(|i| matches!(roles[i], Role::BlockOpen | Role::LitOpen | Role::OpenParen | Role::OpenBracket));
                 let before_close = matches!(e, Elem::Tok(_, t) if matches!(t.t, T::RBrace | T::RParen | T::RBracket));
                 out.push('\n');
-                if blank > 0 && !after_open && !before_close {
+                if !compact && blank > 0 && !after_open && !before_close {
                     out.push('\n');
                 }
             }
@@ -236,8 +257,8 @@ pub fn format(src: &str) -> Option<String> {
                 }
                 Elem::Comment(_) => top,
             };
-            for _ in 0..line_indent {
-                out.push_str("  ");
+            if !compact {
+                for _ in 0..line_indent { out.push_str("  "); }
             }
             prev_tok = None;
             cur_line_first = true;
@@ -324,7 +345,12 @@ pub fn format(src: &str) -> Option<String> {
                         Role::Other => matches!(t.t, T::Semi | T::ColonColon),
                         _ => false,
                     };
-                    if !none_after && !none_before {
+                    let space = if compact {
+                        compact_space(toks[i - 1], t, src)
+                    } else {
+                        !none_after && !none_before
+                    };
+                    if space {
                         out.push(' ');
                     }
                 }

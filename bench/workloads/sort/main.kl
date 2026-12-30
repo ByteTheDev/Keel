@@ -1,0 +1,4 @@
+xs := []
+for i in 250000 { xs.push(i * 7919 % 250007) }
+xs.sort
+print(xs[0], xs[125000], xs.last!)

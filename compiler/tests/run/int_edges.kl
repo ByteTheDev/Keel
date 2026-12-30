@@ -1,0 +1,42 @@
+// exit: 101
+// stderr: panic: integer overflow at int_edges.kl:40:
+// Vectorized multiply-add must match scalar results at every length, offset and magnitude,
+// and integer maps must stay fast and correct for keys that differ only in high bits.
+fn axpy(dst Vec<i64>, src Vec<i64>, k i64, n i64, d i64, s i64) Vec<i64> {
+  out := dst
+  for i in 0..n { out[d + i] += k * src[s + i] }
+  out
+}
+
+fn check(k i64, scale i64) {
+  for n in [0, 1, 7, 8, 9, 16, 23] {
+    src := []
+    dst := []
+    for i in 0..32 {
+      src.push((i * 7919 % 101 - 50) * scale)
+      dst.push(i * scale - 3)
+    }
+    got := axpy(dst, src, k, n, 3, 5)
+    for i in 0..32 {
+      want := dst[i]
+      if i >= 3 && i < 3 + n { want += k * src[i + 2] }
+      assert got[i] == want
+    }
+  }
+}
+
+fn main() {
+  check(3, 1)
+  check(-2147483648, 1)
+  check(5, 4294967296)
+  check(4294967296, 9)
+  m := {}
+  for r in 0..3 {
+    for i in 0..60000 { m[i * 140737488355328] += r }
+  }
+  print(m.len(), m[140737488355328])
+  big := [1, 2, 3, 4, 5, 6, 7, 8, 9, 3074457345618258603]
+  acc := [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+  for i in 0..10 { acc[i] += 4 * big[i] }
+  print(acc[0])
+}
