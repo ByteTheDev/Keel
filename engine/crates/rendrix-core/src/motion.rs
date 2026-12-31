@@ -72,6 +72,9 @@ impl Motion {
 impl Engine {
     /// The compositable motion of an element at the current time.
     pub(crate) fn moving(&self, id: NodeId) -> Option<Moving> {
+        if self.has_web_anim(id) {
+            return None;
+        }
         let state = self.anim.get(&id)?;
         let base = self.styles.get(id as usize)?.clone()?;
         let (mut transform, mut opacity) = (false, false);

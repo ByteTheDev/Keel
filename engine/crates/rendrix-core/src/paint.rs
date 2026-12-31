@@ -445,6 +445,41 @@ impl<'a> Painter<'a> {
             }
         }
 
+        // Paint `::backdrop` for top-layer modal elements (`<dialog>` opened with `showModal()`)
+        // behind the element itself and across the entire viewport.
+        if is_real && self.engine.doc.is_modal(node.id as NodeId) && style.visibility == Visibility::Visible {
+            if let Some(bd) = self.engine.backdrop_style_of(node.id as NodeId) {
+                let vp = [0.0, 0.0, self.list.width, self.list.height];
+                let has_bd_layer = bd.opacity < 1.0 || !bd.backdrop_filter.is_empty() || !bd.filter.is_empty();
+                if has_bd_layer {
+                    self.list.push(Item::PushLayer(LayerInfo {
+                        rect: vp,
+                        opacity: bd.opacity,
+                        filter: bd.filter.clone(),
+                        backdrop: bd.backdrop_filter.clone(),
+                        ..Default::default()
+                    }));
+                }
+                if Self::color_visible(bd.background_color) {
+                    self.list.push(Item::Rect(RectItem {
+                        rect: vp,
+                        radii: [0.0; 4],
+                        fill: Fill::Solid(bd.background_color),
+                        border: None,
+                    }));
+                }
+                for (li, img) in bd.background_images.iter().enumerate().rev() {
+                    self.paint_background_layer(img, &bd, li, vp, vp, [0.0; 4], false);
+                }
+                if has_bd_layer {
+                    self.list.push(Item::PopLayer);
+                }
+                // Hit-test shield: clicks outside the dialog target the dialog itself, blocking
+                // background interaction and supporting click-backdrop-to-dismiss patterns.
+                self.add_hit(node.id as NodeId, vp, &bd);
+            }
+        }
+
         let mut pops: Vec<Item> = Vec::new();
         let mut popped_xf = false;
         // View transitions: remember what this named element paints, and ease it from its old
@@ -1489,7 +1524,7 @@ impl<'a> Painter<'a> {
                         }
                         let px = |v: f32| (v * engine.scale).round().clamp(1.0, 2048.0) as u32;
                         let (tw, th) = (px(content_w), px(content_h));
-                        if let Some(img) = engine.inline_svg_entry(tag, &html, tw, th) {
+                        if let Some(img) = engine.inline_svg_entry(tag, &html, tw, th, style.color) {
                             let radii = resolve_radii(style, b.width, b.height);
                             self.list.push(Item::Image(ImageItem { image: img.id, rect: [content_x, content_y, content_w, content_h], radii, uv: [0.0, 0.0, 1.0, 1.0] }));
                         }

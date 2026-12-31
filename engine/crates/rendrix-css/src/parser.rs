@@ -80,6 +80,8 @@ pub enum Rule {
     /// `@import "x.css" [media]` — resolved against bundled assets in `rendrix-core`.
     /// Stored as (url, media prelude). Rules from the imported sheet splice in place.
     Import(String, String),
+    /// `@starting-style { ... }` — initial before-change styles for entry transitions.
+    StartingStyle(Vec<Rule>),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -415,9 +417,8 @@ fn strip_nested(body: &str) -> String {
 }
 
 /// Scope the top-level style preludes inside a nested at-rule body with `parent`.
-/// `parent .child` (or `&`-substituted) so `@media` inside a rule keeps its scope.
-/// Bare declarations inside a nested conditional at-rule (e.g. `.card { @media (...) { color: blue; } }`)
-/// are wrapped in `parent { ... }` per CSS Nesting.
+/// `parent .child` (or `&`-substituted) so `@media` and `@starting-style` inside a rule keep
+/// their scope, including bare declarations (`@starting-style { opacity: 0; }`).
 fn scope_nested_at_inner(parent: &str, inner: &str) -> String {
     let mut out = String::new();
     let mut bare_decls = String::new();
@@ -448,7 +449,11 @@ fn scope_nested_at_inner(parent: &str, inner: &str) -> String {
                 i += sp + 1;
             }
             (None, None) => {
-                bare_decls.push_str(&inner[i..]);
+                let tail = inner[i..].trim();
+                if !tail.is_empty() {
+                    bare_decls.push_str(tail);
+                    bare_decls.push(';');
+                }
                 break;
             }
             (Some(bp), _) => {
@@ -695,6 +700,7 @@ fn parse_at_rule(prelude: &str, body: &str, out: &mut Vec<Rule>) {
     match name.to_ascii_lowercase().as_str() {
         "media" => out.push(Rule::Media(MediaQueryList::parse(args), parse_rules(body))),
         "supports" => out.push(Rule::Supports(parse_supports_condition(args), parse_rules(body))),
+        "starting-style" => out.push(Rule::StartingStyle(parse_rules(body))),
         "layer" => {
             let name = args.trim();
             out.push(Rule::Layer(if name.is_empty() { None } else { Some(name.to_string()) }, parse_rules(body)));

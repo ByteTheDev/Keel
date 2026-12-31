@@ -70,4 +70,41 @@ label { cursor: default; }
 [dir="rtl" i] { direction: rtl; }
 [dir="ltr" i] { direction: ltr; }
 [hidden] { display: none; }
+dialog:not([open]) { display: none; }
+dialog[open] {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  translate: -50% -50%;
+  margin: 0;
+  width: fit-content;
+  max-width: calc(100% - 32px);
+  max-height: calc(100% - 32px);
+  padding: 1em;
+  border: 1px solid light-dark(#999, #444);
+  background-color: light-dark(#fff, #1c1c21);
+  color: light-dark(#000, #f0f0f4);
+  z-index: 10000;
+}
+dialog::backdrop {
+  background-color: rgba(0, 0, 0, 0.45);
+}
+[popover]:not(:popover-open) { display: none; }
+[popover]:popover-open {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  translate: -50% -50%;
+  margin: 0;
+  width: fit-content;
+  max-width: calc(100% - 32px);
+  max-height: calc(100% - 32px);
+  padding: 0.5em;
+  border: 1px solid light-dark(#999, #444);
+  background-color: light-dark(#fff, #1c1c21);
+  color: light-dark(#000, #f0f0f4);
+  z-index: 9999;
+}
+details:not([open]) > :not(summary) { display: none; }
+summary { cursor: pointer; }
 "#;
