@@ -1,0 +1,86 @@
+[package]
+name = "rendrix-js"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+[features]
+default = ["wasm"]
+wasm = ["dep:wasmi"]
+native-modules = ["dep:rendrix-native-host"]
+
+[dependencies]
+rendrix-native-host = { path = "../rendrix-native-host", optional = true }
+rendrix-core.workspace = true
+rendrix-dom.workspace = true
+rendrix-css.workspace = true
+rendrix-gfx.workspace = true
+rendrix-layout.workspace = true
+bytemuck.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+accesskit = "0.25"
+# `std::time::Instant` panics on wasm32-unknown-unknown; this is std's Instant everywhere else.
+web-time = "1"
+sha1 = "0.11"
+sha2 = "0.11"
+
+# Media elements: pure-Rust decoding on every target.
+rendrix-media.workspace = true
+# Pure-Rust compression & CRC32 (already in Cargo.lock).
+crc32fast = "1.5"
+flate2 = "1.1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rquickjs.workspace = true
+# WebGPU for applications (`src/webgpu.rs`), on the renderer's own device.
+wgpu.workspace = true
+pollster.workspace = true
+getrandom = "0.2"
+# Durable `localStorage` and async SQLite API (see `src/store.rs`, `src/db.rs`).
+rusqlite.workspace = true
+ureq = { version = "2", default-features = false, features = ["tls"] }
+tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "tls12", "std"] }
+# Already compiled for rustls / wgpu: reused for full SubtleCrypto, Ed25519 verification, and mmap.
+ring = "0.17"
+memmap2 = "0.9"
+wasmi = { version = "2.0.6", default-features = false, features = ["std", "validate", "auto-dispatch"], optional = true }
+
+# Audio output: cpal covers Windows (WASAPI), macOS (CoreAudio) and Linux (ALSA). Video decoding
+# (OpenH264, built from its C source) rides the same three targets: the C toolchain is proven there,
+# and the other targets open <video> files but play their audio track only. Elsewhere the in-memory
+# sink reports an actionable error event instead of failing to compile.
+[target.'cfg(any(windows, target_os = "macos", target_os = "linux"))'.dependencies]
+rendrix-media = { workspace = true, features = ["device", "h264"] }
+
+# File dialogs: desktop only (rfd has no Android/iOS backend).
+# `signal-hook` backs `rendrix.onSignal`, on the same desktop targets.
+[target.'cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))'.dependencies]
+rfd = "0.18"
+signal-hook = "0.3"
+
+# `rendrix.sys` reads the system's numbers directly (see `src/sys_macos.rs`).
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
+# rquickjs-sys 0.14 ships no pregenerated bindings for Android or iOS targets: generate them at
+# build time (requires libclang and the NDK / Xcode sysroot).
+
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+rquickjs = { workspace = true, features = ["bindgen"] }
+
+# rquickjs-sys 0.14 ships pregenerated QuickJS bindings for x64 and ARM64 Windows but not for
+# i686-pc-windows-msvc. Generate them at build time for 32-bit x86 instead (requires libclang).
+[target.'cfg(all(target_arch = "x86", target_os = "windows"))'.dependencies]
+rquickjs = { workspace = true, features = ["bindgen"] }
+
+[dev-dependencies]
+criterion.workspace = true
+
+[[bench]]
+name = "js"
+harness = false

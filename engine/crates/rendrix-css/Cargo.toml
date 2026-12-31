@@ -1,0 +1,18 @@
+[package]
+name = "rendrix-css"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Rendrix CSS engine: parser, selectors, cascade, computed style"
+[lib]
+doctest = false
+
+[dependencies]
+kurbo = "0.12"
+
+[dev-dependencies]
+criterion.workspace = true
+
+[[bench]]
+name = "css"
+harness = false

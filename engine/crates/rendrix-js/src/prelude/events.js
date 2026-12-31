@@ -1,0 +1,275 @@
+const ID_SYMBOL = Symbol('rendrix.id');
+// ---------------------------------------------------------------------------------------------
+// Events: Event hierarchy, EventTarget, dispatch with capture/bubble phases.
+// ---------------------------------------------------------------------------------------------
+
+// Listener state lives directly on each EventTarget instance (via a non-enumerable Symbol) so a
+// listener closing over its own node forms a collectable JS cycle once the node's tree is detached
+// and unreachable from script. Non-extensible targets fall back to a WeakMap.
+const EVENT_STATE = Symbol('rendrix.events');
+const OBJ_STATE = new WeakMap();  // non-extensible object -> { listeners: Map, handlers: Map }
+const _hasOwn = Object.prototype.hasOwnProperty;
+function stateOf(target, create) {
+  if (target == null) return undefined;
+  let st = _hasOwn.call(target, EVENT_STATE) ? target[EVENT_STATE] : OBJ_STATE.get(target);
+  if (!st && create) {
+    st = { listeners: new Map(), handlers: new Map() };
+    if (Object.isExtensible(target)) Object.defineProperty(target, EVENT_STATE, { value: st });
+    else OBJ_STATE.set(target, st);
+  }
+  return st;
+}
+const forgetListeners = () => {};
+
+class DOMException extends Error {
+  constructor(message = '', name = 'Error') {
+    super(message);
+    Object.defineProperty(this, 'name', { value: name, configurable: true });
+    this.code = { IndexSizeError: 1, HierarchyRequestError: 3, NotFoundError: 8, NotSupportedError: 9, InvalidStateError: 11, SyntaxError: 12, AbortError: 20, TimeoutError: 23, NetworkError: 19 }[name] || 0;
+  }
+}
+
+class Event {
+  static NONE = 0; static CAPTURING_PHASE = 1; static AT_TARGET = 2; static BUBBLING_PHASE = 3;
+  #stop = false; #stopImmediate = false; #canceled = false;
+  constructor(type, init = {}) {
+    this.type = String(type);
+    this.bubbles = !!init.bubbles;
+    this.cancelable = !!init.cancelable;
+    this.composed = !!init.composed;
+    this.target = null;
+    this.currentTarget = null;
+    this.eventPhase = 0;
+    this.isTrusted = false;
+    this.timeStamp = global.performance ? global.performance.now() : 0;
+    this._path = null;
+    this._inPassive = false;
+  }
+  get defaultPrevented() { return this.#canceled; }
+  get srcElement() { return this.target; }
+  get cancelBubble() { return this.#stop; }
+  set cancelBubble(v) { if (v) this.#stop = true; }
+  get returnValue() { return !this.#canceled; }
+  preventDefault() { if (this.cancelable && !this._inPassive) this.#canceled = true; }
+  stopPropagation() { this.#stop = true; }
+  stopImmediatePropagation() { this.#stop = true; this.#stopImmediate = true; }
+  composedPath() { return this._path ? this._path.slice() : []; }
+  get _stopped() { return this.#stop; }
+  get _stoppedImmediate() { return this.#stopImmediate; }
+  _resetStop() { this.#stop = false; this.#stopImmediate = false; }
+}
+
+class CustomEvent extends Event {
+  constructor(type, init = {}) { super(type, init); this.detail = init.detail === undefined ? null : init.detail; }
+}
+class UIEvent extends Event {
+  constructor(type, init = {}) { super(type, init); this.detail = init.detail || 0; this.view = init.view || null; }
+}
+class FocusEvent extends UIEvent {
+  constructor(type, init = {}) { super(type, init); this.relatedTarget = init.relatedTarget || null; }
+}
+class MouseEvent extends UIEvent {
+  constructor(type, init = {}) {
+    super(type, init);
+    this.screenX = init.screenX || 0; this.screenY = init.screenY || 0;
+    this.clientX = init.clientX || 0; this.clientY = init.clientY || 0;
+    this.pageX = init.pageX !== undefined ? init.pageX : this.clientX; this.pageY = init.pageY !== undefined ? init.pageY : this.clientY;
+    this.x = this.clientX; this.y = this.clientY;
+    this.offsetX = init.offsetX || 0; this.offsetY = init.offsetY || 0;
+    this.movementX = init.movementX || 0; this.movementY = init.movementY || 0;
+    this.button = init.button || 0; this.buttons = init.buttons || 0;
+    this.ctrlKey = !!init.ctrlKey; this.shiftKey = !!init.shiftKey; this.altKey = !!init.altKey; this.metaKey = !!init.metaKey;
+    this.relatedTarget = init.relatedTarget || null;
+  }
+  getModifierState(k) { return { Control: this.ctrlKey, Shift: this.shiftKey, Alt: this.altKey, Meta: this.metaKey }[k] || false; }
+}
+class PointerEvent extends MouseEvent {
+  constructor(type, init = {}) {
+    super(type, init);
+    this.pointerId = init.pointerId === undefined ? 1 : init.pointerId;
+    this.pointerType = init.pointerType || 'mouse';
+    this.isPrimary = init.isPrimary === undefined ? true : init.isPrimary;
+    this.width = init.width || 1; this.height = init.height || 1; this.pressure = init.pressure || 0;
+  }
+}
+class WheelEvent extends MouseEvent {
+  static DOM_DELTA_PIXEL = 0; static DOM_DELTA_LINE = 1; static DOM_DELTA_PAGE = 2;
+  constructor(type, init = {}) {
+    super(type, init);
+    this.deltaX = init.deltaX || 0; this.deltaY = init.deltaY || 0; this.deltaZ = init.deltaZ || 0; this.deltaMode = init.deltaMode || 0;
+  }
+}
+class KeyboardEvent extends UIEvent {
+  constructor(type, init = {}) {
+    super(type, init);
+    this.key = init.key === undefined ? '' : init.key; this.code = init.code || '';
+    this.repeat = !!init.repeat; this.location = init.location || 0; this.isComposing = !!init.isComposing;
+    this.ctrlKey = !!init.ctrlKey; this.shiftKey = !!init.shiftKey; this.altKey = !!init.altKey; this.metaKey = !!init.metaKey;
+  }
+  getModifierState(k) { return { Control: this.ctrlKey, Shift: this.shiftKey, Alt: this.altKey, Meta: this.metaKey }[k] || false; }
+}
+class InputEvent extends UIEvent {
+  constructor(type, init = {}) { super(type, init); this.data = init.data === undefined ? null : init.data; this.inputType = init.inputType || ''; this.isComposing = !!init.isComposing; }
+}
+class SubmitEvent extends Event {
+  constructor(type, init = {}) { super(type, init); this.submitter = init.submitter || null; }
+}
+class ErrorEvent extends Event {
+  constructor(type, init = {}) { super(type, init); this.message = init.message || ''; this.filename = init.filename || ''; this.lineno = init.lineno || 0; this.colno = init.colno || 0; this.error = init.error; }
+}
+class MessageEvent extends Event {
+  constructor(type, init = {}) { super(type, init); this.data = init.data; this.origin = init.origin || ''; this.source = init.source || null; this.lastEventId = init.lastEventId || ''; }
+}
+class PromiseRejectionEvent extends Event {
+  constructor(type, init = {}) { super(type, init); this.promise = init.promise; this.reason = init.reason; }
+}
+class ProgressEvent extends Event {
+  constructor(type, init = {}) { super(type, init); this.loaded = init.loaded || 0; this.total = init.total || 0; this.lengthComputable = !!init.lengthComputable; }
+}
+class ToggleEvent extends Event {
+  constructor(type, init = {}) { super(type, init); this.oldState = init.oldState || 'closed'; this.newState = init.newState || 'closed'; }
+}
+
+// QuickJS stacks omit the "Name: message" header; add it.
+function errorText(err) {
+  if (err && err.stack) {
+    const head = err.name + ': ' + err.message;
+    const st = String(err.stack);
+    return st.startsWith(head) ? st : head + '\n' + st;
+  }
+  return String(err);
+}
+function reportError(err) {
+  const msg = errorText(err);
+  N('console', 'error', 'Uncaught ' + msg);
+  try {
+    const ev = new ErrorEvent('error', { message: err && err.message ? err.message : String(err), error: err, cancelable: true });
+    windowTarget._rawDispatch(ev);
+    if (!ev.defaultPrevented) N('proc_uncaught');
+  } catch (_) { /* never throw from the error reporter */ }
+}
+
+class EventTarget {
+  addEventListener(type, callback, options) {
+    if (callback == null) return;
+    const opts = typeof options === 'boolean' ? { capture: options } : (options || {});
+    if (opts.signal && opts.signal.aborted) return;
+    const map = stateOf(this, true).listeners;
+    let list = map.get(type);
+    if (!list) { list = []; map.set(type, list); }
+    const capture = !!opts.capture;
+    if (list.some(l => l.callback === callback && l.capture === capture)) return;
+    const l = { callback, capture, once: !!opts.once, passive: !!opts.passive, removed: false, signal: null, onAbort: null };
+    if (opts.signal) {
+      const selfRef = typeof WeakRef === 'function' ? new WeakRef(this) : null;
+      const target = selfRef ? null : this;
+      const onAbort = () => {
+        const t = selfRef ? selfRef.deref() : target;
+        if (t) t.removeEventListener(type, callback, { capture });
+      };
+      l.signal = opts.signal;
+      l.onAbort = onAbort;
+      opts.signal.addEventListener('abort', onAbort, { once: true });
+    }
+    list.push(l);
+  }
+  removeEventListener(type, callback, options) {
+    const capture = typeof options === 'boolean' ? options : !!(options && options.capture);
+    const st = stateOf(this, false);
+    const list = st && st.listeners.get(type);
+    if (!list) return;
+    const i = list.findIndex(l => l.callback === callback && l.capture === capture);
+    if (i >= 0) {
+      const removed = list[i];
+      removed.removed = true;
+      list.splice(i, 1);
+      if (removed.signal && removed.onAbort) removed.signal.removeEventListener('abort', removed.onAbort);
+    }
+  }
+  dispatchEvent(event) {
+    if (!(event instanceof Event)) throw new TypeError('dispatchEvent requires an Event');
+    return this._rawDispatch(event);
+  }
+  _eventParent() { return null; }
+  _rawDispatch(event) {
+    // Build the propagation path: target → … → root (document, then window).
+    const path = [];
+    for (let t = this; t; t = t._eventParent()) path.push(t);
+    event.target = this;
+    event._path = path;
+    try {
+      // Capture phase (root → target's parent).
+      event.eventPhase = 1;
+      for (let i = path.length - 1; i > 0 && !event._stopped; i--) invoke(path[i], event, true);
+      // Target phase: invoke all target listeners in registration order (capture and bubble alike);
+      // stopPropagation() prevents later phases, only stopImmediatePropagation() stops target peers.
+      if (!event._stopped) { event.eventPhase = 2; invoke(path[0], event, null); }
+      // Bubble phase.
+      if (event.bubbles) {
+        event.eventPhase = 3;
+        for (let i = 1; i < path.length && !event._stopped; i++) invoke(path[i], event, false);
+      }
+    } finally {
+      event.eventPhase = 0;
+      event._path = null;
+      event._resetStop();
+      setCurrentTarget(event, null);
+    }
+    return !event.defaultPrevented;
+  }
+}
+
+// A listener may legitimately replace `currentTarget` with a getter-only accessor on the
+// in-flight event (Solid's delegated click/input handlers do exactly that). The dispatcher
+// still owns the property, so a thrown assignment here would abort the rest of the dispatch
+// — bubbling, and the default action a native activation performs afterwards (form submit
+// after a submit-button click). Keep only this assignment tolerant; every other error in a
+// dispatch keeps its own signalling.
+function setCurrentTarget(event, value) {
+  try { event.currentTarget = value; } catch { /* the listener owns the property now */ }
+}
+
+function invoke(target, event, capture) {
+  const st = stateOf(target, false);
+  const list = st && st.listeners.get(event.type);
+  if (!list || list.length === 0) return;
+  setCurrentTarget(event, target);
+  for (const l of list.slice()) {
+    if (l.removed || (capture !== null && l.capture !== capture)) continue;
+    if (l.once) target.removeEventListener(event.type, l.callback, { capture: l.capture });
+    event._inPassive = l.passive;
+    try {
+      if (typeof l.callback === 'function') l.callback.call(target, event);
+      else if (l.callback && typeof l.callback.handleEvent === 'function') l.callback.handleEvent(event);
+    } catch (err) {
+      reportError(err);
+    }
+    event._inPassive = false;
+    if (event._stoppedImmediate) break;
+  }
+}
+
+// `onclick`-style handler properties: a single listener slot per type, kept in registration order.
+const ON_EVENTS = ['click', 'dblclick', 'mousedown', 'mouseup', 'mousemove', 'mouseover', 'mouseout', 'mouseenter', 'mouseleave', 'contextmenu',
+  'pointerdown', 'pointerup', 'pointermove', 'pointerover', 'pointerout', 'pointerenter', 'pointerleave', 'pointercancel',
+  'keydown', 'keyup', 'keypress', 'input', 'change', 'submit', 'reset', 'focus', 'blur', 'focusin', 'focusout', 'wheel', 'scroll',
+  'load', 'error', 'abort', 'resize', 'select', 'invalid', 'drag', 'drop', 'touchstart', 'touchend', 'touchmove', 'animationend', 'transitionend',
+  'beforeunload', 'unload', 'hashchange', 'popstate', 'message', 'visibilitychange', 'readystatechange',
+  'progress', 'loadstart', 'loadend', 'timeout', 'toggle', 'beforetoggle', 'close', 'cancel'];
+for (const type of ON_EVENTS) {
+  Object.defineProperty(EventTarget.prototype, 'on' + type, {
+    configurable: true,
+    get() { const st = stateOf(this, false); const h = st && st.handlers.get(type); return h ? h.fn : null; },
+    set(fn) {
+      const m = stateOf(this, true).handlers;
+      let h = m.get(type);
+      if (!h) {
+        h = { fn: null, listener: null };
+        h.listener = function (ev) { if (typeof h.fn === 'function') return h.fn.call(this, ev); };
+        m.set(type, h);
+        this.addEventListener(type, h.listener);
+      }
+      h.fn = typeof fn === 'function' ? fn : null;
+    },
+  });
+}

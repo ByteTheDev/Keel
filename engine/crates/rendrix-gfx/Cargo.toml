@@ -1,0 +1,47 @@
+[package]
+name = "rendrix-gfx"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+web-time = "1"
+rendrix-css.workspace = true
+rendrix-layout.workspace = true
+rendrix-sched.workspace = true
+cosmic-text.workspace = true
+wgpu.workspace = true
+
+bytemuck.workspace = true
+image.workspace = true
+glam.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sys-locale.workspace = true
+brotli-decompressor.workspace = true
+miniz_oxide.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+# Test-only: enumerate the bundled Inter cmap so the atlas-overflow test uses
+# glyphs with identical metrics on every OS (already in the lockfile via
+# cosmic-text; never shipped).
+read-fonts = "=0.41.0"
+
+[[bench]]
+name = "text"
+harness = false
+
+[[bench]]
+name = "scene3d"
+harness = false
+
+# Web: WebGPU first, WebGL2 as the fallback for browsers (older iOS/Android WebViews) without it.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { workspace = true, features = ["webgl"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+pollster.workspace = true

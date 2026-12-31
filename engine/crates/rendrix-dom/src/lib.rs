@@ -1,0 +1,1673 @@
+//! Rendrix DOM: an arena-backed document tree with attributes, mutation tracking, selector queries,
+//! form-control state, an HTML parser/serializer and dirty tracking for the style/layout pipeline.
+//!
+//! Event *propagation* order is computed here ([`Document::event_path`]); listener storage and
+//! invocation live in the JS binding layer, so the DOM stays engine-agnostic.
+
+mod html;
+mod query;
+mod range;
+pub use range::RangeState;
+
+pub use html::{decode_entities, escape_attr, escape_text};
+pub use query::ElRef;
+
+use rendrix_css::{parse_declarations, Declaration};
+use std::collections::HashSet;
+
+pub type NodeId = u32;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum DomError {
+    HierarchyRequest(&'static str),
+    NotFound,
+    InvalidNode,
+    Syntax(String),
+}
+
+impl std::fmt::Display for DomError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DomError::HierarchyRequest(m) => write!(f, "HierarchyRequestError: {m}"),
+            DomError::NotFound => write!(f, "NotFoundError: the node is not a child of this node"),
+            DomError::InvalidNode => write!(f, "InvalidNodeTypeError"),
+            DomError::Syntax(m) => write!(f, "SyntaxError: {m}"),
+        }
+    }
+}
+impl std::error::Error for DomError {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NodeType {
+    Element = 1,
+    Text = 3,
+    Comment = 8,
+    Document = 9,
+    Fragment = 11,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct FormState {
+    /// Current value of an input/textarea/select (separate from the `value` attribute once edited).
+    pub value: String,
+    pub checked: bool,
+    /// Caret/selection in UTF-8 byte offsets into `value`.
+    pub selection_start: usize,
+    pub selection_end: usize,
+    pub value_dirty: bool,
+    pub checked_dirty: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ElementFlags {
+    pub hover: bool,
+    pub active: bool,
+    pub focus: bool,
+    pub focus_visible: bool,
+    pub focus_within: bool,
+    pub popover_open: bool,
+    pub modal: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ElementData {
+    pub tag: String,
+    pub attrs: Vec<(String, String)>,
+    pub id: Option<String>,
+    pub classes: Vec<String>,
+    pub inline_style: Vec<Declaration>,
+    pub flags: ElementFlags,
+    pub form: FormState,
+}
+
+#[derive(Debug, Clone)]
+pub enum NodeKind {
+    Document,
+    Fragment,
+    Element(ElementData),
+    Text(String),
+    Comment(String),
+    Free,
+}
+
+#[derive(Debug, Clone)]
+pub struct Node {
+    pub kind: NodeKind,
+    pub parent: Option<NodeId>,
+    pub first_child: Option<NodeId>,
+    pub last_child: Option<NodeId>,
+    pub prev: Option<NodeId>,
+    pub next: Option<NodeId>,
+    /// Number of live JS wrappers (see [`Document::retain`]).
+    pub refs: u32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum MutationKind {
+    ChildList,
+    Attributes,
+    CharacterData,
+}
+
+#[derive(Debug, Clone)]
+pub struct MutationRecord {
+    pub kind: MutationKind,
+    pub target: NodeId,
+    /// Ancestors of `target` at the time of the mutation (nearest first), for `subtree` matching.
+    pub ancestors: Vec<NodeId>,
+    pub added: Vec<NodeId>,
+    pub removed: Vec<NodeId>,
+    pub previous_sibling: Option<NodeId>,
+    pub next_sibling: Option<NodeId>,
+    pub attribute_name: Option<String>,
+    pub old_value: Option<String>,
+}
+
+/// What changed since the pipeline last ran.
+#[derive(Debug, Default, Clone)]
+pub struct Dirty {
+    /// Subtrees whose style must be recomputed.
+    pub style_roots: Vec<NodeId>,
+    /// Elements whose interaction state (hover/active/focus) changed. Their own style is recomputed;
+    /// descendants only if the style changed (or the stylesheet has non-local state selectors).
+    pub state_roots: Vec<NodeId>,
+    /// Roots of subtrees that were detached; cached styles for them are stale if they are re-attached.
+    pub detached: Vec<NodeId>,
+    /// Every style is stale (stylesheet or viewport change).
+    pub all_style: bool,
+    /// Layout must rerun even if no style changed (text edits, scroll content size, etc.).
+    pub layout: bool,
+    /// Repaint needed without relayout (state that only changes paint is still restyled; this flags raw redraws).
+    pub paint: bool,
+    /// Child-list structure changed (append/remove/move). Always needs layout.
+    pub structure: bool,
+    /// Text or form-value content changed (character data, input value, option labels).
+    /// Needs layout even when computed styles are identical (inline measurement).
+    /// Also set for `width`/`height` content attributes on replaced elements, whose
+    /// intrinsic size lives outside `ComputedStyle`.
+    pub content: bool,
+}
+
+pub struct Document {
+    nodes: Vec<Node>,
+    free: Vec<NodeId>,
+    root: NodeId,
+    pub dirty: Dirty,
+    in_dirty_list: HashSet<NodeId>,
+    in_state_list: HashSet<NodeId>,
+    /// Bumped on every structural/attribute/text mutation.
+    pub version: u64,
+    record_mutations: bool,
+    mutations: Vec<MutationRecord>,
+    freed: Vec<NodeId>,
+    /// Nodes that may root an unreferenced detached tree: every node that was created, detached or
+    /// released since the last sweep. A detached tree can only become garbage through one of those
+    /// three events, so `collect_garbage` inspects the trees holding these nodes instead of marking
+    /// the whole arena (which cost ~0.4 ms per JS task on a 9k-node document).
+    gc_candidates: Vec<NodeId>,
+    /// Sticky: some element has had an `aria-modal` attribute. Lets the frame driver skip its
+    /// whole-tree modal-scope walk in the common case of a document without modal dialogs.
+    pub has_aria_modal: bool,
+    /// Sticky: a `<canvas>` element has been created in this document. Lets the per-frame canvas
+    /// upload pass skip its whole-tree walk for documents that never had a canvas.
+    pub has_canvas: bool,
+    /// A `<style>`/`<link>` element or its content changed; stylesheets must be re-collected.
+    pub sheets_dirty: bool,
+    /// Whether any inline `style=""` attribute in the document may depend on the viewport
+    /// (`vw`/`vh`/`vmin`/`vmax` or `var()`). Sticky: set when such a style is parsed, never
+    /// cleared (clearing would need a full scan; a stale `true` only costs a full restyle on
+    /// resize, never correctness). P3 reads this to decide whether resize can skip restyle.
+    pub inline_viewport_units: bool,
+    /// Set once any `style` attribute uses a container query unit (`cqw`, ...).
+    pub inline_container_units: bool,
+    /// Roots of subtrees unlinked from a parent since the last JS reconciliation, so the
+    /// script layer only reclassifies wrappers in newly detached subtrees instead of scanning
+    /// every live wrapper in the document.
+    newly_detached: Vec<NodeId>,
+    /// Bumped whenever a node leaves its parent (lets wrapper caches know to re-check connectivity).
+    pub detach_epoch: u64,
+    /// Bumped for attribute, text and child-list mutations — the changes that can alter the shape
+    /// or the semantics of the accessibility tree. Hover and other style-only state changes do not
+    /// bump it, so consumers can sync semantics without paying for every pointer move.
+    pub tree_epoch: u64,
+    /// Last input modality: true for keyboard/a11y/programmatic focus (shows `:focus-visible`),
+    /// false for pointer focus. Set by the window driver before `set_focus`.
+    pub focus_modality_keyboard: bool,
+    /// Elements that held focus earlier, most recent last (bounded). A structural change that
+    /// removes the focused element restores focus from here, and so does closing a dialog the
+    /// app opened from a control.
+    focus_trail: Vec<NodeId>,
+    /// The focused element, or `None`. `Document::focused` reads this instead of scanning the
+    /// tree, so focus queries cost O(depth) rather than O(nodes).
+    focused_node: Option<NodeId>,
+    // Keep the actual paths since a target may move before the next input event.
+    hover_path: Vec<NodeId>,
+    active_path: Vec<NodeId>,
+    focus_path: Vec<NodeId>,
+}
+
+/// Pre-order iterator over a subtree, following the sibling/parent links (no allocation).
+pub struct Walk<'a> {
+    doc: &'a Document,
+    start: NodeId,
+    next: Option<NodeId>,
+}
+
+impl Iterator for Walk<'_> {
+    type Item = NodeId;
+
+    fn next(&mut self) -> Option<NodeId> {
+        let cur = self.next?;
+        let nodes = &self.doc.nodes;
+        self.next = match nodes[cur as usize].first_child {
+            Some(c) => Some(c),
+            None => {
+                let mut n = cur;
+                loop {
+                    if n == self.start {
+                        break None;
+                    }
+                    let node = &nodes[n as usize];
+                    if let Some(s) = node.next {
+                        break Some(s);
+                    }
+                    match node.parent {
+                        Some(p) => n = p,
+                        None => break None,
+                    }
+                }
+            }
+        };
+        Some(cur)
+    }
+}
+
+impl Default for Document {
+    fn default() -> Self {
+        Document::new()
+    }
+}
+
+impl Document {
+    /// A document with `<html><head></head><body></body></html>`.
+    pub fn new() -> Document {
+        let mut d = Document::empty();
+        let html = d.create_element("html");
+        let head = d.create_element("head");
+        let body = d.create_element("body");
+        d.append_child(d.root, html).unwrap();
+        d.append_child(html, head).unwrap();
+        d.append_child(html, body).unwrap();
+        d.dirty = Dirty { all_style: true, layout: true, paint: true, ..Dirty::default() };
+        d
+    }
+
+    /// A document node only (used by the parser).
+    pub fn empty() -> Document {
+        let root_node = Node { kind: NodeKind::Document, parent: None, first_child: None, last_child: None, prev: None, next: None, refs: 1 };
+        Document {
+            nodes: vec![root_node],
+            free: Vec::new(),
+            root: 0,
+            dirty: Dirty::default(),
+            in_dirty_list: HashSet::new(),
+            in_state_list: HashSet::new(),
+            version: 0,
+            record_mutations: false,
+            mutations: Vec::new(),
+            freed: Vec::new(),
+            gc_candidates: Vec::new(),
+            has_aria_modal: false,
+            has_canvas: false,
+            sheets_dirty: true,
+            inline_viewport_units: false,
+            inline_container_units: false,
+            newly_detached: Vec::new(),
+            detach_epoch: 0,
+            tree_epoch: 0,
+            focus_modality_keyboard: true,
+            focus_trail: Vec::new(),
+            focused_node: None,
+            hover_path: Vec::new(),
+            active_path: Vec::new(),
+            focus_path: Vec::new(),
+        }
+    }
+
+    pub fn parse(source: &str) -> Document {
+        html::parse_document(source)
+    }
+
+    pub fn root(&self) -> NodeId {
+        self.root
+    }
+
+    pub fn node(&self, id: NodeId) -> &Node {
+        &self.nodes[id as usize]
+    }
+
+    pub fn is_alive(&self, id: NodeId) -> bool {
+        self.nodes.get(id as usize).is_some_and(|n| !matches!(n.kind, NodeKind::Free))
+    }
+
+    /// Upper bound (exclusive) on live node ids.
+    pub fn capacity(&self) -> usize {
+        self.nodes.len()
+    }
+
+    pub fn node_count(&self) -> usize {
+        self.nodes.len() - self.free.len()
+    }
+
+    fn alloc(&mut self, kind: NodeKind) -> NodeId {
+        let node = Node { kind, parent: None, first_child: None, last_child: None, prev: None, next: None, refs: 0 };
+        let id = if let Some(id) = self.free.pop() {
+            self.nodes[id as usize] = node;
+            id
+        } else {
+            self.nodes.push(node);
+            (self.nodes.len() - 1) as NodeId
+        };
+        self.note_gc_candidate(id);
+        id
+    }
+
+    // A released wrapper or a subtree being moved away may have been the
+    // last reference keeping an entire detached tree alive.
+    fn note_detached_root(&mut self, mut id: NodeId) {
+        while let Some(parent) = self.nodes[id as usize].parent {
+            id = parent;
+        }
+        if id != self.root {
+            self.note_gc_candidate(id);
+        }
+    }
+
+    fn note_gc_candidate(&mut self, id: NodeId) {
+        self.gc_candidates.push(id);
+        // Between sweeps the list only grows; keep it bounded by the arena size.
+        if self.gc_candidates.len() > 2 * self.nodes.len() + 1024 {
+            self.gc_candidates.sort_unstable();
+            self.gc_candidates.dedup();
+        }
+    }
+
+    // ----- creation -----
+
+    pub fn create_element(&mut self, tag: &str) -> NodeId {
+        let tag = tag.to_ascii_lowercase();
+        if tag == "canvas" {
+            self.has_canvas = true;
+        }
+        let mut form = FormState::default();
+        if tag == "input" {
+            form.value = String::new();
+        }
+        self.alloc(NodeKind::Element(ElementData {
+            tag,
+            attrs: Vec::new(),
+            id: None,
+            classes: Vec::new(),
+            inline_style: Vec::new(),
+            flags: ElementFlags::default(),
+            form,
+        }))
+    }
+
+    pub fn create_text(&mut self, text: &str) -> NodeId {
+        self.alloc(NodeKind::Text(text.to_string()))
+    }
+
+    pub fn create_comment(&mut self, text: &str) -> NodeId {
+        self.alloc(NodeKind::Comment(text.to_string()))
+    }
+
+    pub fn create_fragment(&mut self) -> NodeId {
+        self.alloc(NodeKind::Fragment)
+    }
+
+    // ----- accessors -----
+
+    pub fn node_type(&self, id: NodeId) -> NodeType {
+        match self.node(id).kind {
+            NodeKind::Element(_) => NodeType::Element,
+            NodeKind::Text(_) => NodeType::Text,
+            NodeKind::Comment(_) => NodeType::Comment,
+            NodeKind::Document => NodeType::Document,
+            NodeKind::Fragment => NodeType::Fragment,
+            NodeKind::Free => NodeType::Comment,
+        }
+    }
+
+    pub fn element(&self, id: NodeId) -> Option<&ElementData> {
+        match &self.node(id).kind {
+            NodeKind::Element(e) => Some(e),
+            _ => None,
+        }
+    }
+
+    pub fn element_mut(&mut self, id: NodeId) -> Option<&mut ElementData> {
+        match &mut self.nodes[id as usize].kind {
+            NodeKind::Element(e) => Some(e),
+            _ => None,
+        }
+    }
+
+    pub fn tag(&self, id: NodeId) -> Option<&str> {
+        self.element(id).map(|e| e.tag.as_str())
+    }
+
+    pub fn parent(&self, id: NodeId) -> Option<NodeId> {
+        self.node(id).parent
+    }
+    pub fn first_child(&self, id: NodeId) -> Option<NodeId> {
+        self.node(id).first_child
+    }
+    pub fn last_child(&self, id: NodeId) -> Option<NodeId> {
+        self.node(id).last_child
+    }
+    pub fn next_sibling(&self, id: NodeId) -> Option<NodeId> {
+        self.node(id).next
+    }
+    pub fn prev_sibling(&self, id: NodeId) -> Option<NodeId> {
+        self.node(id).prev
+    }
+
+    pub fn children(&self, id: NodeId) -> Children<'_> {
+        Children { doc: self, next: self.node(id).first_child }
+    }
+
+    pub fn child_elements(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        self.children(id).filter(|c| matches!(self.node(*c).kind, NodeKind::Element(_)))
+    }
+
+    pub fn document_element(&self) -> Option<NodeId> {
+        self.child_elements(self.root).next()
+    }
+
+    pub fn head(&self) -> Option<NodeId> {
+        let html = self.document_element()?;
+        self.child_elements(html).find(|c| self.tag(*c) == Some("head"))
+    }
+
+    pub fn body(&self) -> Option<NodeId> {
+        let html = self.document_element()?;
+        self.child_elements(html).find(|c| self.tag(*c) == Some("body"))
+    }
+
+    pub fn is_connected(&self, id: NodeId) -> bool {
+        let mut cur = Some(id);
+        while let Some(c) = cur {
+            if c == self.root {
+                return true;
+            }
+            cur = self.node(c).parent;
+        }
+        false
+    }
+
+    pub fn contains(&self, ancestor: NodeId, mut node: NodeId) -> bool {
+        loop {
+            if node == ancestor {
+                return true;
+            }
+            match self.node(node).parent {
+                Some(p) => node = p,
+                None => return false,
+            }
+        }
+    }
+
+    pub fn depth_first(&self, start: NodeId) -> Vec<NodeId> {
+        self.walk(start).collect()
+    }
+
+    /// `start` and its descendants in pre-order (document order), lazily: a search can stop at
+    /// its first match instead of materializing the whole subtree.
+    pub fn walk(&self, start: NodeId) -> Walk<'_> {
+        Walk { doc: self, start, next: Some(start) }
+    }
+
+    /// Target → root ancestors, the order events bubble through.
+    pub fn event_path(&self, target: NodeId) -> Vec<NodeId> {
+        let mut path = vec![target];
+        let mut cur = self.node(target).parent;
+        while let Some(p) = cur {
+            path.push(p);
+            cur = self.node(p).parent;
+        }
+        path
+    }
+
+    // ----- text -----
+
+    pub fn text(&self, id: NodeId) -> Option<&str> {
+        match &self.node(id).kind {
+            NodeKind::Text(t) | NodeKind::Comment(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    pub fn set_text(&mut self, id: NodeId, value: &str) {
+        let old = match &mut self.nodes[id as usize].kind {
+            NodeKind::Text(t) | NodeKind::Comment(t) => std::mem::replace(t, value.to_string()),
+            _ => return,
+        };
+        self.record(MutationRecord {
+            kind: MutationKind::CharacterData,
+            ancestors: Vec::new(),
+            target: id,
+            added: vec![],
+            removed: vec![],
+            previous_sibling: None,
+            next_sibling: None,
+            attribute_name: None,
+            old_value: Some(old),
+        });
+        self.touch(id, true);
+    }
+
+    pub fn text_content(&self, id: NodeId) -> String {
+        match &self.node(id).kind {
+            NodeKind::Text(t) | NodeKind::Comment(t) => t.clone(),
+            NodeKind::Element(_) | NodeKind::Fragment | NodeKind::Document => {
+                let mut s = String::new();
+                for n in self.walk(id) {
+                    if let NodeKind::Text(t) = &self.node(n).kind {
+                        s.push_str(t);
+                    }
+                }
+                s
+            }
+            NodeKind::Free => String::new(),
+        }
+    }
+
+    pub fn set_text_content(&mut self, id: NodeId, value: &str) {
+        match self.node(id).kind {
+            NodeKind::Text(_) | NodeKind::Comment(_) => self.set_text(id, value),
+            _ => {
+                self.remove_all_children(id);
+                if !value.is_empty() {
+                    let t = self.create_text(value);
+                    let _ = self.append_child(id, t);
+                }
+            }
+        }
+    }
+
+    // ----- tree mutation -----
+
+    fn check_insert(&self, parent: NodeId, child: NodeId) -> Result<(), DomError> {
+        match self.node(parent).kind {
+            NodeKind::Element(_) | NodeKind::Fragment | NodeKind::Document => {}
+            _ => return Err(DomError::HierarchyRequest("parent cannot have children")),
+        }
+        if matches!(self.node(child).kind, NodeKind::Document) {
+            return Err(DomError::HierarchyRequest("a Document cannot be inserted"));
+        }
+        if self.contains(child, parent) {
+            return Err(DomError::HierarchyRequest("the new child contains the parent"));
+        }
+        Ok(())
+    }
+
+    /// Detach `id` from its parent without recording a mutation or marking dirty.
+    fn unlink(&mut self, id: NodeId) {
+        self.detach_epoch += 1;
+        self.newly_detached.push(id);
+        self.dirty.detached.push(id);
+        let (parent, prev, next) = {
+            let n = self.node(id);
+            (n.parent, n.prev, n.next)
+        };
+        if let Some(p) = prev {
+            self.nodes[p as usize].next = next;
+        } else if let Some(par) = parent {
+            self.nodes[par as usize].first_child = next;
+        }
+        if let Some(nx) = next {
+            self.nodes[nx as usize].prev = prev;
+        } else if let Some(par) = parent {
+            self.nodes[par as usize].last_child = prev;
+        }
+        let n = &mut self.nodes[id as usize];
+        n.parent = None;
+        n.prev = None;
+        n.next = None;
+        self.note_gc_candidate(id);
+        if let Some(parent) = parent {
+            self.note_detached_root(parent);
+        }
+    }
+
+    pub fn append_child(&mut self, parent: NodeId, child: NodeId) -> Result<NodeId, DomError> {
+        self.insert_before(parent, child, None)
+    }
+
+    pub fn insert_before(&mut self, parent: NodeId, child: NodeId, reference: Option<NodeId>) -> Result<NodeId, DomError> {
+        self.check_insert(parent, child)?;
+        if let Some(r) = reference {
+            if self.node(r).parent != Some(parent) {
+                return Err(DomError::NotFound);
+            }
+            if r == child {
+                return Ok(child);
+            }
+        }
+        if matches!(self.node(child).kind, NodeKind::Fragment) {
+            let kids: Vec<NodeId> = self.children(child).collect();
+            for k in &kids {
+                self.unlink(*k);
+            }
+            self.nodes[child as usize].first_child = None;
+            self.nodes[child as usize].last_child = None;
+            for k in &kids {
+                self.link_before(parent, *k, reference);
+            }
+            self.after_children_changed(parent, kids, vec![], reference);
+            return Ok(child);
+        }
+        if let Some(old_parent) = self.node(child).parent {
+            let prev = self.node(child).prev;
+            let next = self.node(child).next;
+            self.unlink(child);
+            self.record(MutationRecord {
+                kind: MutationKind::ChildList,
+                ancestors: Vec::new(),
+                target: old_parent,
+                added: vec![],
+                removed: vec![child],
+                previous_sibling: prev,
+                next_sibling: next,
+                attribute_name: None,
+                old_value: None,
+            });
+            self.mark_child_list_dirty(old_parent);
+        }
+        self.link_before(parent, child, reference);
+        self.after_children_changed(parent, vec![child], vec![], reference);
+        Ok(child)
+    }
+
+    fn link_before(&mut self, parent: NodeId, child: NodeId, reference: Option<NodeId>) {
+        let prev = match reference {
+            Some(r) => self.node(r).prev,
+            None => self.node(parent).last_child,
+        };
+        {
+            let n = &mut self.nodes[child as usize];
+            n.parent = Some(parent);
+            n.prev = prev;
+            n.next = reference;
+        }
+        match prev {
+            Some(p) => self.nodes[p as usize].next = Some(child),
+            None => self.nodes[parent as usize].first_child = Some(child),
+        }
+        match reference {
+            Some(r) => self.nodes[r as usize].prev = Some(child),
+            None => self.nodes[parent as usize].last_child = Some(child),
+        }
+    }
+
+    fn after_children_changed(&mut self, parent: NodeId, added: Vec<NodeId>, removed: Vec<NodeId>, reference: Option<NodeId>) {
+        self.note_sheet_change(parent, &added);
+        let prev = added.first().and_then(|a| self.node(*a).prev);
+        self.record(MutationRecord {
+            kind: MutationKind::ChildList,
+            ancestors: Vec::new(),
+            target: parent,
+            added,
+            removed,
+            previous_sibling: prev,
+            next_sibling: reference,
+            attribute_name: None,
+            old_value: None,
+        });
+        self.mark_child_list_dirty(parent);
+        self.dirty.layout = true;
+        self.dirty.structure = true;
+        self.version += 1;
+    }
+
+    pub fn remove_child(&mut self, parent: NodeId, child: NodeId) -> Result<NodeId, DomError> {
+        if self.node(child).parent != Some(parent) {
+            return Err(DomError::NotFound);
+        }
+        let prev = self.node(child).prev;
+        let next = self.node(child).next;
+        self.unlink(child);
+        self.note_sheet_change(parent, &[child]);
+        self.record(MutationRecord {
+            kind: MutationKind::ChildList,
+            ancestors: Vec::new(),
+            target: parent,
+            added: vec![],
+            removed: vec![child],
+            previous_sibling: prev,
+            next_sibling: next,
+            attribute_name: None,
+            old_value: None,
+        });
+        self.mark_child_list_dirty(parent);
+        self.dirty.layout = true;
+        self.dirty.structure = true;
+        self.version += 1;
+        Ok(child)
+    }
+
+    pub fn remove(&mut self, id: NodeId) {
+        if let Some(p) = self.node(id).parent {
+            let _ = self.remove_child(p, id);
+        }
+    }
+
+    pub fn replace_child(&mut self, parent: NodeId, new: NodeId, old: NodeId) -> Result<NodeId, DomError> {
+        if self.node(old).parent != Some(parent) {
+            return Err(DomError::NotFound);
+        }
+        if new == old {
+            return Ok(old);
+        }
+        let next = self.node(old).next;
+        self.insert_before(parent, new, Some(old))?;
+        let _ = next;
+        self.remove_child(parent, old)
+    }
+
+    pub fn remove_all_children(&mut self, id: NodeId) {
+        let kids: Vec<NodeId> = self.children(id).collect();
+        for k in kids {
+            let _ = self.remove_child(id, k);
+        }
+    }
+
+    /// Clone a node (and its subtree when `deep`). The clone is detached.
+    pub fn clone_node(&mut self, id: NodeId, deep: bool) -> NodeId {
+        let kind = self.node(id).kind.clone();
+        let copy = match kind {
+            NodeKind::Element(mut e) => {
+                e.flags = ElementFlags::default();
+                self.alloc(NodeKind::Element(e))
+            }
+            NodeKind::Document | NodeKind::Free => self.create_fragment(),
+            k => self.alloc(k),
+        };
+        if deep {
+            let kids: Vec<NodeId> = self.children(id).collect();
+            for k in kids {
+                let c = self.clone_node(k, true);
+                let _ = self.append_child(copy, c);
+            }
+        }
+        copy
+    }
+
+    // ----- attributes -----
+
+    pub fn get_attr(&self, id: NodeId, name: &str) -> Option<&str> {
+        let e = self.element(id)?;
+        e.attrs.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+    }
+
+    pub fn has_attr(&self, id: NodeId, name: &str) -> bool {
+        self.get_attr(id, name).is_some()
+    }
+
+    pub fn set_attr(&mut self, id: NodeId, name: &str, value: &str) {
+        let name = name.to_ascii_lowercase();
+        let Some(e) = self.element_mut(id) else { return };
+        let old = e.attrs.iter().find(|(k, _)| *k == name).map(|(_, v)| v.clone());
+        if old.as_deref() == Some(value) {
+            return;
+        }
+        match e.attrs.iter_mut().find(|(k, _)| *k == name) {
+            Some(slot) => slot.1 = value.to_string(),
+            None => e.attrs.push((name.clone(), value.to_string())),
+        }
+        Self::sync_cached_attr(e, &name, Some(value));
+        if name == "aria-modal" {
+            self.has_aria_modal = true;
+        }
+        // P3: remember viewport-dependent inline styles so resize can decide whether
+        // computed styles are provably unaffected (html.rs parses through here too).
+        if name == "style" && rendrix_css::values::value_uses_viewport_units(value) {
+            self.inline_viewport_units = true;
+            self.inline_container_units |= rendrix_css::values::value_uses_container_units(value);
+        }
+        self.record(MutationRecord {
+            kind: MutationKind::Attributes,
+            ancestors: Vec::new(),
+            target: id,
+            added: vec![],
+            removed: vec![],
+            previous_sibling: None,
+            next_sibling: None,
+            attribute_name: Some(name.clone()),
+            old_value: old,
+        });
+        self.touch(id, false);
+        // A span change moves the cell's neighbours: the row (and so the table) must rebuild.
+        if matches!(name.as_str(), "colspan" | "rowspan") {
+            self.span_changed(id);
+        }
+        // Content attributes whose effect lives outside `ComputedStyle`
+        // (replaced intrinsic size, control text): force layout even when the
+        // computed style is paint-identical. `class`/`style` go through the
+        // style layout check instead so paint-only toggles skip layout.
+        if matches!(
+            name.as_str(),
+            "width" | "height" | "value" | "placeholder" | "src" | "srcset" | "type" | "selected" | "cols" | "rows" | "size" | "colspan" | "rowspan" | "span"
+        ) {
+            self.dirty.content = true;
+        }
+    }
+
+    pub fn remove_attr(&mut self, id: NodeId, name: &str) {
+        let name = name.to_ascii_lowercase();
+        let Some(e) = self.element_mut(id) else { return };
+        let Some(pos) = e.attrs.iter().position(|(k, _)| *k == name) else { return };
+        let (_, old) = e.attrs.remove(pos);
+        Self::sync_cached_attr(e, &name, None);
+        self.record(MutationRecord {
+            kind: MutationKind::Attributes,
+            ancestors: Vec::new(),
+            target: id,
+            added: vec![],
+            removed: vec![],
+            previous_sibling: None,
+            next_sibling: None,
+            attribute_name: Some(name.clone()),
+            old_value: Some(old),
+        });
+        self.touch(id, false);
+        if matches!(name.as_str(), "colspan" | "rowspan") {
+            self.span_changed(id);
+        }
+        if matches!(
+            name.as_str(),
+            "width" | "height" | "value" | "placeholder" | "src" | "srcset" | "type" | "selected" | "cols" | "rows" | "size" | "span"
+        ) {
+            self.dirty.content = true;
+        }
+    }
+
+    fn span_changed(&mut self, cell: NodeId) {
+        if let Some(row) = self.parent(cell) {
+            self.mark_state_dirty(row);
+        }
+        self.dirty.content = true;
+    }
+
+    fn sync_cached_attr(e: &mut ElementData, name: &str, value: Option<&str>) {
+        match name {
+            "id" => e.id = value.map(str::to_string),
+            "class" => e.classes = value.map(|v| v.split_whitespace().map(str::to_string).collect()).unwrap_or_default(),
+            "style" => e.inline_style = value.map(parse_declarations).unwrap_or_default(),
+            "value" if !e.form.value_dirty => {
+                e.form.value = value.unwrap_or("").to_string();
+                e.form.selection_start = e.form.value.len();
+                e.form.selection_end = e.form.value.len();
+            }
+            "checked" if !e.form.checked_dirty => e.form.checked = value.is_some(),
+            _ => {}
+        }
+    }
+
+    pub fn class_list(&self, id: NodeId) -> Vec<String> {
+        self.element(id).map(|e| e.classes.clone()).unwrap_or_default()
+    }
+
+    pub fn toggle_class(&mut self, id: NodeId, class: &str, force: Option<bool>) -> bool {
+        let mut classes = self.class_list(id);
+        let has = classes.iter().any(|c| c == class);
+        let want = force.unwrap_or(!has);
+        if want && !has {
+            classes.push(class.to_string());
+        } else if !want && has {
+            classes.retain(|c| c != class);
+        }
+        if want != has {
+            self.set_attr(id, "class", &classes.join(" "));
+        }
+        want
+    }
+
+    // ----- form state -----
+
+    pub fn form_value(&self, id: NodeId) -> String {
+        self.element(id).map(|e| e.form.value.clone()).unwrap_or_default()
+    }
+
+    pub fn set_form_value(&mut self, id: NodeId, value: &str) {
+        let Some(e) = self.element_mut(id) else { return };
+        e.form.value = value.to_string();
+        e.form.value_dirty = true;
+        e.form.selection_start = value.len();
+        e.form.selection_end = value.len();
+        self.touch(id, true);
+        // Controls draw their value inside their own box, so that box must be rebuilt too.
+        self.mark_state_dirty(id);
+    }
+
+    pub fn set_selection(&mut self, id: NodeId, start: usize, end: usize) {
+        let val = self.value(id);
+        let clamp_boundary = |mut i: usize| -> usize {
+            i = i.min(val.len());
+            while i > 0 && !val.is_char_boundary(i) {
+                i -= 1;
+            }
+            i
+        };
+        let s = clamp_boundary(start);
+        let e_pos = clamp_boundary(end);
+        if let Some(e) = self.element_mut(id) {
+            e.form.selection_start = s;
+            e.form.selection_end = e_pos;
+        }
+        self.dirty.paint = true;
+    }
+
+    /// The `value` of a form control: edited value, else the default from markup.
+    pub fn value(&self, id: NodeId) -> String {
+        match self.tag(id) {
+            Some("textarea") => {
+                let e = self.element(id).unwrap();
+                if e.form.value_dirty { e.form.value.clone() } else { self.text_content(id) }
+            }
+            Some("select") => {
+                let opts = self.get_elements_by_tag_name(id, "option");
+                let chosen = opts.iter().find(|o| self.has_attr(**o, "selected")).or(opts.first());
+                match chosen {
+                    Some(o) => self.get_attr(*o, "value").map(str::to_string).unwrap_or_else(|| self.text_content(*o)),
+                    None => String::new(),
+                }
+            }
+            _ => match self.range_state(id) {
+                Some(r) => range::format_value(r.value),
+                None => self.form_value(id),
+            },
+        }
+    }
+
+    pub fn is_checked(&self, id: NodeId) -> bool {
+        self.element(id).is_some_and(|e| e.form.checked)
+    }
+
+    pub fn set_checked(&mut self, id: NodeId, checked: bool) {
+        let Some(e) = self.element_mut(id) else { return };
+        e.form.checked = checked;
+        e.form.checked_dirty = true;
+        self.touch(id, false);
+    }
+
+    // ----- interaction state -----
+
+    fn update_state_path(
+        &mut self,
+        previous: Vec<NodeId>,
+        target: Option<NodeId>,
+        update: impl Fn(&mut ElementFlags, NodeId, bool),
+    ) -> Vec<NodeId> {
+        let mut path = target.map(|n| self.event_path(n)).unwrap_or_default();
+        if path.last() != Some(&self.root) {
+            path.clear();
+        }
+        // Paths can overlap even below a changed ancestor after reparenting.
+        let current: HashSet<_> = path.iter().copied().collect();
+        let removed = previous.into_iter().rev().filter(|n| !current.contains(n));
+        for (n, on) in removed.map(|n| (n, false)).chain(path.iter().rev().map(|&n| (n, true))) {
+            let Some(e) = self.element_mut(n) else { continue };
+            let before = e.flags;
+            update(&mut e.flags, n, on);
+            if before != e.flags {
+                self.mark_state_dirty(n);
+            }
+        }
+        path
+    }
+
+    pub fn set_hover_chain(&mut self, new_target: Option<NodeId>) {
+        let old = std::mem::take(&mut self.hover_path);
+        self.hover_path = self.update_state_path(old, new_target, |flags, _, on| flags.hover = on);
+    }
+
+    pub fn set_active_chain(&mut self, target: Option<NodeId>) {
+        let old = std::mem::take(&mut self.active_path);
+        self.active_path = self.update_state_path(old, target, |flags, _, on| flags.active = on);
+    }
+
+    pub fn is_popover_open(&self, id: NodeId) -> bool {
+        self.element(id).is_some_and(|e| e.flags.popover_open)
+    }
+
+    pub fn set_popover_open(&mut self, id: NodeId, open: bool) {
+        let Some(e) = self.element_mut(id) else { return };
+        if e.flags.popover_open != open {
+            e.flags.popover_open = open;
+            self.mark_state_dirty(id);
+            self.touch(id, false);
+        }
+    }
+
+    pub fn is_modal(&self, id: NodeId) -> bool {
+        self.element(id).is_some_and(|e| e.flags.modal)
+    }
+
+    pub fn set_modal(&mut self, id: NodeId, modal: bool) {
+        let Some(e) = self.element_mut(id) else { return };
+        if e.flags.modal != modal {
+            e.flags.modal = modal;
+            if modal {
+                self.has_aria_modal = true;
+            }
+            self.mark_state_dirty(id);
+            self.touch(id, false);
+        }
+    }
+
+    pub fn set_focus(&mut self, target: Option<NodeId>) {
+        let previous = self.focused();
+        if previous != target {
+            if let Some(p) = previous {
+                self.focus_trail.retain(|n| *n != p);
+                self.focus_trail.push(p);
+                if self.focus_trail.len() > 32 {
+                    self.focus_trail.remove(0);
+                }
+            }
+        }
+        self.focused_node = target;
+        let visible = self.focus_modality_keyboard;
+        let old = std::mem::take(&mut self.focus_path);
+        self.focus_path = self.update_state_path(old, target, |flags, n, on| {
+            flags.focus = on && Some(n) == target;
+            flags.focus_visible = flags.focus && visible;
+            flags.focus_within = on && !flags.focus;
+        });
+    }
+
+    pub fn focused(&self) -> Option<NodeId> {
+        let id = self.focused_node?;
+        if self.is_connected(id) && self.element(id).is_some_and(|e| e.flags.focus) {
+            Some(id)
+        } else {
+            None
+        }
+    }
+
+    /// The elements that held focus before the current one, oldest first.
+    pub fn focus_trail(&self) -> &[NodeId] {
+        &self.focus_trail
+    }
+
+    /// A structural change can delete the focused element (or a dialog containing it). When the
+    /// element that held focus is no longer in the document, move focus to the newest trail entry
+    /// that still exists and can take focus, the way a browser returns focus to the control that
+    /// opened a closing dialog. An explicit `blur` leaves focus on nothing and is not undone here.
+    pub fn repair_focus(&mut self) -> Option<NodeId> {
+        let owner = self.focused_node?;
+        if self.is_connected(owner) {
+            return None;
+        }
+        let trail = self.focus_trail.clone();
+        let restore = trail.into_iter().rev().find(|n| *n != owner && self.is_connected(*n) && self.is_focusable(*n));
+        self.set_focus(restore);
+        restore
+    }
+
+    fn natively_focusable(&self, id: NodeId) -> bool {
+        let Some(e) = self.element(id) else { return false };
+        match e.tag.as_str() {
+            "button" | "input" | "select" | "textarea" => self.get_attr(id, "type") != Some("hidden"),
+            "a" | "area" => self.has_attr(id, "href"),
+            "summary" | "iframe" => true,
+            "audio" | "video" => self.has_attr(id, "controls"),
+            _ => self.get_attr(id, "contenteditable").is_some_and(|v| v.trim().to_ascii_lowercase() != "false"),
+        }
+    }
+
+    fn tabindex(&self, id: NodeId) -> Option<i32> {
+        self.get_attr(id, "tabindex").and_then(|t| t.trim().parse::<i32>().ok())
+    }
+
+    /// Can this element take focus at all? A `tabindex` of any value (including `-1`) makes an
+    /// element programmatically focusable; click and assistive-technology focus use this.
+    pub fn is_focusable(&self, id: NodeId) -> bool {
+        if self.element(id).is_none() || self.has_attr(id, "disabled") {
+            return false;
+        }
+        self.get_attr(id, "tabindex").is_some() || self.natively_focusable(id)
+    }
+
+    /// Is this element in the Tab order? `tabindex="-1"` is focusable but skipped by Tab.
+    pub fn is_tab_focusable(&self, id: NodeId) -> bool {
+        if !self.is_focusable(id) {
+            return false;
+        }
+        match self.tabindex(id) {
+            Some(t) => t >= 0,
+            None => true,
+        }
+    }
+
+    pub fn is_text_control(&self, id: NodeId) -> bool {
+        match self.tag(id) {
+            Some("textarea") => true,
+            Some("input") => !matches!(
+                self.get_attr(id, "type").unwrap_or("text").to_ascii_lowercase().as_str(),
+                "checkbox" | "radio" | "button" | "submit" | "reset" | "image" | "file" | "range" | "color" | "hidden"
+            ),
+            _ => false,
+        }
+    }
+
+    // ----- dirty tracking -----
+
+    pub fn mark_style_dirty(&mut self, id: NodeId) {
+        if self.dirty.all_style {
+            return;
+        }
+        if self.in_dirty_list.insert(id) {
+            self.dirty.style_roots.push(id);
+        }
+        self.version += 1;
+    }
+
+    /// A child list changed: the parent's own style and (if structural selectors exist) its children's
+    /// styles may change; the engine decides how deep to go.
+    pub fn mark_child_list_dirty(&mut self, id: NodeId) {
+        self.tree_epoch += 1;
+        self.mark_state_dirty(id);
+    }
+
+    pub fn mark_state_dirty(&mut self, id: NodeId) {
+        if self.dirty.all_style {
+            return;
+        }
+        if self.in_state_list.insert(id) {
+            self.dirty.state_roots.push(id);
+        }
+        self.version += 1;
+    }
+
+    pub fn mark_all_style_dirty(&mut self) {
+        self.dirty.all_style = true;
+        self.dirty.layout = true;
+        self.dirty.paint = true;
+        self.version += 1;
+    }
+
+    fn note_sheet_change(&mut self, parent: NodeId, nodes: &[NodeId]) {
+        let is_sheet = |d: &Document, n: NodeId| matches!(d.tag(n), Some("style") | Some("link"));
+        if is_sheet(self, parent) || nodes.iter().any(|n| self.walk(*n).any(|m| is_sheet(self, m))) {
+            self.sheets_dirty = true;
+        }
+    }
+
+    fn touch(&mut self, id: NodeId, layout_only: bool) {
+        self.tree_epoch += 1;
+        if matches!(self.tag(id), Some("style") | Some("link")) || self.node(id).parent.is_some_and(|p| self.tag(p) == Some("style")) {
+            self.sheets_dirty = true;
+        }
+        if layout_only {
+            self.dirty.layout = true;
+            self.dirty.paint = true;
+            self.dirty.content = true;
+            self.version += 1;
+            // Text changes can alter inherited-style-independent layout only, but pseudo/`:empty` matters rarely.
+            if let Some(p) = self.node(id).parent {
+                self.mark_style_dirty(p);
+            }
+        } else {
+            self.mark_style_dirty(id);
+            self.dirty.layout = true;
+        }
+    }
+
+    pub fn take_dirty(&mut self) -> Dirty {
+        self.in_dirty_list.clear();
+        self.in_state_list.clear();
+        std::mem::take(&mut self.dirty)
+    }
+
+    // ----- mutation observation -----
+
+    pub fn set_record_mutations(&mut self, on: bool) {
+        self.record_mutations = on;
+        if !on {
+            self.mutations.clear();
+        }
+    }
+
+    fn record(&mut self, mut r: MutationRecord) {
+        if self.record_mutations {
+            let mut cur = self.node(r.target).parent;
+            while let Some(p) = cur {
+                r.ancestors.push(p);
+                cur = self.node(p).parent;
+            }
+            self.mutations.push(r);
+        }
+    }
+
+    pub fn take_mutations(&mut self) -> Vec<MutationRecord> {
+        std::mem::take(&mut self.mutations)
+    }
+
+    // ----- memory management -----
+
+    /// Root of the tree containing `id` (`self.root` when connected, or the detached subtree root).
+    pub fn root_of(&self, mut id: NodeId) -> NodeId {
+        while let Some(p) = self.nodes.get(id as usize).and_then(|n| n.parent) {
+            id = p;
+        }
+        id
+    }
+
+    /// Return flat `[node_id, tree_root_id, ...]` pairs for every JS-wrapped node inside a
+    /// subtree unlinked since the last call that is currently disconnected from the document.
+    pub fn take_detached_wrapped(&mut self) -> Vec<NodeId> {
+        if self.newly_detached.is_empty() {
+            return Vec::new();
+        }
+        let roots = std::mem::take(&mut self.newly_detached);
+        let mut seen: HashSet<NodeId> = HashSet::new();
+        let mut out = Vec::new();
+        for r in roots {
+            if !self.is_alive(r) || self.is_connected(r) {
+                continue;
+            }
+            let tree_root = self.root_of(r);
+            for n in self.walk(r) {
+                if self.nodes[n as usize].refs > 0 && seen.insert(n) {
+                    out.push(n);
+                    out.push(tree_root);
+                }
+            }
+        }
+        out
+    }
+
+    /// A JS wrapper for `id` exists.
+    pub fn retain(&mut self, id: NodeId) {
+        self.nodes[id as usize].refs += 1;
+    }
+
+    /// A JS wrapper for `id` was collected.
+    pub fn release(&mut self, id: NodeId) {
+        if let Some(n) = self.nodes.get_mut(id as usize) {
+            n.refs = n.refs.saturating_sub(1);
+            if n.refs == 0 {
+                self.note_detached_root(id);
+            }
+        }
+    }
+
+    /// Free detached subtrees that no JS wrapper can reach. Returns freed ids (caches must drop them).
+    pub fn collect_garbage(&mut self) -> Vec<NodeId> {
+        // The queue itself is the pending flag. A newly created orphan may
+        // never receive a detach or release event. Attached candidates can be
+        // skipped in O(1) because unlink and release enqueue the affected roots.
+        if self.gc_candidates.is_empty() {
+            return Vec::new();
+        }
+        let candidates = std::mem::take(&mut self.gc_candidates);
+        let mut seen: HashSet<NodeId> = HashSet::new();
+        let mut freed = Vec::new();
+        for id in candidates {
+            if id == self.root || !self.is_alive(id) || self.node(id).parent.is_some() || !seen.insert(id) {
+                continue;
+            }
+            // `id` is the root of a detached tree.
+            let tree = self.depth_first(id);
+            if tree.iter().all(|n| self.nodes[*n as usize].refs == 0) {
+                for n in tree {
+                    self.nodes[n as usize] = Node { kind: NodeKind::Free, parent: None, first_child: None, last_child: None, prev: None, next: None, refs: 0 };
+                    self.free.push(n);
+                    freed.push(n);
+                }
+            }
+        }
+        if !freed.is_empty() {
+            let freed_set: HashSet<NodeId> = freed.iter().copied().collect();
+            if self.focused_node.is_some_and(|n| freed_set.contains(&n)) {
+                self.focused_node = None;
+            }
+            self.focus_trail.retain(|n| !freed_set.contains(n));
+            self.hover_path.retain(|n| !freed_set.contains(n));
+            self.active_path.retain(|n| !freed_set.contains(n));
+            self.focus_path.retain(|n| !freed_set.contains(n));
+        }
+        self.freed.extend(freed.iter().copied());
+        freed
+    }
+
+    pub fn take_freed(&mut self) -> Vec<NodeId> {
+        std::mem::take(&mut self.freed)
+    }
+
+    // ----- html -----
+
+    pub fn inner_html(&self, id: NodeId) -> String {
+        html::serialize_children(self, id)
+    }
+
+    pub fn outer_html(&self, id: NodeId) -> String {
+        html::serialize_node(self, id)
+    }
+
+    pub fn set_inner_html(&mut self, id: NodeId, source: &str) {
+        self.remove_all_children(id);
+        let ctx = self.tag(id).map(str::to_string);
+        let frag = html::parse_fragment_into(self, source, ctx.as_deref());
+        let _ = self.append_child(id, frag);
+    }
+
+    /// Parse markup into a detached fragment node.
+    pub fn parse_fragment(&mut self, source: &str) -> NodeId {
+        html::parse_fragment_into(self, source, None)
+    }
+}
+
+pub struct Children<'a> {
+    doc: &'a Document,
+    next: Option<NodeId>,
+}
+
+impl Iterator for Children<'_> {
+    type Item = NodeId;
+    fn next(&mut self) -> Option<NodeId> {
+        let cur = self.next?;
+        self.next = self.doc.node(cur).next;
+        Some(cur)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn el(d: &mut Document, tag: &str) -> NodeId {
+        d.create_element(tag)
+    }
+
+    #[test]
+    fn tree_ops_and_links() {
+        let mut d = Document::new();
+        let body = d.body().unwrap();
+        let (a, b, c) = (el(&mut d, "a"), el(&mut d, "b"), el(&mut d, "i"));
+        d.append_child(body, a).unwrap();
+        d.append_child(body, c).unwrap();
+        d.insert_before(body, b, Some(c)).unwrap();
+        assert_eq!(d.children(body).collect::<Vec<_>>(), vec![a, b, c]);
+        assert_eq!(d.prev_sibling(c), Some(b));
+        d.remove_child(body, b).unwrap();
+        assert_eq!(d.children(body).collect::<Vec<_>>(), vec![a, c]);
+        assert_eq!(d.next_sibling(a), Some(c));
+        // moving re-parents
+        d.append_child(body, a).unwrap();
+        assert_eq!(d.children(body).collect::<Vec<_>>(), vec![c, a]);
+    }
+
+    #[test]
+    fn inline_viewport_units_tracks_style_attr() {
+        // P3: the engine skips resize restyles only when no inline style can depend on it.
+        let mut d = Document::new();
+        assert!(!d.inline_viewport_units);
+        let e = el(&mut d, "div");
+        d.set_attr(e, "style", "width: 10px; color: red");
+        assert!(!d.inline_viewport_units);
+        d.set_attr(e, "style", "width: 50vw");
+        assert!(d.inline_viewport_units);
+        // Sticky and conservative: removing the declaration keeps the flag (still correct).
+        d.remove_attr(e, "style");
+        assert!(d.inline_viewport_units);
+    }
+
+    #[test]
+    fn rejects_cycles_and_bad_references() {
+        let mut d = Document::new();
+        let body = d.body().unwrap();
+        let (p, ch) = (el(&mut d, "div"), el(&mut d, "div"));
+        d.append_child(body, p).unwrap();
+        d.append_child(p, ch).unwrap();
+        assert!(matches!(d.append_child(ch, p), Err(DomError::HierarchyRequest(_))));
+        assert!(matches!(d.append_child(p, p), Err(DomError::HierarchyRequest(_))));
+        let stranger = el(&mut d, "x");
+        assert_eq!(d.insert_before(p, stranger, Some(body)), Err(DomError::NotFound));
+        let t = d.create_text("t");
+        assert!(d.append_child(t, ch).is_err());
+    }
+
+    #[test]
+    fn fragments_move_their_children() {
+        let mut d = Document::new();
+        let body = d.body().unwrap();
+        let f = d.create_fragment();
+        let (a, b) = (el(&mut d, "a"), el(&mut d, "b"));
+        d.append_child(f, a).unwrap();
+        d.append_child(f, b).unwrap();
+        d.append_child(body, f).unwrap();
+        assert_eq!(d.children(body).collect::<Vec<_>>(), vec![a, b]);
+        assert!(d.first_child(f).is_none());
+    }
+
+    #[test]
+    fn attributes_update_cached_fields_and_dirty() {
+        let mut d = Document::new();
+        let body = d.body().unwrap();
+        let e = el(&mut d, "div");
+        d.append_child(body, e).unwrap();
+        d.take_dirty();
+        d.set_attr(e, "ID", "x");
+        d.set_attr(e, "class", "a  b");
+        d.set_attr(e, "style", "color: red; margin: 1px");
+        let data = d.element(e).unwrap();
+        assert_eq!(data.id.as_deref(), Some("x"));
+        assert_eq!(data.classes, vec!["a", "b"]);
+        assert_eq!(data.inline_style.len(), 2);
+        assert_eq!(d.dirty.style_roots, vec![e]);
+        d.remove_attr(e, "class");
+        assert!(d.class_list(e).is_empty());
+        assert!(d.toggle_class(e, "on", None));
+        assert!(!d.toggle_class(e, "on", None));
+    }
+
+    #[test]
+    fn mutation_records() {
+        let mut d = Document::new();
+        d.set_record_mutations(true);
+        let body = d.body().unwrap();
+        let e = el(&mut d, "p");
+        d.append_child(body, e).unwrap();
+        d.set_attr(e, "title", "t");
+        d.set_attr(e, "title", "u");
+        let t = d.create_text("hi");
+        d.append_child(e, t).unwrap();
+        d.set_text(t, "yo");
+        let m = d.take_mutations();
+        assert_eq!(m.len(), 5);
+        assert_eq!(m[2].old_value.as_deref(), Some("t"));
+        assert_eq!(m[4].old_value.as_deref(), Some("hi"));
+        assert!(matches!(m[0].kind, MutationKind::ChildList) && m[0].added == vec![e]);
+    }
+
+    #[test]
+    fn text_content_roundtrip() {
+        let mut d = Document::new();
+        let body = d.body().unwrap();
+        d.set_inner_html(body, "<p>a<b>b</b></p>c");
+        assert_eq!(d.text_content(body), "abc");
+        d.set_text_content(body, "x");
+        assert_eq!(d.children(body).count(), 1);
+        assert_eq!(d.text_content(body), "x");
+    }
+
+    #[test]
+    fn event_path_runs_target_to_root() {
+        let mut d = Document::new();
+        let body = d.body().unwrap();
+        let e = el(&mut d, "div");
+        d.append_child(body, e).unwrap();
+        let path = d.event_path(e);
+        assert_eq!(path.first(), Some(&e));
+        assert_eq!(path[1], body);
+        assert_eq!(*path.last().unwrap(), d.root());
+    }
+
+    #[test]
+    fn interaction_paths_follow_reparented_targets() {
+        let mut d = Document::new();
+        let body = d.body().unwrap();
+        let (a, b, button) = (el(&mut d, "div"), el(&mut d, "div"), el(&mut d, "button"));
+        d.append_child(body, a).unwrap();
+        d.append_child(body, b).unwrap();
+        d.append_child(a, button).unwrap();
+        let update = |d: &mut Document| {
+            d.set_hover_chain(Some(button));
+            d.set_active_chain(Some(button));
+            d.set_focus(Some(button));
+        };
+        update(&mut d);
+        d.append_child(b, button).unwrap();
+        d.take_dirty();
+        update(&mut d);
+        assert_eq!(d.take_dirty().state_roots, vec![a, b]);
+        assert_eq!(d.element(a).unwrap().flags, ElementFlags::default());
+        let flags = d.element(b).unwrap().flags;
+        assert!(flags.hover && flags.active && flags.focus_within);
+        assert!(d.element(button).unwrap().flags.focus_visible);
+        d.focus_modality_keyboard = false;
+        update(&mut d);
+        assert_eq!(d.take_dirty().state_roots, vec![button]);
+        assert!(!d.element(button).unwrap().flags.focus_visible);
+        update(&mut d);
+        assert!(d.take_dirty().state_roots.is_empty());
+
+        d.remove(button);
+        assert_eq!(d.repair_focus(), None);
+        d.set_hover_chain(None);
+        d.set_active_chain(None);
+        for n in [button, b, body] {
+            assert_eq!(d.element(n).unwrap().flags, ElementFlags::default());
+        }
+    }
+
+    #[test]
+    fn hover_chain_marks_ancestors() {
+        let mut d = Document::new();
+        let body = d.body().unwrap();
+        let (a, b) = (el(&mut d, "div"), el(&mut d, "div"));
+        d.append_child(body, a).unwrap();
+        d.append_child(a, b).unwrap();
+        d.set_hover_chain(Some(b));
+        assert!(d.element(a).unwrap().flags.hover && d.element(b).unwrap().flags.hover);
+        d.set_hover_chain(None);
+        assert!(!d.element(a).unwrap().flags.hover);
+    }
+
+    #[test]
+    fn garbage_collection_frees_only_unreferenced_detached_trees() {
+        let mut d = Document::new();
+        let body = d.body().unwrap();
+        let (kept, dropped) = (el(&mut d, "div"), el(&mut d, "div"));
+        let child = el(&mut d, "span");
+        d.append_child(body, kept).unwrap();
+        d.append_child(body, dropped).unwrap();
+        d.append_child(dropped, child).unwrap();
+        d.retain(child); // a JS wrapper still points into the detached subtree
+        d.remove_child(body, dropped).unwrap();
+        assert!(d.collect_garbage().is_empty(), "referenced descendant keeps the subtree alive");
+        d.release(child);
+        let freed = d.collect_garbage();
+        assert_eq!(freed.len(), 2);
+        assert!(!d.is_alive(dropped) && d.is_alive(kept));
+        let reused = el(&mut d, "p");
+        assert!(freed.contains(&reused), "freed slots are reused");
+    }
+
+    #[test]
+    fn a_detached_parent_loses_its_last_reference_when_a_child_moves() {
+        let mut d = Document::new();
+        let parent = d.create_element("div");
+        let child = d.create_element("button");
+        d.append_child(parent, child).unwrap();
+        d.retain(child);
+        assert!(d.collect_garbage().is_empty());
+        d.append_child(d.body().unwrap(), child).unwrap();
+        assert_eq!(d.collect_garbage(), vec![parent]);
+        assert!(d.is_alive(child));
+        let orphan = d.create_element("canvas");
+        assert_eq!(d.collect_garbage(), vec![orphan]);
+    }
+
+    #[test]
+    fn garbage_collection_matches_a_full_sweep() {
+        // The sweep only inspects trees holding a created, detached or released node; check it
+        // still frees exactly what the old whole-arena mark-and-sweep freed.
+        let mut d = Document::new();
+        let body = d.body().unwrap();
+        d.set_inner_html(body, "<div id=a><p><b>x</b></p></div><div id=b><i>y</i></div><span id=c>z</span>");
+        let a = d.get_element_by_id("a").unwrap();
+        let b = d.get_element_by_id("b").unwrap();
+        let c = d.get_element_by_id("c").unwrap();
+        // Created and never attached; no wrapper.
+        let orphan = el(&mut d, "em");
+        let orphan_kid = el(&mut d, "u");
+        d.append_child(orphan, orphan_kid).unwrap();
+        // Detached but referenced: survives.
+        d.retain(b);
+        d.remove_child(body, b).unwrap();
+        // Moved, not detached for good: survives.
+        d.remove_child(body, c).unwrap();
+        d.append_child(a, c).unwrap();
+        // Detached, unreferenced: freed with its whole subtree.
+        let a_tree = d.depth_first(a);
+        d.remove_child(body, a).unwrap();
+        // Reference: the whole-arena sweep (every parentless, unreachable tree with no refs).
+        let reachable: HashSet<NodeId> = d.depth_first(d.root()).into_iter().collect();
+        let mut want: Vec<NodeId> = Vec::new();
+        for id in 0..d.nodes.len() as NodeId {
+            let n = &d.nodes[id as usize];
+            if reachable.contains(&id) || matches!(n.kind, NodeKind::Free) || n.parent.is_some() {
+                continue;
+            }
+            let tree = d.depth_first(id);
+            if tree.iter().all(|m| d.nodes[*m as usize].refs == 0) {
+                want.extend(tree);
+            }
+        }
+        want.sort_unstable();
+        for n in a_tree.iter().chain([orphan, orphan_kid].iter()) {
+            assert!(want.contains(n), "the reference sweep frees {n}");
+        }
+        let mut freed = d.collect_garbage();
+        freed.sort_unstable();
+        assert_eq!(freed, want);
+        assert!(d.is_alive(b) && d.is_alive(body));
+        assert!(d.collect_garbage().is_empty(), "nothing pending: no sweep");
+        d.release(b);
+        assert_eq!(d.collect_garbage().len(), 3, "b, its <i> and the text once the wrapper is gone");
+        // The live tree is untouched.
+        assert!(d.depth_first(d.root()).iter().all(|n| d.is_alive(*n)));
+    }
+
+    #[test]
+    fn depth_first_is_pre_order_and_stays_inside_the_start() {
+        let mut d = Document::new();
+        let body = d.body().unwrap();
+        d.set_inner_html(body, "<div id=a><p id=p><b id=b></b></p><i id=i></i></div><div id=z></div>");
+        let id = |d: &Document, s: &str| d.get_element_by_id(s).unwrap();
+        let order: Vec<NodeId> = ["a", "p", "b", "i"].iter().map(|s| id(&d, s)).collect();
+        assert_eq!(d.depth_first(id(&d, "a")), order, "a following sibling is never visited");
+        assert_eq!(d.depth_first(id(&d, "b")), vec![id(&d, "b")]);
+        assert_eq!(d.depth_first(id(&d, "i")), vec![id(&d, "i")]);
+    }
+
+    #[test]
+    fn clone_deep_copies_attrs_not_flags() {
+        let mut d = Document::new();
+        let body = d.body().unwrap();
+        d.set_inner_html(body, "<div class=\"x\" id=\"q\"><b>t</b></div>");
+        let div = d.first_child(body).unwrap();
+        d.set_hover_chain(Some(div));
+        let copy = d.clone_node(div, true);
+        assert_eq!(d.outer_html(copy), d.outer_html(div));
+        assert!(!d.element(copy).unwrap().flags.hover);
+        assert!(d.parent(copy).is_none());
+    }
+
+    #[test]
+    fn replace_child_with_self_is_noop() {
+        let mut d = Document::new();
+        let body = d.body().unwrap();
+        let a = d.create_element("div");
+        d.append_child(body, a).unwrap();
+        assert_eq!(d.replace_child(body, a, a).unwrap(), a);
+        assert_eq!(d.parent(a), Some(body));
+        assert_eq!(d.children(body).collect::<Vec<_>>(), vec![a]);
+    }
+
+    #[test]
+    fn set_selection_clamps_unedited_textarea_utf8_safely() {
+        let d_html = "<textarea>héllo</textarea>";
+        let mut d = Document::parse(d_html);
+        let ta = d.query_selector(d.root(), "textarea").unwrap().unwrap();
+        // Byte 2 splits 'é' (bytes 1..3); set_selection must clamp to a valid char boundary against value(ta).
+        d.set_selection(ta, 2, 100);
+        let el = d.element(ta).unwrap();
+        let v = d.value(ta);
+        assert!(v.is_char_boundary(el.form.selection_start));
+        assert_eq!(el.form.selection_end, v.len());
+    }
+
+    #[test]
+    fn raw_text_script_ignores_prefix_closing_tags() {
+        let d = Document::parse("<script>const s = '</script-foo>';</script><p>ok</p>");
+        let sc = d.query_selector(d.root(), "script").unwrap().unwrap();
+        assert_eq!(d.text_content(sc), "const s = '</script-foo>';");
+        assert!(d.query_selector(d.root(), "p").unwrap().is_some());
+    }
+}

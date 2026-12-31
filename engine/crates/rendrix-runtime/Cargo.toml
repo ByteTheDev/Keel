@@ -1,0 +1,90 @@
+[package]
+name = "rendrix-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Rendrix application runtime: window, input, frame loop and bundle loader"
+
+[lib]
+doctest = false
+name = "rendrix_runtime"
+
+[[bin]]
+name = "rendrix-runtime"
+path = "src/main.rs"
+
+[features]
+default = ["compiler", "wasm"]
+compiler = ["dep:rendrix-compile"]
+wasm = ["rendrix-js/wasm"]
+native-modules = ["dep:rendrix-native-host", "rendrix-js/native-modules"]
+
+[dependencies]
+rendrix-compile = { workspace = true, optional = true }
+rendrix-native-host = { path = "../rendrix-native-host", optional = true }
+rendrix-core.workspace = true
+rendrix-dom.workspace = true
+rendrix-css.workspace = true
+rendrix-gfx.workspace = true
+rendrix-js.workspace = true
+rendrix-sched.workspace = true
+wgpu.workspace = true
+image.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+accesskit = "0.25"
+web-time = "1"
+
+# Native shells (desktop + Android/iOS) use winit; the web target is driven by `rendrix-web`.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+winit.workspace = true
+pollster.workspace = true
+accesskit_winit = "0.34"
+
+# The launcher hands over its standard streams as it left them (see `main.rs`).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# NativeActivity needs no Java or Kotlin: the APK is this crate's cdylib plus a manifest.
+[target.'cfg(target_os = "android")'.dependencies]
+winit = { workspace = true, features = ["android-native-activity"] }
+
+# Desktop only: global shortcuts (all desktops) and the tray icon (Windows and macOS here; Linux
+# and the BSDs speak D-Bus below, which needs no GTK).
+[target.'cfg(any(windows, target_os = "macos", target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))'.dependencies]
+global-hotkey = "0.11"
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+tray-icon = { version = "0.28", default-features = false }
+
+# Linux and BSD: notifications and the Wayland shortcut portal over D-Bus, and a
+# StatusNotifierItem tray.
+[target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))'.dependencies]
+zbus = "5"
+# async-io, matching accesskit's zbus: enabling tokio would require a tokio runtime everywhere.
+ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
+
+# macOS and iOS notifications.
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-user-notifications = "0.3"
+
+# Windows toast notifications.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications", "Win32_Foundation", "Win32_System_Registry"] }
+
+# Desktop only: system clipboard and gamepads have no backend on Android/iOS (the shell
+# supplies a memory clipboard; gamepads arrive through the platform driver).
+[target.'cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))'.dependencies]
+arboard = { version = "3", default-features = false }
+gilrs = "0.11"
+
+[dev-dependencies]
+criterion.workspace = true
+tungstenite = "0.30"
+
+[[bench]]
+name = "pipeline"
+harness = false
