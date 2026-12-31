@@ -354,6 +354,7 @@ struct BuildScratch(std::path::PathBuf, bool);
 impl BuildScratch {
     fn new(out: &std::path::Path) -> std::io::Result<Self> {
         static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         {
@@ -611,6 +612,7 @@ impl CacheKey {
     fn entry(&self, mode: &str, unit: &str, src: &str) -> Option<RunCache> {
         if src.contains("K_SYM(") { return None; }
         let dir = self.root.join(mode);
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         {
@@ -669,7 +671,8 @@ pub fn compile_build(path: &str, units: &[Unit], link: &Link, out: &std::path::P
         return compile_any(path, units, link, out);
     };
     let scratch = BuildScratch::new(out).map_err(|e| e.to_string())?;
-    let staged = scratch.0.join("program");
+    // The C compiler adds the executable suffix itself, so stage under the name it writes.
+    let staged = exe_path(&scratch.0.join("program").display().to_string());
     if !cache.restore(&staged).unwrap_or(false) {
         compile_any(path, units, link, &staged)?;
         let _ = cache.store(&staged);
