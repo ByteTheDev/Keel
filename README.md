@@ -1,5 +1,9 @@
 # Rendrix
 
+[![Watch Rendrix render a liquid-metal shader on the GPU](docs/media/rendrix-intro.jpg)](docs/media/rendrix-intro.mp4?raw=true)
+
+[▶ Watch the 19-second intro](docs/media/rendrix-intro.mp4?raw=true) · [Install Rendrix](#install)
+
 [Native module SDK preview](docs/NATIVE_MODULES.md) - Build trusted Rust, C and C++ extensions
 with generated TypeScript bindings for desktop QuickJS applications.
 
