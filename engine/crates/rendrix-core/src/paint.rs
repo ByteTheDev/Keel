@@ -429,7 +429,8 @@ impl<'a> Painter<'a> {
         // Cull boxes whose whole footprint (including scrollable overflow, shadows and outlines) is
         // outside the current clip: nothing below them can be visible or hit.
         if node.id != self.root as u64 && !three_d {
-            let reach = style.box_shadow.iter().map(|s| s.blur + s.spread.abs() + s.dx.abs().max(s.dy.abs())).fold(0.0f32, f32::max) + style.outline_width + style.outline_offset.abs() + 2.0 + self.engine.effect(node.id as NodeId).map_or(0.0, |e| e.margin);
+            let effect_margin = self.engine.effects_of(node.id as NodeId).iter().map(|e| e.margin).fold(0.0f32, f32::max);
+            let reach = style.box_shadow.iter().map(|s| s.blur + s.spread.abs() + s.dx.abs().max(s.dy.abs())).fold(0.0f32, f32::max) + style.outline_width + style.outline_offset.abs() + 2.0 + effect_margin;
             let (ew, eh) = (b.width.max(b.content_width + b.border[3]), b.height.max(b.content_height + b.border[0]));
             let ext = [rect[0] - reach, rect[1] - reach, ew + 2.0 * reach, eh + 2.0 * reach];
             let cur_xf = self.cur_xf();
@@ -597,8 +598,8 @@ impl<'a> Painter<'a> {
             let clip_area = [rect[0] + mask_clip_local[0], rect[1] + mask_clip_local[1], mask_clip_local[2], mask_clip_local[3]];
             self.mask_gradient_items(g, &style, rect, origin_area, clip_area)
         });
-        let effect = if is_real { self.engine.effect(node.id as NodeId).cloned() } else { None };
-        if let Some(e) = &effect {
+        let effects: Vec<_> = if is_real { self.engine.effects_of(node.id as NodeId).to_vec() } else { Vec::new() };
+        for e in &effects {
             e.tick(self.engine.now);
             if e.animate {
                 self.engine.effect_running.set(true);
@@ -612,7 +613,7 @@ impl<'a> Painter<'a> {
             || polygon.is_some()
             || style.mix_blend_mode != rendrix_css::BlendMode::Normal
             || style.isolation
-            || effect.is_some()
+            || !effects.is_empty()
             || moving.as_ref().is_some_and(|m| m.opacity);
         if needs_layer {
             if let Some(m) = &mut moving {
@@ -630,7 +631,7 @@ impl<'a> Painter<'a> {
                 backdrop: style.backdrop_filter.clone(),
                 polygon: polygon.unwrap_or_default(),
                 projection: None,
-                effect,
+                effects,
             }));
             pops.push(Item::PopLayer);
             // Emitted (in reverse) just before the group's `PopLayer`.

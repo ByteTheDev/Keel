@@ -23,6 +23,10 @@ struct EffectInput {
     size: vec2<f32>,
     time: f32,
     scale: f32,
+    pointer: vec2<f32>,
+    pointerUv: vec2<f32>,
+    pointerDown: f32,
+    scroll: vec2<f32>,
 }
 struct RxFrame {
     fwd: vec4<f32>,
@@ -30,14 +34,23 @@ struct RxFrame {
     origin: vec4<f32>,
     bounds: vec4<f32>,
     time: vec4<f32>,
+    pointer: vec4<f32>,
+    backdrop: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> rx_frame: RxFrame;
 @group(0) @binding(1) var rx_content: texture_2d<f32>;
 @group(0) @binding(2) var linearSampler: sampler;
+@group(0) @binding(3) var rx_backdrop: texture_2d<f32>;
 fn sampleContent(uv: vec2<f32>) -> vec4<f32> {
     let p = uv * rx_frame.bounds.xy;
     let at = vec2<f32>(dot(rx_frame.fwd.xz, p), dot(rx_frame.fwd.yw, p)) + rx_frame.origin.xy;
     return textureSampleLevel(rx_content, linearSampler, at / rx_frame.origin.zw, 0.0);
+}
+fn sampleBackdrop(uv: vec2<f32>) -> vec4<f32> {
+    let p = uv * rx_frame.bounds.xy;
+    let layer_px = vec2<f32>(dot(rx_frame.fwd.xz, p), dot(rx_frame.fwd.yw, p)) + rx_frame.origin.xy;
+    let screen_px = layer_px + rx_frame.backdrop.xy;
+    return textureSampleLevel(rx_backdrop, linearSampler, screen_px / max(rx_frame.backdrop.zw, vec2<f32>(1.0)), 0.0);
 }
 @vertex
 fn rx_vertex(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -52,7 +65,9 @@ fn rx_fragment(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let r = min(rx_frame.bounds.w, min(extent.x, extent.y));
     let q = abs(p - size * 0.5) - extent + r;
     let edge = (min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0))) - r) * rx_frame.time.y;
-    let c = effect(EffectInput(p / size, p, size, rx_frame.time.x, rx_frame.time.y));
+    let rx_ptr = rx_frame.pointer.xy;
+    let rx_ptr_uv = select(vec2<f32>(-1e6, -1e6), rx_ptr / max(size, vec2<f32>(1.0)), rx_ptr.x > -1e5);
+    let c = effect(EffectInput(p / size, p, size, rx_frame.time.x, rx_frame.time.y, rx_ptr, rx_ptr_uv, rx_frame.time.z, rx_frame.pointer.zw));
     return clamp(c, vec4<f32>(0.0), vec4<f32>(1.0)) * clamp(0.5 - edge, 0.0, 1.0);
 }
 "#;
@@ -68,8 +83,12 @@ pub(crate) struct Frame {
     pub origin: [f32; 4],
     /// Box size, margin, corner radius.
     pub bounds: [f32; 4],
-    /// Seconds since the effect was attached, device pixels per logical pixel.
+    /// Seconds since the effect was attached, device pixels per logical pixel, pointerDown (0/1), reserved.
     pub time: [f32; 4],
+    /// Box-local pointer logical px (xy), viewport scroll logical px (zw).
+    pub pointer: [f32; 4],
+    /// Layer origin in the screen backdrop texture (xy), and the backdrop texture's size (zw).
+    pub backdrop: [f32; 4],
 }
 
 /// The module to compile for `code`: the application's source followed by the support code and
@@ -92,10 +111,10 @@ pub fn source(code: &str, fields: &[(String, String)], textures: &[String]) -> R
             }
             out.push_str(&format!("    {n}: {t},\n"));
         }
-        out.push_str("}\n@group(0) @binding(3) var<uniform> u: Uniforms;\n");
+        out.push_str("}\n@group(0) @binding(4) var<uniform> u: Uniforms;\n");
     }
     for (i, n) in textures.iter().enumerate() {
-        out.push_str(&format!("@group(0) @binding({}) var {n}: texture_2d<f32>;\n", 4 + i));
+        out.push_str(&format!("@group(0) @binding({}) var {n}: texture_2d<f32>;\n", 5 + i));
     }
     Ok(out)
 }
@@ -108,23 +127,36 @@ pub struct EffectProgram {
     pipelines: Mutex<HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>>,
     pub uniform_bytes: u32,
     pub textures: usize,
+    /// True when the shader calls `sampleBackdrop(uv)` or opted into backdrop sampling.
+    pub reads_backdrop: bool,
+    /// True when the shader references `pointer`, `pointerUv`, or `pointerDown`.
+    pub reads_pointer: bool,
 }
 
 impl EffectProgram {
     /// `module` must have been compiled from [`source`] with the same uniforms and textures.
     /// Creates the first pipeline, so an error scope around the call sees every mistake.
     pub fn new(device: &wgpu::Device, module: wgpu::ShaderModule, uniform_bytes: u32, textures: usize) -> EffectProgram {
+        Self::new_with_flags(device, module, uniform_bytes, textures, false, false)
+    }
+
+    pub fn new_with_flags(device: &wgpu::Device, module: wgpu::ShaderModule, uniform_bytes: u32, textures: usize, reads_backdrop: bool, reads_pointer: bool) -> EffectProgram {
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::FRAGMENT, ty, count: None };
         let uniform = wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None };
         let texture = wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false };
-        let mut entries = vec![entry(0, uniform), entry(1, texture), entry(2, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering))];
+        let mut entries = vec![
+            entry(0, uniform),
+            entry(1, texture),
+            entry(2, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+            entry(3, texture),
+        ];
         if uniform_bytes > 0 {
-            entries.push(entry(3, uniform));
+            entries.push(entry(4, uniform));
         }
-        entries.extend((0..textures as u32).map(|i| entry(4 + i, texture)));
+        entries.extend((0..textures as u32).map(|i| entry(5 + i, texture)));
         let bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("rendrix effect"), entries: &entries });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("rendrix effect"), bind_group_layouts: &[&bind_layout], push_constant_ranges: &[] });
-        let program = EffectProgram { device: device.clone(), module, bind_layout, layout, pipelines: Mutex::default(), uniform_bytes, textures };
+        let program = EffectProgram { device: device.clone(), module, bind_layout, layout, pipelines: Mutex::default(), uniform_bytes, textures, reads_backdrop, reads_pointer };
         program.pipeline(wgpu::TextureFormat::Rgba8Unorm);
         program
     }
@@ -232,8 +264,26 @@ impl Effect {
         f32::from_bits(self.time.load(Ordering::Relaxed))
     }
 
+    pub fn reads_backdrop(&self) -> bool {
+        self.program.reads_backdrop
+    }
+
+    pub fn reads_pointer(&self) -> bool {
+        self.program.reads_pointer
+    }
+
     /// Record the pass that turns `content` into `target`, both of `format`.
-    pub(crate) fn draw(&self, enc: &mut wgpu::CommandEncoder, format: wgpu::TextureFormat, frame: &wgpu::Buffer, content: &wgpu::TextureView, sampler: &wgpu::Sampler, target: &wgpu::TextureView) {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn draw(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        format: wgpu::TextureFormat,
+        frame: &wgpu::Buffer,
+        content: &wgpu::TextureView,
+        backdrop: &wgpu::TextureView,
+        sampler: &wgpu::Sampler,
+        target: &wgpu::TextureView,
+    ) {
         let p = &self.program;
         let pipeline = p.pipeline(format);
         let textures = lock(&self.textures);
@@ -241,11 +291,12 @@ impl Effect {
             wgpu::BindGroupEntry { binding: 0, resource: frame.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(content) },
             wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(sampler) },
+            wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(backdrop) },
         ];
         if let Some(b) = &self.uniforms {
-            entries.push(wgpu::BindGroupEntry { binding: 3, resource: b.as_entire_binding() });
+            entries.push(wgpu::BindGroupEntry { binding: 4, resource: b.as_entire_binding() });
         }
-        entries.extend(textures.iter().enumerate().map(|(i, v)| wgpu::BindGroupEntry { binding: 4 + i as u32, resource: wgpu::BindingResource::TextureView(v) }));
+        entries.extend(textures.iter().enumerate().map(|(i, v)| wgpu::BindGroupEntry { binding: 5 + i as u32, resource: wgpu::BindingResource::TextureView(v) }));
         let bind = p.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("rendrix effect"), layout: &p.bind_layout, entries: &entries });
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("rendrix effect pass"),

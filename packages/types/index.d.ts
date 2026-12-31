@@ -461,6 +461,8 @@ export interface RendrixShaderOptions<U extends Record<string, RendrixUniform>, 
   animate?: boolean;
   /** CSS pixels around the border box that the shader may also draw on. Default 0. */
   margin?: number;
+  /** Append this shader to the element's effect chain instead of replacing existing effects. */
+  append?: boolean;
 }
 /** One element drawn through a shader. */
 export interface RendrixShaderEffect<U extends Record<string, RendrixUniform>, T extends string> {
@@ -513,6 +515,8 @@ export const gfx: {
     uniforms?: U;
     textures?: readonly T[] | Record<T, RendrixShaderTexture | null>;
     animate?: boolean;
+    /** Capture the pixels painted behind the element for `sampleBackdrop(uv)`. Auto-detected from code if omitted. */
+    backdrop?: boolean;
     label?: string;
   }): RendrixShader<U, T>;
   createCompute(descriptor: { code: string; entryPoint?: string; constants?: Record<string, number>; label?: string }): RendrixCompute;

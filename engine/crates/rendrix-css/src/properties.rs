@@ -3434,12 +3434,108 @@ pub fn parse_timing(v: &str) -> Option<TimingFunction> {
                 let p = split_commas(inner);
                 let n: u32 = p.first()?.parse().ok().filter(|n| *n > 0)?;
                 TimingKind::Steps(n, p.get(1).map(|s| s.eq_ignore_ascii_case("start") || s == "jump-start").unwrap_or(false))
+            } else if let Some(inner) = strip_func(v, "linear") {
+                TimingKind::LinearStops(parse_linear_stops(inner)?)
+            } else if let Some(inner) = strip_func(v, "spring") {
+                parse_spring(inner)?
             } else {
                 return None;
             }
         }
     };
     Some(TimingFunction { kind })
+}
+
+/// Parse CSS Easing Level 2 `linear(0, 0.25 20%, 1)` stop list.
+fn parse_linear_stops(inner: &str) -> Option<Vec<(f32, f32)>> {
+    let parts = split_commas(inner);
+    if parts.len() < 2 {
+        return None;
+    }
+    let mut raw: Vec<(Option<f32>, f32)> = Vec::with_capacity(parts.len());
+    for part in parts {
+        let toks: Vec<&str> = part.split_whitespace().collect();
+        if toks.is_empty() || toks.len() > 3 {
+            return None;
+        }
+        let val: f32 = toks[0].parse().ok()?;
+        let parse_pct = |s: &str| s.strip_suffix('%').and_then(|n| n.parse::<f32>().ok()).map(|n| n / 100.0);
+        if toks.len() == 1 {
+            raw.push((None, val));
+        } else if toks.len() == 2 {
+            raw.push((Some(parse_pct(toks[1])?), val));
+        } else {
+            let a = parse_pct(toks[1])?;
+            let b = parse_pct(toks[2])?;
+            raw.push((Some(a), val));
+            raw.push((Some(b), val));
+        }
+    }
+    // W3C linear() stop fixup: first defaults to 0, last defaults to 1, enforce monotonicity,
+    // and evenly distribute gaps of unspecified input positions.
+    if raw[0].0.is_none() {
+        raw[0].0 = Some(0.0);
+    }
+    if let Some(last) = raw.last_mut() {
+        if last.0.is_none() {
+            last.0 = Some(1.0);
+        }
+    }
+    let mut max_so_far = f32::NEG_INFINITY;
+    for item in &mut raw {
+        if let Some(p) = item.0 {
+            let clamped = p.max(max_so_far);
+            item.0 = Some(clamped);
+            max_so_far = clamped;
+        }
+    }
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i].0.is_none() {
+            let start = i - 1;
+            let mut end = i + 1;
+            while end < raw.len() && raw[end].0.is_none() {
+                end += 1;
+            }
+            let p0 = raw[start].0.unwrap_or(0.0);
+            let p1 = raw[end].0.unwrap_or(1.0);
+            let span = (end - start) as f32;
+            for (k, item) in raw.iter_mut().enumerate().take(end).skip(start + 1) {
+                item.0 = Some(p0 + (p1 - p0) * ((k - start) as f32 / span));
+            }
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+    Some(raw.into_iter().map(|(p, v)| (p.unwrap_or(0.0), v)).collect())
+}
+
+/// Parse `spring([preset | stiffness, damping [, mass [, velocity]]])`.
+fn parse_spring(inner: &str) -> Option<TimingKind> {
+    let inner = inner.trim();
+    if inner.is_empty() {
+        return Some(TimingKind::Spring { stiffness: 200.0, damping: 20.0, mass: 1.0, velocity: 0.0 });
+    }
+    match inner.to_ascii_lowercase().as_str() {
+        "snappy" => return Some(TimingKind::Spring { stiffness: 380.0, damping: 28.0, mass: 1.0, velocity: 0.0 }),
+        "bouncy" => return Some(TimingKind::Spring { stiffness: 260.0, damping: 14.0, mass: 1.0, velocity: 0.0 }),
+        "gentle" => return Some(TimingKind::Spring { stiffness: 120.0, damping: 18.0, mass: 1.0, velocity: 0.0 }),
+        "stiff" => return Some(TimingKind::Spring { stiffness: 500.0, damping: 32.0, mass: 1.0, velocity: 0.0 }),
+        _ => {}
+    }
+    let n: Vec<f32> = split_commas(inner).iter().map(|x| x.parse().ok()).collect::<Option<_>>()?;
+    if n.is_empty() || n.len() > 4 {
+        return None;
+    }
+    let stiffness = n[0];
+    let damping = *n.get(1).unwrap_or(&20.0);
+    let mass = *n.get(2).unwrap_or(&1.0);
+    let velocity = *n.get(3).unwrap_or(&0.0);
+    if !stiffness.is_finite() || stiffness <= 0.0 || !damping.is_finite() || damping <= 0.0 || !mass.is_finite() || mass <= 0.0 || !velocity.is_finite() {
+        return None;
+    }
+    Some(TimingKind::Spring { stiffness, damping, mass, velocity })
 }
 
 fn parse_direction(s: &str) -> Option<AnimationDirection> {
