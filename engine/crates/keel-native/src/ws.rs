@@ -135,14 +135,19 @@ pub unsafe extern "C" fn keel_net_ws_connect(url: *const c_char) -> i64 {
         let stream = stream.ok_or(last)?;
         stream.set_read_timeout(Some(HANDSHAKE)).map_err(|e| e.to_string())?;
         stream.set_write_timeout(Some(HANDSHAKE)).map_err(|e| e.to_string())?;
-        let control = stream.try_clone().map_err(|e| e.to_string())?;
         // Choose the TLS implementation once, whatever else the program links.
         let _ = rustls::crypto::ring::default_provider().install_default();
         let (ws, _) = tungstenite::client_tls(url, stream).map_err(|e| e.to_string())?;
         if matches!(ws.get_ref(), MaybeTlsStream::Plain(_)) && url.starts_with("wss:") {
             return Err("TLS was not negotiated".into());
         }
-        control.set_read_timeout(Some(TICK)).map_err(|e| e.to_string())?;
+        // Set on the socket being read: Windows does not carry it over from a cloned handle.
+        let socket = match ws.get_ref() {
+            MaybeTlsStream::Plain(s) => s,
+            MaybeTlsStream::Rustls(s) => s.get_ref(),
+            _ => return Err("unsupported TLS stream".into()),
+        };
+        socket.set_read_timeout(Some(TICK)).map_err(|e| e.to_string())?;
         Ok(serve(ws))
     })
 }
@@ -176,9 +181,8 @@ pub extern "C" fn keel_net_ws_accept(id: i64, timeout_ms: i64) -> i64 {
                     stream.set_nonblocking(false).map_err(|e| e.to_string())?;
                     stream.set_read_timeout(Some(HANDSHAKE)).map_err(|e| e.to_string())?;
                     stream.set_write_timeout(Some(HANDSHAKE)).map_err(|e| e.to_string())?;
-                    let control = stream.try_clone().map_err(|e| e.to_string())?;
                     let ws = tungstenite::accept(stream).map_err(|e| format!("handshake: {e}"))?;
-                    control.set_read_timeout(Some(TICK)).map_err(|e| e.to_string())?;
+                    ws.get_ref().set_read_timeout(Some(TICK)).map_err(|e| e.to_string())?;
                     return Ok(serve(ws));
                 }
                 Err(e) if e.kind() == ErrorKind::WouldBlock => {

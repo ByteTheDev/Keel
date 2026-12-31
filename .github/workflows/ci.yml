@@ -15,7 +15,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev libasound2-dev libx11-dev libxkbcommon-dev libwayland-dev libudev-dev mesa-vulkan-drivers
+        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev libasound2-dev libx11-dev libxkbcommon-dev libwayland-dev libudev-dev mesa-vulkan-drivers gdb
       - if: runner.os == 'Windows'
         uses: msys2/setup-msys2@v2
         id: msys2
@@ -36,6 +36,8 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: engine
         run: cargo test --workspace --no-fail-fast
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: ${{ github.workspace }}/tools/ci/backtrace-on-crash.sh
       - if: ${{ !cancelled() && runner.os == 'Linux' }}
         name: Run compiler tests under ASan and UBSan
         working-directory: compiler
