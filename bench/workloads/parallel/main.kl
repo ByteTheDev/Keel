@@ -1,0 +1,9 @@
+fn part(lo, hi int) int {
+  s := 0
+  for i in lo..hi { s += i * i % 1000003 }
+  s
+}
+
+a := spawn part(0, 5000000)
+b := spawn part(5000000, 10000000)
+print(a.join + b.join)

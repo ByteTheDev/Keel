@@ -657,7 +657,11 @@ Agents are expected to read `.kli` files instead of sources.
 | `keel run [path] [args...]` | check, reuse or build native code, and run in a temporary executable location |
 | `keel test [path]` | build every `test` block and contract, run them, print `ok`/`FAIL` lines |
 | `keel check [path] [--json]` | all diagnostics, one per line (`--json`: one JSON object per line) |
-| `keel fmt [paths...] [--check]` | format in place; `--check` lists unformatted files and exits 1 |
+| `keel wasm [path] [-o out] [--size]` | build a WASI Preview 1 command with the WASI SDK (`WASI_SDK_PATH`, or `wasm32-wasip1-clang` on PATH) |
+| `keel lsp [project]` | language server over standard I/O |
+| `keel pkg add NAME DIR\|GIT_URL[#TAG]` | copy a package's modules into `vendor/NAME`; also `update NAME`, `remove NAME`, `list`, `verify` |
+| `keel guide [module|list]` | show the agent guide, list embedded modules or print one public API |
+| `keel fmt [paths...] [--compact] [--check]` | format in place; `--check` lists unformatted files and exits 1 |
 | `keel audit [path] [--json]` | every `unsafe` block (with its reason), `extern` and `+unsafe` fn, with its call path from `main` |
 | `keel iface [path] [--check]` | write (or check) the `.kli` files |
 | `keel emit-c [path] [--test]` | print the generated C |
@@ -666,12 +670,39 @@ Agents are expected to read `.kli` files instead of sources.
 Exit codes: 0 success; 1 diagnostics (or a failed `--check`); 2 usage or I/O error; 3 C
 compiler failure. `run` and `test` exit with the program's own status (101 after a panic).
 
+**`keel build`** can reuse the native executable for an unchanged program.
+The front end still checks the sources. The cache compares generated C, runtime
+and toolchain identity and verifies the executable before publishing an independent
+copy. Set `KEEL_NO_CACHE=1` to bypass executable reuse. Size-optimized, instrumented,
+external C and database builds bypass this cache. `KEEL_KEEP_C=1` prints the
+retained generated file path. Builds keep neighboring C sources intact.
+
+Programs with more than 256 KiB of generated functions are split into C units, compiled in
+parallel and cached one by one, so an edit recompiles only the units it changes. Small functions
+are copied into each unit that calls them and can still be inlined there.
+
+**`keel wasm`** supports everything except tasks, locks, channels, network, databases and C code,
+which are build errors. Files are visible only in directories the host grants.
+
+**`keel lsp`** reports diagnostics for unsaved text and provides quick fixes, formatting, hover,
+go-to-definition, document and workspace symbols, and folding.
+
+**`keel pkg`** works on sources. A package's modules become part of the project, so names must
+not clash and builds never use the network. `add` and `update` check the whole project first and
+print the package's `unsafe` and `extern` items. `update` and `remove` refuse to discard local
+edits. Git packages record their commit; the change detection is not a signature.
+
 **`keel fmt`** keeps the author's line breaks (they terminate statements) and fixes everything
 else: 2-space indentation per open bracket (one level per line), one space around binary
 operators and after `,` and `:`, none inside `()`/`[]`/`<>`, `x?`, `?T`, `!E`, `+io`, `-x`,
 `0..n`, `[]u8`, `P{x: 1}` for literals, `if c { x }` and `{}` for blocks, at most one blank
 line (none after `{` or before `}`), no trailing spaces, one final newline. It only formats
 files that parse, and it refuses any result that does not lex to the same tokens.
+
+**`keel fmt --compact`** removes indentation, blank lines and optional spaces for
+smaller prompts. It edits files in place and checks token and comment equivalence.
+Use a copy to preserve the original layout. Plain `keel fmt` restores standard spacing
+and indentation but cannot recover deleted blank lines.
 
 **`keel audit`** prints one line per item:
 `unsafe src/x.kl:9:3 c_abs reason "..." | path: main -> c_abs`. The path is the shortest call
@@ -930,6 +961,8 @@ fn Str.find(self, sub Str) ?i64
 fn Str.trim(self) Str                          // shares storage, no allocation
 fn Str.split(self, sep Str) Vec<Str> +alloc   // pieces share storage
 fn Str.lines(self) Vec<Str> +alloc            // splits on \n, strips \r
+fn Str.alpha_words(self) Vec<Str>              // runs of ASCII letters, case preserved
+fn Str.edit_distance(self, other Str) i64     // byte Levenshtein distance, unit costs
 fn Str.words(self) Vec<Str>                    // splits on whitespace runs; no empty pieces
 fn Str.upper(self) Str +alloc
 fn Str.lower(self) Str +alloc
@@ -1081,6 +1114,8 @@ fn hex(n i64) Str +alloc
 fn base64(s Str) Str                        // RFC 4648 with = padding, no line breaks
 // math
 pi := 3.141592653589793
+struct Frequency { count int, value Str }
+fn frequencies(values Vec<Str>) Vec<Frequency> // descending count, ties by ascending bytes
 fn sqrt(x f64) f64   fn floor(x f64) f64   fn ceil(x f64) f64   fn round(x f64) f64
 fn pow(x f64, y f64) f64   fn ln(x f64) f64   fn exp(x f64) f64
 // json

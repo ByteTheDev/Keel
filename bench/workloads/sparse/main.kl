@@ -1,0 +1,8 @@
+bins := [0; 16777216]
+for i in 1024 {
+  index := i * 65537 % 16777216
+  bins[index]++
+}
+total := 0
+for i in 1024 { total += bins[i * 65537 % 16777216] }
+print(total)

@@ -1,0 +1,21 @@
+fn steps(start int) int {
+  n := start
+  k := 0
+  while n != 1 {
+    n = if n % 2 == 0 { n / 2 } else { 3 * n + 1 }
+    k++
+  }
+  k
+}
+
+limit := 250000
+best := 1
+best_steps := 0
+for s in 1..limit {
+  k := steps(s)
+  if k > best_steps {
+    best = s
+    best_steps = k
+  }
+}
+print(best, best_steps)

@@ -1,0 +1,1 @@
+io.write(input.replace("red", "blue"))

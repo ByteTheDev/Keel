@@ -12,13 +12,13 @@ use crate::ast::*;
 use crate::parser::IdGen;
 use crate::resolve::Program;
 use crate::typeck::TypeInfo;
-use std::collections::{HashMap, HashSet};
+use crate::map::{HashMap, HashSet};
 
 pub fn run(files: &mut [File], ids: &IdGen) {
     // struct name (module-qualified and bare) -> field names
-    let mut structs: HashMap<(String, String), Vec<Ident>> = HashMap::new();
-    let mut variants: HashSet<String> = HashSet::new();
-    let mut printers: HashSet<(String, String)> = HashSet::new();
+    let mut structs: HashMap<(String, String), Vec<Ident>> = HashMap::default();
+    let mut variants: HashSet<String> = HashSet::default();
+    let mut printers: HashSet<(String, String)> = HashSet::default();
     for f in files.iter() {
         for it in &f.items {
             match &it.kind {
@@ -83,7 +83,7 @@ fn visit(files: &mut [File], f: &mut dyn FnMut(&str, &mut Expr)) {
         let module = file.module.clone();
         let mut v = Visitor { m: &module, f };
         for it in &mut file.items {
-            match &mut it.kind {
+            match &mut std::sync::Arc::make_mut(it).kind {
                 ItemKind::Fn(fd) => v.block(&mut fd.body),
                 ItemKind::Test(t) => v.block(&mut t.body),
                 ItemKind::Const(c) => v.expr(&mut c.value),

@@ -100,6 +100,7 @@ static inline KStr k_str_copy(KStr s) {
   if (s.external && s.b) atomic_fetch_add_explicit(&s.b->rc, 1, memory_order_relaxed);
   return s;
 }
+void k_str_drop_elem(void *p);
 bool k_str_eq(KStr a, KStr b);
 int k_str_cmp(KStr a, KStr b);
 uint64_t k_str_hash(KStr s);
@@ -134,6 +135,16 @@ static inline uint64_t k_hash_u64(uint64_t x) {
   x ^= x >> 27; x *= 0x94d049bb133111ebULL;
   x ^= x >> 31;
   return x;
+}
+/* Integer map keys. Folding both halves of the full product keeps the low bits, which
+   pick the slot, dependent on every key bit (packed keys often vary only in high bits). */
+static inline uint64_t k_hash_int(uint64_t x) {
+#if defined(__SIZEOF_INT128__) && !defined(__wasm__)
+  unsigned __int128 product = (unsigned __int128)x * UINT64_C(0x9e3779b97f4a7c15);
+  return (uint64_t)product ^ (uint64_t)(product >> 64);
+#else
+  return k_hash_u64(x);
+#endif
 }
 static inline uint64_t k_hash_mix(uint64_t h, uint64_t x) { return k_hash_u64(h ^ (x + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2))); }
 
@@ -309,6 +320,26 @@ void *k_map_find(KMap m, const void *k, const KType *K, const KType *V);
 void *k_map_at(KMap m, const void *k, const KType *K, const KType *V, KLoc l);
 void *k_map_at_mut(KMap *m, const void *k, const KType *K, const KType *V, KLoc l);
 void *k_map_entry(KMap *m, const void *k, const KType *K, const KType *V);
+#define K_ENT_HDR 8
+static inline int64_t k_index_get(KMap m, int64_t s) {
+  return m->nidx <= UINT32_MAX ? ((uint32_t *)m->idx)[s] : ((int64_t *)m->idx)[s];
+}
+/* Integer counters commonly update an existing entry. Keep allocation, growth,
+   deleted slots and copy-on-write in the general insertion path. */
+static inline int64_t *k_map_i64_entry(KMap *mp, int64_t key, const KType *t) {
+  KMap m = *mp;
+  if (m && atomic_load_explicit(&m->rc, memory_order_acquire) == 1) {
+    int64_t mask = m->nidx - 1;
+    int64_t slot = (int64_t)(k_hash_int((uint64_t)key) & (uint64_t)mask);
+    for (int64_t i; (i = k_index_get(m, slot)) != 0; slot = (slot + 1) & mask) {
+      uint8_t *entry = m->ent + (i - 1) * (K_ENT_HDR + 2 * sizeof(int64_t));
+      int64_t *pair = (int64_t *)(entry + K_ENT_HDR);
+      if (pair[0] == key && *(uint64_t *)entry) return &pair[1];
+    }
+  }
+  return k_map_entry(mp, &key, t, t);
+}
+
 int64_t k_map_next(KMap m, int64_t i, const KType *K, const KType *V); /* next live entry >= i, or -1 */
 void *k_map_key(KMap m, int64_t i, const KType *K, const KType *V);
 void *k_map_val(KMap m, int64_t i, const KType *K, const KType *V);
@@ -353,6 +384,7 @@ static inline int64_t rt_Str_len(KStr self, KLoc l) {
   return self.n;
 }
 int64_t rt__str_find(KStr s, KStr sub, KLoc l);
+int64_t rt_Str_edit_distance(KStr a, KStr b, KLoc l);
 int64_t rt_Str_count(KStr self, KStr sub, KLoc l);
 bool rt_Str_starts_with(KStr self, KStr p, KLoc l);
 bool rt_Str_ends_with(KStr self, KStr p, KLoc l);
@@ -423,6 +455,7 @@ static inline int64_t rt_Slice_len(KSlice self, const KType *T, KLoc l) {
   (void)l;
   return self.n;
 }
+void k_sort_i64(KSlice s);
 void k_slice_swap_big(KSlice self, int64_t i, int64_t j, const KType *T);
 static inline void rt_Slice_swap(KSlice self, int64_t i, int64_t j, const KType *T, KLoc l) {
   k_idx(i, self.n, l);
@@ -487,6 +520,7 @@ int64_t rt_time_now(KLoc l);
 int64_t rt_time_mono(KLoc l);
 void rt_time_sleep(int64_t ms, KLoc l);
 KStr rt_fmt_fixed(double x, int64_t digits, KLoc l);
+KStr rt_fmt_base64(KStr s, KLoc l);
 KStr rt_fmt_hex(int64_t n, KLoc l);
 double rt_math_sqrt(double x, KLoc l);
 double rt_math_floor(double x, KLoc l);

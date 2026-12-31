@@ -1,0 +1,5 @@
+counts := {}
+for i in 750000 { counts[i * 7919 % 50021]++ }
+total := 0
+for i in 50021 { total += counts[i] * i }
+print(counts.len, total)

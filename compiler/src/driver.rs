@@ -1,4 +1,5 @@
 //! Loading sources (standard library plus user files) and running the front-end passes.
+use crate::cgen::Unit;
 use crate::diag::{Diag, Diags};
 use crate::parser::{parse_file, IdGen};
 use crate::resolve::{self, Program, STD_MODULES};
@@ -99,6 +100,8 @@ pub const RT_FILES: &[(&str, &str)] = &[
     ("core.c", include_str!("../rt/core.c")),
     ("net.c", include_str!("../rt/net.c")),
     ("db.c", include_str!("../rt/db.c")),
+    ("axpy.h", include_str!("../rt/axpy.h")),
+    ("wasi.h", include_str!("../rt/wasi.h")),
 ];
 
 /// A program after every front-end pass.
@@ -164,6 +167,21 @@ pub struct Link {
 pub fn emit_c(c: &Checked, tests: bool) -> (String, Link) {
     let m = crate::lower::lower(&c.program, &c.info, crate::lower::Options { tests });
     (crate::cgen::emit(&m), Link { db: m.uses_db, net: m.uses_net, libs: m.links, c_files: vec![] })
+}
+
+/// Like `emit_c`, split into translation units when the program is large.
+pub fn emit_units(c: &Checked, tests: bool) -> (Vec<Unit>, Link) {
+    units_with(c, tests, crate::cgen::emit_units)
+}
+
+/// Splits even small programs, so that tests cover the split on every program they have.
+pub fn emit_split(c: &Checked, tests: bool) -> (Vec<Unit>, Link) {
+    units_with(c, tests, |m| crate::cgen::split_over(m, 0))
+}
+
+fn units_with(c: &Checked, tests: bool, split: impl Fn(&crate::ir::Module) -> Vec<Unit>) -> (Vec<Unit>, Link) {
+    let m = crate::lower::lower(&c.program, &c.info, crate::lower::Options { tests });
+    (split(&m), Link { db: m.uses_db, net: m.uses_net, libs: m.links, c_files: vec![] })
 }
 
 /// C sources compiled into a program: every `.c` file under a project's source root, or the
@@ -330,15 +348,172 @@ fn compile_rt(dir: &std::path::Path, name: &str, size: bool) -> Result<(), Strin
     Ok(())
 }
 
+// A private sibling directory keeps publication on the same filesystem as the output.
+struct BuildScratch(std::path::PathBuf, bool);
+
+impl BuildScratch {
+    fn new(out: &std::path::Path) -> std::io::Result<Self> {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        loop {
+            let id = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let dir = out.with_file_name(format!(".keel-{}-{id}", std::process::id()));
+            match builder.create(&dir) {
+                Ok(()) => return Ok(Self(dir, false)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+}
+
+impl Drop for BuildScratch {
+    fn drop(&mut self) {
+        if !self.1 { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+}
+
+/// Build a WASI Preview 1 command with the same generated C and checked operations.
+pub fn compile_wasm(src: &str, link: &Link, out: &std::path::Path, size: bool) -> Result<(), String> {
+    if link.net || link.db || !link.libs.is_empty() || !link.c_files.is_empty() || src.contains("K_SYM(") {
+        return Err("WASI builds do not support network, database or native C dependencies".into());
+    }
+    let cc = std::env::var_os("WASI_SDK_PATH")
+        .map(|dir| std::path::PathBuf::from(dir).join("bin").join(format!("clang{}", std::env::consts::EXE_SUFFIX)))
+        .unwrap_or_else(|| "wasm32-wasip1-clang".into());
+    let scratch = BuildScratch::new(out).map_err(|e| e.to_string())?;
+    let dir = &scratch.0;
+    for &(name, text) in RT_FILES {
+        if matches!(name, "core.c" | "keel.h" | "axpy.h" | "wasi.h") {
+            std::fs::write(dir.join(name), text).map_err(|e| e.to_string())?;
+        }
+    }
+    std::fs::write(dir.join("main.c"), src).map_err(|e| e.to_string())?;
+    // Leave out runtime parts the program cannot reach, along with their host imports.
+    let mut defines = vec![];
+    for (used, define) in [("rt_fs_", "-DK_NO_FS"), ("rt_os_args", "-DK_NO_ARGS")] {
+        if !src.contains(used) { defines.push(define); }
+    }
+    let output = std::process::Command::new(&cc)
+        .args(defines)
+        .args(["--target=wasm32-wasip1", "-std=c11", "-fno-strict-aliasing", "-fwrapv", "-flto",
+            if size { "-Oz" } else { "-O3" }, "-Wl,--strip-all", "-Wl,-z,stack-size=1048576"])
+        .arg(dir.join("main.c")).arg(dir.join("core.c")).arg("-o").arg(dir.join("program.wasm"))
+        .output().map_err(|e| format!("cannot run {} ({e}). Set WASI_SDK_PATH to the WASI SDK directory", cc.display()))?;
+    if !output.status.success() {
+        return Err(format!("WASI build failed (threads and channels require native builds)\n{}", String::from_utf8_lossy(&output.stderr)));
+    }
+    std::fs::rename(dir.join("program.wasm"), out).map_err(|e| e.to_string())
+}
+
 /// Compiles generated C into an executable at `out`.
 pub fn compile_c(src: &str, link: &Link, out: &std::path::Path) -> Result<(), String> {
     compile_with_size(src, link, out, false)
 }
 
 pub fn compile_with_size(src: &str, link: &Link, out: &std::path::Path, size: bool) -> Result<(), String> {
-    let rt = runtime_dir(size)?;
-    let cfile = out.with_extension("c");
+    // Never truncate a sibling C source, even when building "foo" beside "foo.c".
+    let mut scratch = BuildScratch::new(out).map_err(|e| format!("cannot create build directory: {e}"))?;
+    let cfile = scratch.0.join("main.c");
     std::fs::write(&cfile, src).map_err(|e| format!("cannot write {}: {}", cfile.display(), e))?;
+    let result = link_program(std::slice::from_ref(&cfile), link, out, size);
+    if std::env::var_os("KEEL_KEEP_C").is_some() {
+        eprintln!("generated C: {}", cfile.display());
+        scratch.1 = true;
+    }
+    result
+}
+
+/// `keel.h` compiled once per runtime version, for programs with many units. Returns the path
+/// to pass to `-include`, next to which clang and gcc find the precompiled form.
+fn precompiled_header(rt: &std::path::Path) -> Option<std::path::PathBuf> {
+    let header = rt.join("keel.h");
+    let out = rt.join("keel.h.gch");
+    if !out.exists() {
+        let tmp = rt.join(format!("gch-{}-{:?}", std::process::id(), std::thread::current().id()).replace(['(', ')'], ""));
+        let mut args = cflags(false);
+        args.extend(["-w".into(), "-x".into(), "c-header".into(), header.display().to_string(), "-o".into(), tmp.display().to_string()]);
+        let made = run_cc(&args).is_ok() && std::fs::rename(&tmp, &out).is_ok();
+        if !made {
+            let _ = std::fs::remove_file(&tmp);
+            return None;
+        }
+    }
+    Some(header)
+}
+
+/// Compiles the units of a large program in parallel, reusing cached objects of unchanged
+/// ones, and links them.
+fn compile_units(path: &str, units: &[Unit], link: &Link, out: &std::path::Path) -> Result<(), String> {
+    use std::sync::{atomic::{AtomicUsize, Ordering}, Mutex};
+    let rt = runtime_dir(false)?;
+    let mut scratch = BuildScratch::new(out).map_err(|e| format!("cannot create build directory: {e}"))?;
+    let dir = &scratch.0;
+    let cache = CacheKey::new(path, link);
+    let precompiled = precompiled_header(&rt);
+    let next = AtomicUsize::new(0);
+    let failed = Mutex::new(None);
+    let compile = |u: &Unit| -> Result<(), String> {
+        let obj = dir.join(format!("{}.o", u.name));
+        let entry = cache.as_ref().and_then(|c| c.entry("obj", &u.name, &u.src));
+        if entry.as_ref().is_some_and(|e| e.restore(&obj).unwrap_or(false)) {
+            return Ok(());
+        }
+        let cfile = dir.join(format!("{}.c", u.name));
+        std::fs::write(&cfile, &u.src).map_err(|e| format!("cannot write {}: {}", cfile.display(), e))?;
+        let mut args = cflags(false);
+        if std::env::var("KEEL_CWARN").is_err() {
+            args.push("-w".into());
+        }
+        args.extend([format!("-I{}", rt.display()), "-c".into(), cfile.display().to_string(), "-o".into(), obj.display().to_string()]);
+        let quick = precompiled.as_ref().is_some_and(|h| {
+            let mut args = args.clone();
+            args.extend(["-include".into(), h.display().to_string()]);
+            run_cc(&args).is_ok()
+        });
+        // A compiler or SDK update makes the precompiled header unusable, not the program.
+        if !quick {
+            run_cc(&args)?;
+        }
+        if let Some(e) = entry {
+            let _ = e.store(&obj);
+        }
+        Ok(())
+    };
+    // Each C compiler process needs memory too, so do not start one per core on big machines.
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8).min(units.len());
+    std::thread::scope(|s| {
+        for _ in 0..threads {
+            s.spawn(|| {
+                while let Some(u) = units.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    if let Err(e) = compile(u) {
+                        *failed.lock().unwrap() = Some(e);
+                        next.store(units.len(), Ordering::Relaxed);
+                    }
+                }
+            });
+        }
+    });
+    let result = match failed.into_inner().unwrap() {
+        Some(e) => Err(e),
+        None => link_program(&units.iter().map(|u| dir.join(format!("{}.o", u.name))).collect::<Vec<_>>(), link, out, false),
+    };
+    if std::env::var_os("KEEL_KEEP_C").is_some() {
+        eprintln!("generated C: {}", dir.display());
+        scratch.1 = true;
+    }
+    result
+}
+
+/// Links generated C or objects with the runtime and the program's own C code.
+fn link_program(inputs: &[std::path::PathBuf], link: &Link, out: &std::path::Path, size: bool) -> Result<(), String> {
+    let rt = runtime_dir(size)?;
     let mut args = cflags(size);
     if cfg!(target_vendor = "apple") {
         args.push("-Wl,-dead_strip".into());
@@ -356,7 +531,7 @@ pub fn compile_with_size(src: &str, link: &Link, out: &std::path::Path, size: bo
         args.push("-w".into());
     }
     args.push(format!("-I{}", rt.display()));
-    args.push(cfile.display().to_string());
+    args.extend(inputs.iter().map(|p| p.display().to_string()));
     args.extend(link.c_files.iter().cloned());
     args.push(rt.join("core.o").display().to_string());
     // User C code and libraries can reference the network runtime directly.
@@ -372,7 +547,10 @@ pub fn compile_with_size(src: &str, link: &Link, out: &std::path::Path, size: bo
     }
     args.extend(["-o".into(), out.display().to_string()]);
     args.extend(link.libs.iter().map(|l| format!("-l{}", l)));
-    args.extend(["-lpthread".into(), "-lm".into()]);
+    // Apple's libSystem, which is always linked, contains both.
+    if !cfg!(target_vendor = "apple") {
+        args.extend(["-lpthread".into(), "-lm".into()]);
+    }
     if link.db {
         args.push("-lsqlite3".into());
     }
@@ -383,11 +561,14 @@ pub fn compile_with_size(src: &str, link: &Link, out: &std::path::Path, size: bo
             args.push("-s".into());
         }
     }
-    let r = run_cc(&args);
-    if r.is_ok() && std::env::var("KEEL_KEEP_C").is_err() {
-        let _ = std::fs::remove_file(&cfile);
-    }
-    r
+    run_cc(&args)
+}
+
+/// Everything but the generated C that identifies a program's cached native code.
+struct CacheKey {
+    root: std::path::PathBuf,
+    program: std::path::PathBuf,
+    key: Vec<u8>,
 }
 
 /// One replaceable entry per program. The exact generated C and the toolchain
@@ -397,35 +578,25 @@ struct RunCache {
     key: Vec<u8>,
 }
 
-impl RunCache {
-    fn new(path: &str, src: &str, link: &Link) -> Option<Self> {
+impl CacheKey {
+    fn new(path: &str, link: &Link) -> Option<Self> {
         use std::{env, path::PathBuf};
         // External headers, libraries and instrumented builds have extra inputs.
-        if !link.c_files.is_empty() || !link.libs.is_empty() || link.db || src.contains("K_SYM(")
+        if !link.c_files.is_empty() || !link.libs.is_empty() || link.db
             || ["KEEL_NO_CACHE", "KEEL_KEEP_C", "KEEL_CWARN", "KEEL_SANITIZE"]
                 .iter().any(|name| env::var_os(name).is_some()) {
             return None;
         }
         let root = env::var_os("KEEL_CACHE").map(PathBuf::from)
             .or_else(|| env::home_dir().map(|p| p.join(".keel/cache")))?;
-        let dir = root.join("run");
-        let mut builder = std::fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        builder.recursive(true).create(&dir).ok()?;
         let program = std::fs::canonicalize(path).ok()?;
-        let id = fnv(0xcbf29ce484222325, program.as_os_str().as_encoded_bytes());
-        let file = dir.join(format!("{id:016x}.bin"));
         let cc = PathBuf::from(c_compiler());
         let cc = if cc.components().count() > 1 { cc } else {
             let mut name = cc;
             if cfg!(windows) && name.extension().is_none() { name.set_extension("exe"); }
             env::split_paths(&env::var_os("PATH")?).map(|d| d.join(&name)).find(|p| p.is_file())?
         };
-        let mut key = format!("keel-run-v2 {:?} {} {} {}\n", program, runtime_key(false), link.net, src.len()).into_bytes();
+        let mut key = format!("keel-run-v3 {:?} {} {}\n", program, runtime_key(false), link.net).into_bytes();
         for tool in [env::current_exe().ok()?, cc.canonicalize().ok()?] {
             let meta = tool.metadata().ok()?;
             key.extend(format!("{:?} {} {:?}\n", tool, meta.len(), meta.modified().ok()?).bytes());
@@ -433,10 +604,32 @@ impl RunCache {
         for name in ["PATH", "CPATH", "C_INCLUDE_PATH", "LIBRARY_PATH", "SDKROOT", "MACOSX_DEPLOYMENT_TARGET", "DEVELOPER_DIR"] {
             key.extend(format!("{:?}\n", env::var_os(name)).bytes());
         }
-        key.extend_from_slice(src.as_bytes());
-        Some(Self { file, key })
+        Some(Self { root, program, key })
     }
 
+    /// The cache slot for `src`, compiled to an executable (`mode` "build" or "run") or to
+    /// the object of one unit ("obj").
+    fn entry(&self, mode: &str, unit: &str, src: &str) -> Option<RunCache> {
+        if src.contains("K_SYM(") { return None; }
+        let dir = self.root.join(mode);
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.recursive(true).create(&dir).ok()?;
+        let id = fnv(0xcbf29ce484222325, self.program.as_os_str().as_encoded_bytes());
+        let name = if unit.is_empty() { format!("{id:016x}.bin") } else { format!("{id:016x}-{unit}.bin") };
+        let mut key = self.key.clone();
+        key.extend(format!("{}\n", src.len()).bytes());
+        key.extend_from_slice(src.as_bytes());
+        Some(RunCache { file: dir.join(name), key })
+    }
+}
+
+impl RunCache {
     fn restore(&self, out: &std::path::Path) -> std::io::Result<bool> {
         use std::fs;
         let meta = fs::read(self.file.with_extension("key"))?;
@@ -471,16 +664,47 @@ impl RunCache {
     }
 }
 
+/// Reuse a verified native build while keeping the published file independent
+/// of the cache. Editing or stripping an executable must not affect future builds.
+pub fn compile_build(path: &str, units: &[Unit], link: &Link, out: &std::path::Path) -> Result<(), String> {
+    let Some(cache) = whole_program(path, "build", units, link) else {
+        return compile_any(path, units, link, out);
+    };
+    let scratch = BuildScratch::new(out).map_err(|e| e.to_string())?;
+    // The C compiler adds the executable suffix itself, so stage under the name it writes.
+    let staged = exe_path(&scratch.0.join("program").display().to_string());
+    if !cache.restore(&staged).unwrap_or(false) {
+        compile_any(path, units, link, &staged)?;
+        let _ = cache.store(&staged);
+    }
+    let copy = scratch.0.join("output");
+    std::fs::copy(&staged, &copy).map_err(|e| e.to_string())?;
+    std::fs::rename(copy, out).map_err(|e| format!("cannot publish {}: {e}", out.display()))
+}
+
 /// Cache native code only. Source diagnostics, interface updates, arguments,
 /// working directory, stdin and process environment remain live on every run.
-pub fn compile_run(path: &str, src: &str, link: &Link, out: &std::path::Path) -> Result<(), String> {
-    let cache = RunCache::new(path, src, link);
+pub fn compile_run(path: &str, units: &[Unit], link: &Link, out: &std::path::Path) -> Result<(), String> {
+    let cache = whole_program(path, "run", units, link);
     if let Some(entry) = &cache {
         if entry.restore(out).unwrap_or(false) { return Ok(()); }
     }
-    compile_c(src, link, out)?;
+    compile_any(path, units, link, out)?;
     if let Some(entry) = cache { let _ = entry.store(out); }
     Ok(())
+}
+
+fn whole_program(path: &str, mode: &str, units: &[Unit], link: &Link) -> Option<RunCache> {
+    let src: String = units.iter().map(|u| u.src.as_str()).collect();
+    CacheKey::new(path, link)?.entry(mode, "", &src)
+}
+
+/// Compiles without looking for a finished executable first.
+pub fn compile_any(path: &str, units: &[Unit], link: &Link, out: &std::path::Path) -> Result<(), String> {
+    match units {
+        [one] => compile_c(&one.src, link, out),
+        _ => compile_units(path, units, link, out),
+    }
 }
 
 /// The inputs for a program path: a single `x.kl` file (module `main`, plus its sibling

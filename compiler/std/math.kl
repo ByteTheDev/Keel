@@ -12,3 +12,16 @@ extern "rt" fn ln(x f64) f64
 extern "rt" fn exp(x f64) f64
 extern "rt" fn sin(x f64) f64
 extern "rt" fn cos(x f64) f64
+
+// String frequencies, most common first. Ties use byte order.
+struct Frequency { count int, value Str }
+
+fn frequencies(values Vec<Str>) Vec<Frequency> {
+  counts := {}
+  for value in values { counts[value]++ }
+  ranked := []
+  for value, n in counts { ranked.push(Frequency(-n, value)) }
+  ranked.sort
+  for i in ranked.len { ranked[i].count = -ranked[i].count }
+  ranked
+}

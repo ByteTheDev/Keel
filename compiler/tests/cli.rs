@@ -262,3 +262,257 @@ fn run_reuses_native_code_and_invalidates_on_changes() {
     assert!(count() > with_c);
     std::fs::remove_dir_all(d).unwrap();
 }
+
+#[test]
+fn compact_preserves_operators_comments_and_literals() {
+    let dir = scratch("compact");
+    let file = dir.join("main.kl");
+    let src = "s := \"a  b\" // literal\nn := s.int ?? 2\nif !s.is_empty { print(n - -1, s) }\n";
+    write(&file, src);
+    let (code, _, err) = run(keel().args(["fmt", "--compact"]).arg(&file));
+    assert_eq!(code, 0, "{}", err);
+    let packed = std::fs::read_to_string(&file).unwrap();
+    assert!(packed.len() < src.len());
+    assert!(keel::fmt::same_tokens(src, &packed));
+    assert_eq!(keel::fmt::compact(&packed).unwrap(), packed);
+    assert_eq!(keel::fmt::format(&packed).unwrap(), src);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn builds_preserve_c_sources_and_isolate_cached_executables() {
+    let dir = scratch("build-cache");
+    let src = dir.join("main.kl");
+    let sibling = dir.join("demo.c");
+    let out = dir.join(format!("demo{}", std::env::consts::EXE_SUFFIX));
+    write(&sibling, "/* existing C source */");
+    let build = |expected: &[u8]| {
+        let (code, _, err) = run(keel().arg("build").arg(&src).arg("-o").arg(&out)
+            .env("KEEL_CACHE", dir.join("cache")).env_remove("KEEL_NO_CACHE")
+            .env_remove("KEEL_KEEP_C").env_remove("KEEL_CWARN").env_remove("KEEL_SANITIZE"));
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(std::process::Command::new(&out).output().unwrap().stdout, expected);
+        assert_eq!(std::fs::read_to_string(&sibling).unwrap(), "/* existing C source */");
+    };
+    write(&src, "print(1)\n");
+    build(b"1\n");
+    let cache = std::fs::read_dir(dir.join("cache/build")).unwrap().flatten().map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|e| e == "bin")).unwrap();
+    let bytes = std::fs::read(&cache).unwrap();
+    for _ in 0..2 {
+        write(&out, "bad");
+        assert_eq!(std::fs::read(&cache).unwrap(), bytes);
+        build(b"1\n");
+    }
+    write(&cache, "corrupt");
+    build(b"1\n");
+    write(&src, "print(2)\n");
+    build(b"2\n");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn guide_uses_embedded_public_declarations() {
+    let (code, text, _) = run(keel().arg("guide"));
+    assert_eq!(code, 0);
+    assert!(text.contains("Keel agent guide"));
+    let (_, list, _) = run(keel().args(["guide", "list"]));
+    for (name, _) in keel::driver::STD_FILES {
+        assert!(list.lines().any(|s| s == *name));
+        let (code, api, err) = run(keel().args(["guide", name]));
+        assert_eq!(code, 0, "{err}");
+        assert!(api.contains(&format!("module {name}")));
+        if *name == "os" {
+            assert!(api.contains("fn env("));
+            assert!(!api.contains("fn _env("));
+        }
+    }
+    assert_eq!(run(keel().args(["guide", "nonexistent"])).0, 2);
+}
+
+#[test]
+fn signed_sort_matches_rust_across_radix_boundaries() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let dir = scratch("signed-sort");
+    let src = dir.join("sort.kl");
+    write(&src, "xs := []\nfor line in input.lines { xs.push(line.int!) }\nxs.sort\nfor x in xs { print(x) }\n");
+    let exe = dir.join(format!("test{}", std::env::consts::EXE_SUFFIX));
+    let (status, _, err) = run(keel().arg("build").arg(&src).arg("-o").arg(&exe));
+    assert_eq!(status, 0, "{err}");
+    let mut seed = 17u64;
+    for n in [0, 1, 47, 48, 49, 255, 256, 257, 4096] {
+        let mut values = Vec::new();
+        for i in 0..n {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            values.push(if i % 5 == 0 { -1 } else { seed as i64 });
+        }
+        let mut child = Command::new(&exe).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        for x in &values { writeln!(stdin, "{x}").unwrap(); }
+        drop(stdin);
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        let actual: Vec<i64> = String::from_utf8(output.stdout).unwrap().lines().map(|line| line.parse().unwrap()).collect();
+        values.sort();
+        assert_eq!(actual, values);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn large_projects_rebuild_only_what_changed() {
+    let dir = scratch("units");
+    let module = |m: usize, k: usize| -> String {
+        (0..40).map(|i| {
+            let next = if i < 39 { format!(" + f{m}_{}(s)", i + 1) } else { String::new() };
+            format!("fn f{m}_{i}(x int) int {{\n  s := x % 1000 + {}\n  for j in 0..3 {{\n    if s % 2 == 0 {{ s += j * {i} }} else {{ s = s * 3 % 1009 }}\n  }}\n  s{next}\n}}\n", if i == 0 { k } else { i })
+        }).collect()
+    };
+    for m in 0..10 { write(&dir.join(format!("p/src/m{m}.kl")), &module(m, 1)); }
+    let calls: String = (0..10).map(|m| format!("  t += m{m}.f{m}_0({m})\n")).collect();
+    write(&dir.join("p/src/main.kl"), &format!("fn main() {{\n  t := 0\n{calls}  print(t)\n}}\n"));
+    let out = dir.join(format!("out{}", std::env::consts::EXE_SUFFIX));
+    let build = |cached: bool| {
+        let mut c = keel();
+        c.arg("build").arg(dir.join("p")).arg("-o").arg(&out).env("KEEL_CACHE", dir.join("cache"));
+        for v in ["KEEL_NO_CACHE", "KEEL_KEEP_C", "KEEL_CWARN", "KEEL_SANITIZE"] { c.env_remove(v); }
+        if !cached { c.env("KEEL_NO_CACHE", "1"); }
+        let (code, _, err) = run(&mut c);
+        assert_eq!(code, 0, "{err}");
+        Command::new(&out).output().unwrap().stdout
+    };
+    let objects = || -> std::collections::BTreeMap<String, Vec<u8>> {
+        std::fs::read_dir(dir.join("cache/obj")).unwrap().flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "key"))
+            .map(|e| (e.file_name().to_string_lossy().into(), std::fs::read(e.path()).unwrap())).collect()
+    };
+    let first = build(true);
+    let before = objects();
+    assert!(before.len() > 10, "{}", before.len());
+    write(&dir.join("p/src/m3.kl"), &module(3, 2));
+    let second = build(true);
+    assert_ne!(first, second);
+    let after = objects();
+    assert_eq!(after.iter().filter(|(k, v)| before.get(*k) != Some(v)).count(), 1);
+    assert_eq!(second, build(false));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn packages_install_update_and_protect_local_edits() {
+    let dir = scratch("pkg");
+    let lib = dir.join("lib");
+    let app = dir.join("app");
+    write(&lib.join("src/shapes.kl"), "fn area(w int, h int) int { w * h }\n");
+    write(&lib.join("src/main.kl.txt"), "ignored");
+    write(&app.join("src/main.kl"), "fn main() { print(1) }\n");
+    let pkg = |args: &[&str]| run(keel().current_dir(&app).arg("pkg").args(args));
+    let git = |args: &[&str]| {
+        let out = Command::new("git").current_dir(&lib).args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"]).args(args).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    };
+    assert_eq!(pkg(&["add", "../escape", "../lib"]).0, 2);
+    assert_eq!(pkg(&["add", "shapes", "../lib"]).0, 0);
+    assert_eq!(pkg(&["add", "shapes", "../lib"]).0, 2);
+    write(&app.join("src/main.kl"), "fn main() { print(shapes.area(2, 3)) }\n");
+    assert_eq!(run(keel().current_dir(&app).arg("run")).1, "6\n");
+    let (code, text, err) = pkg(&["verify"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(text.starts_with("shapes  shapes  ../lib"), "{text}");
+    // local edits block update and remove
+    let vendored = app.join("src/vendor/shapes/shapes.kl");
+    let original = std::fs::read_to_string(&vendored).unwrap();
+    write(&vendored, "fn area(w int, h int) int { 0 }\n");
+    for action in ["update", "remove"] { assert_eq!(pkg(&[action, "shapes"]).0, 2); }
+    write(&vendored, &original);
+    // an update that breaks the project leaves the old version in place
+    write(&lib.join("src/shapes.kl"), "fn area(w int) int { w }\n");
+    assert_eq!(pkg(&["update", "shapes"]).0, 2);
+    assert_eq!(std::fs::read_to_string(&vendored).unwrap(), original);
+    write(&lib.join("src/shapes.kl"), "fn area(w int, h int) int { w * h * 10 }\n");
+    let (code, _, err) = pkg(&["update", "shapes"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(run(keel().current_dir(&app).arg("run")).1, "60\n");
+    assert_eq!(pkg(&["remove", "shapes"]).0, 0);
+    // git: a tag pins the version
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "-qm", "one"]);
+    git(&["tag", "v1"]);
+    write(&lib.join("src/shapes.kl"), "fn area(w int, h int) int { 7 }\n");
+    git(&["commit", "-qam", "two"]);
+    let path = lib.canonicalize().unwrap().display().to_string().replace("\\\\?\\", "/").replace('\\', "/");
+    let url = format!("file://{path}");
+    let (code, _, err) = pkg(&["add", "shapes", &format!("{url}#v1")]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(run(keel().current_dir(&app).arg("run")).1, "60\n");
+    assert!(pkg(&["list"]).1.contains("#v1 @ "));
+    assert_eq!(pkg(&["add", "other", &format!("{url}#missing")]).0, 2);
+    assert_eq!(pkg(&["remove", "shapes"]).0, 0);
+    assert_eq!(std::fs::read_dir(app.join("src/vendor")).unwrap().count(), 0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn language_server_answers_editor_requests() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use serde_json::{json, Value};
+    let dir = scratch("lsp");
+    let lib = "// Doubles a price.\nfn taxed(price int) int {\n  price * 2\n}\n";
+    let main = "fn main() {\n  cost := 3\n  print(\"\u{1F600} {shop.taxed(cost)}\")\n  n := [1].len\n  print(n)\n}\n";
+    write(&dir.join("src/shop.kl"), lib);
+    write(&dir.join("src/main.kl"), main);
+    let mut server = keel().arg("lsp").arg(&dir).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    let mut stdin = server.stdin.take().unwrap();
+    let mut stdout = BufReader::new(server.stdout.take().unwrap());
+    let mut send = |v: Value| { let s = v.to_string(); write!(stdin, "Content-Length: {}\r\n\r\n{s}", s.len()).unwrap(); };
+    let mut recv = || -> Value {
+        let mut head = String::new();
+        stdout.read_line(&mut head).unwrap();
+        let n: usize = head.trim().rsplit(' ').next().unwrap().parse().unwrap();
+        stdout.read_line(&mut head).unwrap();
+        let mut body = vec![0; n];
+        stdout.read_exact(&mut body).unwrap();
+        serde_json::from_slice(&body).unwrap()
+    };
+    let path = dir.join("src/main.kl").canonicalize().unwrap().display().to_string().replace("\\\\?\\", "/").replace('\\', "/");
+    let uri = format!("file://{path}");
+    let ask = |method: &str, params: Value| json!({"jsonrpc":"2.0","id":1,"method":method,"params":params});
+    send(ask("initialize", json!({})));
+    assert_eq!(recv()["result"]["capabilities"]["hoverProvider"], true);
+    send(json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"version":1,"text":main}}}));
+    assert_eq!(recv()["params"]["diagnostics"], json!([]));
+    let mut at = |method: &str, line: usize, name: &str| -> Value {
+        let l = main.lines().nth(line).unwrap();
+        let col = l[..l.find(name).unwrap()].encode_utf16().count() + 1;
+        send(ask(method, json!({"textDocument":{"uri":uri},"position":{"line":line,"character":col},"query":"TAX","context":{"diagnostics":[]}})));
+        recv()["result"].take()
+    };
+    let text = |v: Value| v["contents"]["value"].as_str().unwrap().to_string();
+    let hover = text(at("textDocument/hover", 2, "taxed"));
+    assert!(hover.contains("fn taxed(price i64) i64") || hover.contains("fn taxed(price int) int"), "{hover}");
+    assert!(hover.contains("Doubles a price."));
+    assert!(text(at("textDocument/hover", 2, "cost")).contains("cost i64"));
+    assert!(text(at("textDocument/hover", 3, "len")).contains("fn Slice.len(self) i64"));
+    let def = at("textDocument/definition", 2, "taxed");
+    assert!(def["uri"].as_str().unwrap().ends_with("src/shop.kl"));
+    assert_eq!(def["range"]["start"], json!({"line":1,"character":3}));
+    let def = at("textDocument/definition", 2, "cost");
+    assert_eq!(def["range"]["start"], json!({"line":1,"character":2}));
+    assert_eq!(at("textDocument/definition", 4, "print"), Value::Null);
+    assert_eq!(at("workspace/symbol", 0, "main")[0]["name"], "taxed");
+    assert_eq!(at("textDocument/foldingRange", 0, "main"), json!([{"startLine":0,"endLine":4}]));
+    assert_eq!(at("textDocument/documentSymbol", 0, "main")[0]["name"], "main");
+    // an unsaved edit is checked without touching the file
+    send(json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":"fn main() {\n  print(shop.taxed(\"x\"))\n}\n"}]}}));
+    let report = recv();
+    assert_eq!(report["params"]["version"], 2);
+    assert_eq!(report["params"]["diagnostics"][0]["range"]["start"]["line"], 1);
+    assert_eq!(std::fs::read_to_string(dir.join("src/main.kl")).unwrap(), main);
+    send(ask("shutdown", json!(null)));
+    assert_eq!(recv()["result"], Value::Null);
+    send(json!({"method":"exit"}));
+    assert!(server.wait().unwrap().success());
+    std::fs::remove_dir_all(dir).unwrap();
+}

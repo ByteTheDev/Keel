@@ -120,7 +120,7 @@ fn scalar_loop_checks_uniqueness_once() {
 
 #[test]
 fn unsafe_to_hoist_keeps_checks() {
-    for body in ["xs.truncate(1)\nxs[i] += 1", "backup := xs\nxs[i] += 1", "xs[i + 1] += 1"] {
+    for body in ["xs.truncate(1)\nxs[i] += 1", "backup := xs\nxs[i] += 1"] {
         let c = generated(&format!("xs := [1, 2, 3]\nfor i in xs.len {{\n{body}\n}}\n"));
         assert!(c.contains("k_vec_at_mut("), "{c}");
     }
@@ -148,4 +148,12 @@ fn read_only_string_parameter_resolves_storage_once() {
     assert_eq!(c.matches("k_str_at(").count(), 2, "keep both bounds checks");
     let c = generated("fn change(mut s Str) +io { print(s[0])\ns.push(\"longer text\")\nprint(s[1]) }\ns := \"a\"\nchange(mut s)\n");
     assert_eq!(c.matches("k_str_bytes(").count(), 2, "a mutation can change storage");
+}
+
+#[test]
+fn computed_store_keeps_bounds_and_overflow_checks() {
+    let c = generated("xs := [1, 2, 3]\nfor i in xs.len { xs[i + 1] += 1 }\n");
+    assert!(c.contains("k_slice_at(") && c.contains("k_add_i64("), "{c}");
+    assert!(c.find("k_vec_unique(").unwrap() < c.find("for (int64_t").unwrap());
+    assert!(!c.contains("k_vec_at_mut("), "{c}");
 }

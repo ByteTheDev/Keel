@@ -1,0 +1,46 @@
+// Word-at-a-time text routines against byte-at-a-time results at every length.
+fn slow_split(s Str) Vec<Str> {
+  parts := []
+  cur := ""
+  for i in 0..s.len {
+    if s[i] == ',' {
+      parts.push(cur)
+      cur = ""
+    } else { cur += s[i..i + 1] }
+  }
+  parts.push(cur)
+  parts
+}
+
+fn slow_base64(s Str) Str {
+  abc := "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+  out := ""
+  i := 0
+  while i < s.len {
+    n := s.len - i
+    a := i64(s[i])
+    b := if n > 1 { i64(s[i + 1]) } else { 0 }
+    c := if n > 2 { i64(s[i + 2]) } else { 0 }
+    v := a * 65536 + b * 256 + c
+    for k in 0..4 {
+      d := v / [262144, 4096, 64, 1][k] % 64
+      out += if k > n { "=" } else { abc[d..d + 1] }
+    }
+    i += 3
+  }
+  out
+}
+
+fn main() {
+  text := ""
+  seed := 7
+  for n in 0..90 {
+    assert text.split(",") == slow_split(text)
+    assert text.count(",") == slow_split(text).len - 1
+    assert fmt.base64(text) == slow_base64(text)
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    pick := seed / 65536 % 12
+    text += if pick < 3 { "," } else if pick == 3 { "é" } else if pick == 4 { "-" } else if pick == 5 { "~" } else { "xQ0?m\u{7f}"[pick - 6..pick - 5] }
+  }
+  print(fmt.base64("ab\u{0}\u{10ffff}?>~o\u{fff}/zzzzzzz"))
+}

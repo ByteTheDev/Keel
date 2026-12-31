@@ -1,0 +1,4 @@
+for line in input.lines {
+  pair := line.split(" ")
+  print(pair[0].edit_distance(pair[1]))
+}

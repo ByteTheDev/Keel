@@ -7,7 +7,7 @@ use crate::resolve::*;
 use crate::span::Span;
 use crate::typeck::{is_copy, Callee, ForKind, TypeInfo, ViewKind};
 use crate::types::*;
-use std::collections::{HashMap, HashSet};
+use crate::map::{HashMap, HashSet};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum RMode {
@@ -56,10 +56,10 @@ struct St {
 
 impl St {
     fn live() -> St {
-        St { reach: true, m: HashMap::new() }
+        St { reach: true, m: HashMap::default() }
     }
     fn dead() -> St {
-        St { reach: false, m: HashMap::new() }
+        St { reach: false, m: HashMap::default() }
     }
     fn join(&self, o: &St) -> St {
         if !self.reach {
@@ -68,7 +68,7 @@ impl St {
         if !o.reach {
             return self.clone();
         }
-        let mut m = HashMap::new();
+        let mut m = HashMap::default();
         for (k, v) in self.m.iter().chain(o.m.iter()) {
             let a = self.m.get(k);
             let b = o.m.get(k);
@@ -142,7 +142,7 @@ struct Oc<'a> {
 /// uses that would move out of a borrow, a field or an element, or move a value that is used
 /// again. Values that hold handles or a type parameter never copy implicitly (`auto_copy`).
 pub fn check(p: &Program, info: &TypeInfo, diags: &mut Diags) -> HashSet<NodeId> {
-    let mut copies = HashSet::new();
+    let mut copies = HashSet::default();
     for fi in 0..p.files.len() {
         for ii in 0..p.files[fi].items.len() {
             // A use after a move turns the move into a copy, which changes the state after it:
@@ -188,10 +188,10 @@ fn check_item(p: &Program, info: &TypeInfo, diags: &mut Diags, fi: usize, ii: us
     {
         {
             let item = &p.files[fi].items[ii];
-            let mut oc = Oc { p, info, copies, diags: &mut *diags, roots: HashMap::new(), st: St::live(), freezes: vec![], loops: vec![], stmt_start: Span::default(), pnames: vec![] };
+            let mut oc = Oc { p, info, copies, diags: &mut *diags, roots: HashMap::default(), st: St::live(), freezes: vec![], loops: vec![], stmt_start: Span::default(), pnames: vec![] };
             match &item.kind {
                 ItemKind::Fn(fd) => {
-                    let Some(fid) = p.fns.iter().position(|d| d.loc == Some((fi, ii))) else { return };
+                    let Some(fid) = p.fn_locs.get(&(fi, ii)).copied() else { return };
                     let def = p.func(fid as FnId).clone();
                     if let (Some(sid), Some(m), Some((_, oty))) = (def.self_id, def.self_mode, &def.owner) {
                         let mode = match m {

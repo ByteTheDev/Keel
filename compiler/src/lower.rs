@@ -18,7 +18,8 @@ use crate::resolve::*;
 use crate::span::Span;
 use crate::typeck::{self, Callee, ForKind, IndexKind, TryKind, TypeInfo, ValRef, ViewKind};
 use crate::types::*;
-use std::collections::{HashMap, HashSet, VecDeque};
+use crate::map::{HashMap, HashSet};
+use std::collections::VecDeque;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Options {
@@ -119,6 +120,7 @@ pub struct Lo<'a> {
     nspawn: usize,
     uses_db: bool,
     uses_net: bool,
+    uses_axpy: bool,
     links: Vec<String>,
 }
 
@@ -128,29 +130,30 @@ impl<'a> Lo<'a> {
             p,
             info,
             opts,
-            tids: HashMap::new(),
-            cnames: HashMap::new(),
-            used: HashSet::new(),
+            tids: HashMap::default(),
+            cnames: HashMap::default(),
+            used: HashSet::default(),
             structs: vec![],
             fntys: vec![],
-            glue_done: HashSet::new(),
+            glue_done: HashSet::default(),
             glue_queue: vec![],
             glue: vec![],
             protos: vec![],
-            descs: HashSet::new(),
+            descs: HashSet::default(),
             desc_queue: vec![],
-            drop_memo: HashMap::new(),
-            insts: HashMap::new(),
-            std_wrappers: HashMap::new(),
+            drop_memo: HashMap::default(),
+            insts: HashMap::default(),
+            std_wrappers: HashMap::default(),
             queue: VecDeque::new(),
             fns: vec![],
-            consts: HashMap::new(),
+            consts: HashMap::default(),
             const_queue: vec![],
-            externs: HashMap::new(),
+            externs: HashMap::default(),
             extra: vec![],
             nspawn: 0,
             uses_db: false,
             uses_net: false,
+            uses_axpy: false,
             links: vec![],
         }
     }
@@ -444,6 +447,7 @@ impl<'a> Lo<'a> {
 
     fn hash_lv(&mut self, t: &Ty, a: &str) -> String {
         match t {
+            Ty::Int(IntK::I64) => format!("k_hash_int((uint64_t){})", a),
             Ty::Int(_) | Ty::Bool => format!("k_hash_u64((uint64_t){})", a),
             Ty::Unit | Ty::Never => "0".into(),
             Ty::Str => format!("k_str_hash({})", a),
@@ -709,7 +713,11 @@ impl<'a> Lo<'a> {
         let id = self.tid(t);
         let c = self.cty(t);
         let nd = self.needs_drop(t);
-        let drop = if nd { self.glue_name(G_DROP, t) } else { "NULL".into() };
+        let drop = match t {
+            Ty::Str => "k_str_drop_elem".into(),
+            _ if nd => self.glue_name(G_DROP, t),
+            _ => "NULL".into(),
+        };
         let copy = if nd { self.glue_name(G_COPY, t) } else { "NULL".into() };
         let eq = if typeck::is_eq(self.p, self.info, t) && !matches!(t, Ty::Unit | Ty::Never) { self.glue_name(G_EQ, t) } else { "NULL".into() };
         let hash = if typeck::is_hash(self.p, self.info, t) && !matches!(t, Ty::Unit | Ty::Never) { self.glue_name(G_HASH, t) } else { "NULL".into() };
@@ -885,7 +893,7 @@ impl<'a> Lo<'a> {
         let ret = self.ret_cty(&rt);
         let call = format!("{}({})", name, args.join(", "));
         let body = if ret == "void" { vec![St::Do(format!("{};", call))] } else { vec![St::Return(Some(call))] };
-        self.fns.push(Func { name: w.clone(), ret, params, body, noreturn: false, origin: format!("{} as a value", fd.qual_name()) });
+        self.fns.push(Func { name: w.clone(), ret, params, body, noreturn: false, origin: format!("{} as a value", fd.qual_name()), module: fd.module.clone() });
         self.std_wrappers.insert(name.to_string(), w.clone());
         w
     }
@@ -914,15 +922,17 @@ impl<'a> Lo<'a> {
         let name = self.consts[&c].clone();
         let ItemKind::Const(cd) = &self.p.item(d.loc).kind else { return };
         let ty = self.info.const_ty.get(&c).cloned().unwrap_or(Ty::Unit);
-        let mut fx = Fx::new(self, HashMap::new(), true);
-        let f = fx.const_body(&cd.value, &ty, &name, &d.name);
+        let mut fx = Fx::new(self, HashMap::default(), true);
+        let mut f = fx.const_body(&cd.value, &ty, &name, &d.name);
+        f.module = d.module;
         self.fns.push(f);
     }
 
     fn lower_test(&mut self, t: &TestRef, name: &str) {
         let ItemKind::Test(td) = &self.p.item(t.loc).kind else { return };
-        let mut fx = Fx::new(self, HashMap::new(), false);
-        let f = fx.test_body(&td.body, name, &t.name);
+        let mut fx = Fx::new(self, HashMap::default(), false);
+        let mut f = fx.test_body(&td.body, name, &t.name);
+        f.module = format!("{}.test", t.module);
         self.fns.push(f);
     }
 }
@@ -989,6 +999,7 @@ struct Fx<'l, 'a> {
     names: HashMap<String, u32>,
     loops: Vec<usize>,
     indexed: Option<(NodeId, NodeId)>,
+    loop_slices: Option<Vec<(NodeId, String)>>,
     read_strings: Vec<(NodeId, Option<String>)>,
     next_id: u32,
     ret_ty: Ty,
@@ -1003,7 +1014,7 @@ fn is_ctrl(e: &Expr) -> bool {
 impl<'l, 'a> Fx<'l, 'a> {
     fn new(l: &'l mut Lo<'a>, sub: HashMap<ParamId, Ty>, in_std: bool) -> Fx<'l, 'a> {
         let (p, info) = (l.p, l.info);
-        Fx { l, p, info, sub, in_std, code: vec![], scopes: vec![], locals: HashMap::new(), names: HashMap::new(), loops: vec![], indexed: None, read_strings: vec![], next_id: 1, ret_ty: Ty::Unit, ret_lv: None, self_id: None }
+        Fx { l, p, info, sub, in_std, code: vec![], scopes: vec![], locals: HashMap::default(), names: HashMap::default(), loops: vec![], indexed: None, loop_slices: None, read_strings: vec![], next_id: 1, ret_ty: Ty::Unit, ret_lv: None, self_id: None }
     }
 
     // ------------------------------------------------------------------ small helpers
@@ -1297,7 +1308,7 @@ impl<'l, 'a> Fx<'l, 'a> {
         if has_ret {
             out.push(St::Return(Some("ret".into())));
         }
-        Func { name: name.to_string(), ret: cret, params, body: out, noreturn: ret == Ty::Never, origin: fd.qual_name() }
+        Func { name: name.to_string(), ret: cret, params, body: out, noreturn: ret == Ty::Never, origin: fd.qual_name(), module: fd.module.clone() }
     }
 
     fn contract_wrapper(&mut self, fd: &FnDef, name: &str, impl_name: &str, contracts: &[ContractRef]) -> Func {
@@ -1344,7 +1355,7 @@ impl<'l, 'a> Fx<'l, 'a> {
             self.emit(St::Return(Some("ret".into())));
         }
         let body = std::mem::take(&mut self.code);
-        Func { name: name.to_string(), ret: cret, params, body, noreturn: false, origin: format!("{} (contracts)", fd.qual_name()) }
+        Func { name: name.to_string(), ret: cret, params, body, noreturn: false, origin: format!("{} (contracts)", fd.qual_name()), module: fd.module.clone() }
     }
 
     fn check_contract(&mut self, c: &ContractRef, fd: &FnDef) {
@@ -1379,7 +1390,7 @@ impl<'l, 'a> Fx<'l, 'a> {
         if cret != "void" {
             out.push(St::Return(Some("ret".into())));
         }
-        Func { name: name.to_string(), ret: cret, params: vec![], body: out, noreturn: false, origin: format!("const {}", kname) }
+        Func { name: name.to_string(), ret: cret, params: vec![], body: out, noreturn: false, origin: format!("const {}", kname), module: String::new() }
     }
 
     fn test_body(&mut self, body: &Block, name: &str, tname: &str) -> Func {
@@ -1388,7 +1399,7 @@ impl<'l, 'a> Fx<'l, 'a> {
         self.block_body(body, &Dest::None);
         self.pop_scope();
         let inner = self.restore(saved);
-        Func { name: name.to_string(), ret: "void".into(), params: vec![], body: vec![St::Block(inner)], noreturn: false, origin: format!("test {:?}", tname) }
+        Func { name: name.to_string(), ret: "void".into(), params: vec![], body: vec![St::Block(inner)], noreturn: false, origin: format!("test {:?}", tname), module: String::new() }
     }
 
     // ------------------------------------------------------------------ blocks and statements
@@ -1649,6 +1660,66 @@ impl<'l, 'a> Fx<'l, 'a> {
         Some((base, writes))
     }
 
+    // A single scalar store cannot share, move or resize its destination.
+    // Hoist only the uniqueness check. Computed indices still require bounds checks.
+    fn scalar_store(&self, body: &Block) -> Option<NodeId> {
+        if body.tail.is_some() || body.stmts.len() != 1 { return None; }
+        let StmtKind::Assign { target, value, .. } = &body.stmts[0].kind else { return None };
+        let ExprKind::Index(base, _) = &target.kind else { return None };
+        if !matches!(self.ty(base), Ty::Vec(_)) || !self.scalar_expr(target) || !self.scalar_expr(value) {
+            return None;
+        }
+        self.local_of(base)
+    }
+
+    // Lazily register vector snapshots while lowering a scalar-only loop.
+    // Their declarations go after detaching the destination and before the loop.
+    fn loop_slice(&mut self, base: &Expr) -> Option<String> {
+        let slices = self.loop_slices.as_ref()?;
+        let id = self.local_of(base)?;
+        if let Some((_, name)) = slices.iter().find(|(b, _)| *b == id) {
+            return Some(name.clone());
+        }
+        let name = self.fresh("view");
+        self.loop_slices.as_mut()?.push((id, name.clone()));
+        Some(name)
+    }
+
+    /// Recognize a contiguous scaled vector addition. The existing scalar
+    /// store proof excludes calls and changes to the vectors or loop bounds.
+    fn scaled_add(&self, body: &Block, index: NodeId, hi: &str) -> Option<String> {
+        let slices = self.loop_slices.as_ref()?;
+        let StmtKind::Assign { op: AssignOp::Add, target, value } = &body.stmts.first()?.kind else { return None };
+        let ExprKind::Binary(BinOp::Mul, a, b) = &value.kind else { return None };
+        let scalar = |x: &Expr| -> Option<String> {
+            if self.ty(x) != I64 { return None; }
+            match x.kind {
+                ExprKind::Int(n) if n <= i64::MAX as u128 => Some(format!("INT64_C({n})")),
+                _ => self.local_of(x).filter(|id| *id != index).map(|id| self.local_lv(id)),
+            }
+        };
+        let span = |x: &Expr| -> Option<String> {
+            let ExprKind::Index(base, at) = &x.kind else { return None };
+            if self.ty(base) != Ty::Vec(Box::new(I64)) || self.ty(at) != I64 { return None; }
+            let id = self.local_of(base)?;
+            let (_, view) = slices.iter().find(|(b, _)| *b == id)?;
+            let offset = if self.local_of(at) == Some(index) {
+                "0".into()
+            } else {
+                let ExprKind::Binary(BinOp::Add, off, i) = &at.kind else { return None };
+                if self.local_of(i) != Some(index) { return None; }
+                if let ExprKind::Binary(BinOp::Mul, l, r) = &off.kind {
+                    format!("k_try_offset({}, {})", scalar(l)?, scalar(r)?)
+                } else {
+                    scalar(off)?
+                }
+            };
+            Some(format!("{view}, {offset}"))
+        };
+        let (factor, src) = if let Some(k) = scalar(a) { (k, span(b)?) } else { (scalar(b)?, span(a)?) };
+        Some(format!("k_axpy_prefix({}, {src}, {factor}, {hi})", span(target)?))
+    }
+
     fn proven_index(&self, base: &Expr, index: &Expr) -> bool {
         self.indexed.is_some_and(|(b, i)| self.local_of(base) == Some(b) && self.local_of(index) == Some(i))
     }
@@ -1678,6 +1749,7 @@ impl<'l, 'a> Fx<'l, 'a> {
                 let i = self.fresh(&format!("{}_", a.name.name));
                 self.locals.insert(a.id, Local { c: i.clone(), ptr: false });
                 let saved_index = self.indexed;
+                let saved_slices = self.loop_slices.take();
                 if let Some((base, writes)) = self.indexed_loop(a.id, lo, hi, body) {
                     if writes {
                         if let Ty::Vec(elem) = self.local_ty(base) {
@@ -1688,9 +1760,27 @@ impl<'l, 'a> Fx<'l, 'a> {
                         }
                     }
                     self.indexed = Some((base, a.id));
+                } else if let Some(base) = self.scalar_store(body) {
+                    if let Ty::Vec(elem) = self.local_ty(base) {
+                        let desc = self.desc(&elem);
+                        let unique = St::Do(format!("k_vec_unique(&{}, {});", self.local_lv(base), desc));
+                        self.emit(St::If(format!("{} < {}", lo_s, hi_n), vec![unique], vec![]));
+                        self.loop_slices = Some(vec![]);
+                    }
                 }
                 let body_code = self.loop_body(body, &[]);
                 self.indexed = saved_index;
+                let lo_s = if t == I64 && matches!(lo.kind, ExprKind::Int(0)) {
+                    let prefix = self.scaled_add(body, a.id, &hi_n);
+                    self.l.uses_axpy |= prefix.is_some();
+                    prefix.unwrap_or(lo_s)
+                } else { lo_s };
+                if let Some(slices) = self.loop_slices.take() {
+                    for (id, name) in slices {
+                        self.decl("KSlice", &name, format!("k_vec_as_slice({})", self.local_lv(id)));
+                    }
+                }
+                self.loop_slices = saved_slices;
                 self.emit(St::For { init: format!("{} {} = {}", c, i, lo_s), cond: format!("{} < {}", i, hi_n), step: format!("{}++", i), body: body_code });
             }
             (ForKind::Vec, Some((src, part))) => {
@@ -1919,6 +2009,9 @@ impl<'l, 'a> Fx<'l, 'a> {
                 let base = self.write_lv(b);
                 let (dk, dv) = (self.desc(&kt), self.desc(&vt));
                 let cv = self.cty(&vt);
+                if kt == I64 && vt == I64 {
+                    return format!("(*k_map_i64_entry(&{}, {}, {}))", base, key, dk);
+                }
                 return format!("(*({} *)k_map_entry(&{}, &{}, {}, {}))", cv, base, key, dk, dv);
             }
         }
@@ -2037,6 +2130,9 @@ impl<'l, 'a> Fx<'l, 'a> {
                         if self.proven_index(b, i) {
                             return format!("(({} *)({})->data)[{}]", c, base, ix);
                         }
+                        if let Some(slice) = self.loop_slice(b) {
+                            return format!("(*({} *)k_slice_at({}, {}, sizeof({}), {}))", c, slice, ix, c, loc);
+                        }
                         format!("(*({} *)k_vec_at({}, {}, sizeof({}), {}))", c, base, ix, c, loc)
                     }
                     Ty::Slice(et) => {
@@ -2102,6 +2198,9 @@ impl<'l, 'a> Fx<'l, 'a> {
                         let d = self.desc(&et);
                         if self.proven_index(b, i) {
                             return format!("(({} *)({})->data)[{}]", c, base, ix);
+                        }
+                        if let Some(slice) = self.loop_slice(b) {
+                            return format!("(*({} *)k_slice_at({}, {}, sizeof({}), {}))", c, slice, ix, c, loc);
                         }
                         format!("(*({} *)k_vec_at_mut(&{}, {}, {}, {}))", c, base, ix, d, loc)
                     }
@@ -2942,7 +3041,7 @@ impl<'l, 'a> Fx<'l, 'a> {
                 continue;
             }
             let (_, oty) = fd.owner.clone()?;
-            let mut m = HashMap::new();
+            let mut m = HashMap::default();
             if match_ty(&oty, rt, &mut m) {
                 let targs = fd.tparams.iter().map(|p| m.get(p).cloned().unwrap_or(Ty::Unit)).collect();
                 return Some((*fid, targs));
@@ -3172,6 +3271,10 @@ impl<'l, 'a> Fx<'l, 'a> {
             decl.push(pd.ty.clone());
         }
         let ret = subst_list(&fd.full_ret(), &fd.tparams, &targs);
+        if fd.is_std && fd.owner_name.as_deref() == Some("Slice") && fd.name == "sort" && targs == [I64] {
+            let (cargs, owned) = self.user_args(&params, recv, args);
+            return self.finish_call(format!("k_sort_i64({})", cargs[0]), &ret, owned);
+        }
         let name = self.l.inst(fid, targs.clone());
         let loc = self.loc(e.span);
         match fd.abi.as_deref() {
@@ -3434,7 +3537,7 @@ impl<'l, 'a> Fx<'l, 'a> {
         body.push(St::Do("(void)out;".into()));
         body.extend(drops);
         body.push(St::Do("free(a);".into()));
-        self.l.fns.push(Func { name: format!("ksp_{}", k), ret: "void".into(), params: vec![("void*".into(), "arg".into()), ("void*".into(), "out".into())], body, noreturn: false, origin: format!("spawn {}", fd.qual_name()) });
+        self.l.fns.push(Func { name: format!("ksp_{}", k), ret: "void".into(), params: vec![("void*".into(), "arg".into()), ("void*".into(), "out".into())], body, noreturn: false, origin: format!("spawn {}", fd.qual_name()), module: fd.module.clone() });
         task
     }
 
@@ -3894,7 +3997,7 @@ pub fn lower(p: &Program, info: &TypeInfo, opts: Options) -> Module {
         module.types.push(format!("typedef struct {} {};", n, n));
     }
     module.types.append(&mut l.fntys);
-    let mut done: HashSet<Ty> = HashSet::new();
+    let mut done: HashSet<Ty> = HashSet::default();
     let mut defs = vec![];
     fn visit(l: &mut Lo, t: &Ty, done: &mut HashSet<Ty>, defs: &mut Vec<String>) {
         if !done.insert(t.clone()) {
@@ -3915,6 +4018,7 @@ pub fn lower(p: &Program, info: &TypeInfo, opts: Options) -> Module {
     module.extra = l.extra;
     module.uses_db = l.uses_db;
     module.uses_net = l.uses_net;
+    module.uses_axpy = l.uses_axpy;
     module.links = l.links;
     module
 }
@@ -3924,7 +4028,7 @@ pub fn lower(p: &Program, info: &TypeInfo, opts: Options) -> Module {
 fn is_c_var(s: &str) -> bool {
     s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
         && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-        && !matches!(s, "true" | "false" | "NULL")
+        && !matches!(s, "true" | "false" | "NULL" | "INT8_MIN" | "INT16_MIN" | "INT32_MIN" | "INT64_MIN")
 }
 
 #[cfg(test)]

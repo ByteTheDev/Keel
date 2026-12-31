@@ -1,0 +1,39 @@
+zeros := [0; 1024]
+other := zeros
+zeros[0] = 5
+zeros.push(7)
+print(zeros[0], other[0], zeros[1023], zeros[1024])
+print([1; 64][63], [-0.0; 64][0])
+print("".split(""), "".split(","), ",a,,".split(","))
+print("abc".split(""))
+parts := "aa::bb::::cc::dd::ee::ff::".repeat(2).split("::")
+print(parts.len, parts[0], parts[2].len, parts.last!.len)
+print("kitten".edit_distance("sitting"), "".edit_distance("é"), "prefixAend".edit_distance("prefixBBend"))
+print("a-1A!bCé".alpha_words)
+for e in math.frequencies(["b", "c", "a", "c"]) { print(e.count, e.value) }
+fn keep() Str {
+  fields := "word,".repeat(10).split(",")
+  fields[3] = "inline"
+  fields[4] = "x".repeat(100)
+  fields[7] = fields[4]
+  fields[6]
+}
+print(keep())
+counts := {}
+counts[-1] = 7
+old := counts
+counts[-1]++
+print(old[-1], counts[-1])
+counts.remove(-1)
+counts[-1]++
+print(counts.len, counts[-1])
+xs := []
+for i in 2048 { xs.push((i * 7919 % 521 - 260) * 1000000000) }
+xs.push(-9223372036854775808)
+xs.push(9223372036854775807)
+original := xs
+xs.sort
+for i in 1..xs.len { assert xs[i - 1] <= xs[i] }
+print(xs[0], xs.last!, original[0])
+print(fmt.base64(""), fmt.base64("a"), fmt.base64("ab"), fmt.base64("abc"))
+print(fmt.base64("0123456789".repeat(5)))
