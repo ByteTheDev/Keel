@@ -31,15 +31,23 @@ its pixels change. `rendrix init my-app --template shader-playground` gives you 
 | `in.position`, `in.size` | The same position, and the box, in CSS pixels. |
 | `in.time` | Seconds since the shader was applied. |
 | `in.scale` | Device pixels per CSS pixel. |
+| `in.pointer` | Current pointer position in element-local CSS pixels (or `-1e6` when unknown). |
+| `in.pointerUv` | Current pointer position normalized to `0..1` inside the border box. |
+| `in.pointerDown` | `1.0` while the primary pointer button is pressed, `0.0` otherwise. |
+| `in.scroll` | Root viewport scroll offset in CSS pixels. |
 | `sampleContent(uv)` | The element with its children, as it would have been drawn. |
+| `sampleBackdrop(uv)` | What was painted behind the element (automatically captured when called or when `backdrop: true`). |
 | `u.<name>` | Your uniforms. |
 | `<name>`, `linearSampler` | Your textures (`texture_2d<f32>`) and a filtering sampler. |
 
 Colours are **premultiplied** sRGB, in and out: return `vec4f(rgb * a, a)`. The result is clipped to the
 rounded border box plus `margin`, and `opacity`, `filter`, `mask` and `mix-blend-mode` then apply to it.
 
-The function has access to its element's pixels, its uniforms and its textures. Any other binding is a
-compile error, so a shader cannot read the rest of the page or another window.
+A shader sees its element's pixels, its uniforms, its textures, and (when it calls `sampleBackdrop(uv)` or
+passes `backdrop: true`) the pixels painted behind it. Any other binding is a compile error.
+
+Pass `{ append: true }` to `shader.apply(element, { append: true })` to chain multiple shaders on one
+element; each shader's `sampleContent(uv)` reads the output of the previous shader in the chain.
 
 ## Uniforms and textures
 
@@ -99,4 +107,3 @@ device, shaders are compiled and applied again with their current uniforms and t
 * Content that overflows the border box is clipped, except on `margin`.
 * The part of an element outside the window is transparent to `sampleContent`.
 * On `<body>`, the page background is not part of the content: it belongs to the root.
-* One effect per element. Nest elements to chain shaders.
