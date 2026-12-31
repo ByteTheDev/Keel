@@ -4,6 +4,10 @@
 
 # Keel
 
+> **Rendrix is now Keel.** Rendrix has been permanently merged into Keel as its internal
+> native GPU rendering engine (zero JavaScript, zero QuickJS, zero Node.js, zero Chromium).
+> Standalone TypeScript/npm support is discontinued; Keel is the single unified language and repo.
+
 Keel is a unified native programming language for both **backend** and **GPU-accelerated frontend**
 applications. It compiles directly to native code through C—no garbage collector, no null, no data
 races—and powers native desktop UI through its internal **Rendrix** GPU rendering engine (wgpu,
