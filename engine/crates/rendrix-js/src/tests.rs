@@ -1569,7 +1569,7 @@ fn canvas_2d_pixels_paths_gradients_and_images() {
     );
     assert_eq!(
         s(&mut r, "[kept, errs, radialOk]"),
-        r#"["lime",["IndexSizeError","IndexSizeError","IndexSizeError","NotSupportedError"],true]"#
+        r#"["lime",["IndexSizeError","IndexSizeError","IndexSizeError","TypeError"],true]"#
     );
 }
 
@@ -1717,15 +1717,15 @@ fn canvas_2d_remainder_text_path2d_clip_gradients_shadows() {
         "restore drops shadow state"
     );
     assert_eq!(s(&mut r, "noShadow"), r#"["0,0,255,255","0,0,0,0"]"#);
-    // Composite ops now apply; filter is still unsupported.
+    // Composite ops and `filter` are now supported.
     run(
         &mut r,
         "x.globalCompositeOperation = 'lighter'; globalThis.gco = x.globalCompositeOperation;
-         globalThis.unsupported = [typeof c.toBlob, typeof OffscreenCanvas, typeof x.filter];",
+         globalThis.supported = [typeof c.toBlob, typeof OffscreenCanvas, typeof x.filter];",
     );
     assert_eq!(
-        s(&mut r, "[gco, unsupported]"),
-        r#"["lighter",["function","function","undefined"]]"#
+        s(&mut r, "[gco, supported]"),
+        r#"["lighter",["function","function","string"]]"#
     );
 }
 

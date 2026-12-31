@@ -3,6 +3,20 @@
 ## Unreleased
 
 ### Added
+- **Element Shaders 2.0 (`rendrix.gfx`)**:
+  - `sampleBackdrop(uv)` lets any custom WGSL element shader read and refract what is painted behind the element (auto-enabled when called or via `backdrop: true`).
+  - Zero-JS reactive shader inputs on `EffectInput`: `in.pointer`, `in.pointerUv`, `in.pointerDown`, and `in.scroll`, automatically updated by the compositor with zero JS bridge overhead.
+  - Multi-shader chaining on a single element via `shader.apply(el, { append: true })`, ping-ponging offscreen targets in order.
+- **Physical Spring & CSS Easing Level 2**:
+  - Native CSS `spring(stiffness, damping, mass, velocity)` timing function (plus presets `spring()`, `spring(snappy)`, `spring(bouncy)`, `spring(gentle)`, `spring(stiff)`) solved analytically with exact overshoot, working across transitions, keyframes, and off-thread compositor motion.
+  - Standard CSS Easing Level 2 `linear(...)` multi-stop timing function.
+- **Canvas 2D `CanvasPattern` & `ctx.filter`**:
+  - `ctx.createPattern(source, repetition)` with `repeat`, `repeat-x`, `repeat-y`, `no-repeat` and `pattern.setTransform(matrix)`, with exact CPU and GPU backend parity.
+  - `ctx.filter` (`brightness()`, `contrast()`, `grayscale()`, `sepia()`, `saturate()`, `hue-rotate()`, `invert()`, `opacity()`) preserved across `save()`/`restore()`, with CPU and GPU parity.
+- **Live Frame Timeline & DevTools Profiler**:
+  - Bounded 180-frame telemetry ring buffer recording per-frame style/layout/paint/CPU/GPU timings, draw calls, passes, and layer cache reuse while profiling is active.
+  - New CDP method `Rendrix.getFrameTimeline` (with avg/p95/max and cache-hit-rate summary) and a live color-coded frame sparkline graph in the `--devtools` overlay.
+- New showcase example `examples/hyper-surface` combining backdrop shaders, cursor-reactive refraction, multi-shader chaining, spring animations, and Canvas 2D patterns/filters.
 - A native TypeScript/TSX compiler in the runtime (Oxc), with npm and CommonJS resolution and a compilation cache. Scripts no longer go through Node's TypeScript.
 - `node:` modules (compatible subsets), a Node-style `process` and `Buffer`, and `WebAssembly`.
 - `rendrix-runtime` commands `eval`, `build` and `compile`.

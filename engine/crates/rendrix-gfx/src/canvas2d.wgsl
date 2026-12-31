@@ -120,7 +120,7 @@ fn stop_color(at: u32) -> vec4<f32> {
     return vec4<f32>(f(at + 1u), f(at + 2u), f(at + 3u), f(at + 4u));
 }
 
-// Paint record: kind (1 linear, 2 radial, 3 conic), stop count, device-to-user matrix (6),
+// Paint record: kind (1 linear, 2 radial, 3 conic, 4 pattern), stop count, device-to-user matrix (6),
 // parameters (6), then offset + straight RGBA per stop.
 fn paint_at(at: u32, d: vec2<f32>) -> vec4<f32> {
     let u = vec2<f32>(
@@ -129,9 +129,27 @@ fn paint_at(at: u32, d: vec2<f32>) -> vec4<f32> {
     );
     let a = vec4<f32>(f(at + 8u), f(at + 9u), f(at + 10u), f(at + 11u));
     let b = vec2<f32>(f(at + 12u), f(at + 13u));
+    let kind = data[at];
+    if (kind == 4u) {
+        let w = i32(a.x);
+        let h = i32(a.y);
+        if (w <= 0 || h <= 0) { return vec4<f32>(0.0); }
+        var ix = i32(floor(u.x));
+        var iy = i32(floor(u.y));
+        if (a.z > 0.5) {
+            ix = ((ix % w) + w) % w;
+        } else if (ix < 0 || ix >= w) {
+            return vec4<f32>(0.0);
+        }
+        if (a.w > 0.5) {
+            iy = ((iy % h) + h) % h;
+        } else if (iy < 0 || iy >= h) {
+            return vec4<f32>(0.0);
+        }
+        return textureLoad(src_tex, vec2<i32>(ix, iy), 0);
+    }
     let n = data[at + 1u];
     let stops = at + 14u;
-    let kind = data[at];
     var t = 0.0;
     if (kind == 1u) {
         let v = a.zw - a.xy;

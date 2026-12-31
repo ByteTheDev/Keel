@@ -389,3 +389,45 @@ fn a_new_device_moves_cpu_canvases_and_blanks_lost_ones() {
         assert_eq!(c.get_data(1, 1, 1, 1), [0, 0, 0, 255]);
     });
 }
+
+#[test]
+fn patterns_and_filters_match_cpu_and_gpu() {
+    use rendrix_gfx::canvas::{CanvasPattern, RepeatMode};
+    use std::sync::Arc;
+    // 2x2 checkerboard: red, green, blue, white.
+    let tile = Arc::new(vec![
+        255, 0, 0, 255,   0, 255, 0, 255,
+        0, 0, 255, 255,   255, 255, 255, 255,
+    ]);
+    same("patterns and filters", 2, 0, |c| {
+        backdrop(c);
+        c.set_fill(Paint::Pattern(CanvasPattern {
+            pixels: tile.clone(),
+            width: 2,
+            height: 2,
+            repeat: RepeatMode::Repeat,
+            transform: [8.0, 0.0, 0.0, 8.0, 0.0, 0.0],
+            key: 0xAA01,
+        }));
+        c.fill_rect(10.0, 10.0, 80.0, 60.0);
+
+        c.save();
+        assert!(c.set_filter("invert(100%) brightness(0.8)"));
+        c.set_fill(Paint::Pattern(CanvasPattern {
+            pixels: tile.clone(),
+            width: 2,
+            height: 2,
+            repeat: RepeatMode::NoRepeat,
+            transform: [16.0, 0.0, 0.0, 16.0, 110.0, 20.0],
+            key: 0xAA02,
+        }));
+        c.fill_rect(100.0, 10.0, 60.0, 60.0);
+        c.set_fill(solid(255, 0, 0, 1.0));
+        c.fill_rect(10.0, 90.0, 50.0, 40.0);
+        c.restore();
+
+        // After restore(), filter is back to "none".
+        c.set_fill(solid(255, 0, 0, 1.0));
+        c.fill_rect(70.0, 90.0, 50.0, 40.0);
+    });
+}

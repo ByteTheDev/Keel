@@ -525,9 +525,46 @@ impl Recorder {
         at
     }
 
+    fn paint_tex(&mut self, p: &Paint) -> Option<Tex> {
+        let Paint::Pattern(pat) = p else { return None };
+        if pat.width == 0 || pat.height == 0 {
+            return None;
+        }
+        self.gpu.borrow_mut().image(pat.key, pat.width, pat.height, &pat.pixels)
+    }
+
     fn paint(&mut self, p: &Paint, inv: [f32; 6]) -> u32 {
+        if let Paint::Pattern(pat) = p {
+            if let Some((_, _, at)) = self.paint_at.as_ref().filter(|(q, m, _)| *m == inv && q == p) {
+                return *at;
+            }
+            // Combine inverse pattern transform with device-to-user matrix: p_inv * inv.
+            let p_inv = crate::canvas::invert_affine_pub(pat.transform).unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+            let m = [
+                p_inv[0] * inv[0] + p_inv[2] * inv[1],
+                p_inv[1] * inv[0] + p_inv[3] * inv[1],
+                p_inv[0] * inv[2] + p_inv[2] * inv[3],
+                p_inv[1] * inv[2] + p_inv[3] * inv[3],
+                p_inv[0] * inv[4] + p_inv[2] * inv[5] + p_inv[4],
+                p_inv[1] * inv[4] + p_inv[3] * inv[5] + p_inv[5],
+            ];
+            let args = [
+                pat.width as f32,
+                pat.height as f32,
+                if pat.repeat.repeats_x() { 1.0 } else { 0.0 },
+                if pat.repeat.repeats_y() { 1.0 } else { 0.0 },
+                0.0,
+                0.0,
+            ];
+            let at = self.data.len() as u32;
+            self.data.push(4); // kind = PATTERN
+            self.data.push(0); // 0 stops
+            self.data.extend(m.iter().chain(&args).map(|v| v.to_bits()));
+            self.paint_at = Some((p.clone(), inv, at));
+            return at;
+        }
         let (kind, args, stops) = match p {
-            Paint::Solid(_) => return 0,
+            Paint::Solid(_) | Paint::Pattern(_) => return 0,
             Paint::Linear(g) => (1, [g.x0, g.y0, g.x1, g.y1, 0.0, 0.0], &g.stops),
             Paint::Radial(g) => (2, [g.x0, g.y0, g.r0, g.x1, g.y1, g.r1], &g.stops),
             Paint::Conic(g) => (3, [g.x, g.y, g.start, 0.0, 0.0, 0.0], &g.stops),
@@ -620,8 +657,9 @@ impl Recorder {
             i.m[3] = self.region(r);
             SHAPE
         };
+        let tex = self.paint_tex(ink.paint);
         let b = self.ink(ink, &mut i, r.bounds);
-        self.push(i, kind, mix, None, b);
+        self.push(i, kind, mix, tex.as_ref(), b);
         self.limit();
     }
 
@@ -631,16 +669,18 @@ impl Recorder {
             return;
         }
         let mut i = quad_of(bounds);
+        let tex = self.paint_tex(ink.paint);
         let b = self.ink(ink, &mut i, bounds);
-        self.push(i, FILL, mix, None, b);
+        self.push(i, FILL, mix, tex.as_ref(), b);
         self.limit();
     }
 
     /// Fill a parallelogram, ellipse or capsule described by its quad (origin and edges).
     pub fn fill_quad(&mut self, kind: u32, quad: [[f32; 2]; 3], src: [f32; 2], ink: &Ink, mix: &Mix) {
         let mut i = Inst { o: quad[0], u: quad[1], v: quad[2], src: [src[0], src[1], 0.0, 0.0], ..Default::default() };
+        let tex = self.paint_tex(ink.paint);
         let b = self.ink(ink, &mut i, quad_bounds(quad));
-        self.push(i, kind, mix, None, b);
+        self.push(i, kind, mix, tex.as_ref(), b);
         self.limit();
     }
 
@@ -657,8 +697,9 @@ impl Recorder {
         let mut i = quad_of(b);
         i.src[0] = radius as f32;
         i.m[3] = shape;
+        let tex = self.paint_tex(ink.paint);
         let b = self.ink(ink, &mut i, b);
-        self.push(i, SHADOW, mix, None, b);
+        self.push(i, SHADOW, mix, tex.as_ref(), b);
         self.limit();
     }
 

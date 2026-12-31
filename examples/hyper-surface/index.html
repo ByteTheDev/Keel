@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Rendrix Hyper-Surface</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <canvas id="bg" width="960" height="640"></canvas>
+  <main class="stage">
+    <header class="topbar">
+      <div class="brand">
+        <span class="dot"></span>
+        <span>RENDRIX HYPER-SURFACE</span>
+      </div>
+      <div class="badge">WGSL BACKDROP · POINTER · CHAINED FX · SPRING · CANVAS 2D</div>
+    </header>
+
+    <section class="hero-row">
+      <article id="lens-card" class="lens-card">
+        <div class="kicker">SAMPLEBACKDROP(UV) + IN.POINTER</div>
+        <h1>Chromatic Optical Surface</h1>
+        <p>
+          Move your cursor across this panel. A custom WGSL element shader refracts the live
+          GPU Canvas 2D pattern behind it with chromatic dispersion and cursor-tracked specular
+          highlights — with zero JavaScript mousemove uniform updates.
+        </p>
+        <div class="pills">
+          <span class="pill">sampleBackdrop(uv)</span>
+          <span class="pill">in.pointerUv</span>
+          <span class="pill">in.pointerDown</span>
+        </div>
+      </article>
+
+      <div class="side-col">
+        <article id="holo-card" class="holo-card">
+          <div class="kicker">MULTI-SHADER CHAIN (APPEND: TRUE)</div>
+          <h2>Holographic Prism</h2>
+          <p>Two WGSL shaders chained on one DOM element: iridescent sheen + chromatic rim.</p>
+        </article>
+
+        <article class="pattern-card">
+          <div class="kicker">CANVAS 2D PATTERN + CTX.FILTER</div>
+          <canvas id="mini-canvas" width="260" height="92"></canvas>
+        </article>
+      </div>
+    </section>
+
+    <nav class="spring-dock">
+      <button class="dock-btn" data-mode="normal">Optical Lens</button>
+      <button class="dock-btn active" data-mode="prism">Chromatic Boost</button>
+      <button class="dock-btn" data-mode="spring">Spring Impulse</button>
+      <button class="dock-btn" data-mode="filter">Cycle Filter</button>
+    </nav>
+  </main>
+  <script type="module" src="./src/main.ts"></script>
+</body>
+</html>
