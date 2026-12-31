@@ -1,0 +1,86 @@
+// gzip, zlib (what HTTP calls "deflate") and raw deflate.
+
+extern "c:keel_native" fn keel_native_error() Str
+extern "c:keel_native" fn keel_zip_take(mut out []u8, len i64) i64
+extern "c:keel_native" fn keel_zip_compress(format i64, level i64, data []u8, len i64) i64
+extern "c:keel_native" fn keel_zip_decompress(format i64, data []u8, len i64, limit i64) i64
+
+enum Format { Gzip, Zlib, Deflate }
+
+fn _format(f Format) i64 {
+  match f {
+    Gzip => 0
+    Zlib => 1
+    Deflate => 2
+  }
+}
+
+fn _taken(n i64) Vec<u8> !Error {
+  if n < 0 { return Err(Invalid(keel_native_error())) }
+  out := Vec<u8>.fill(n, 0)
+  if keel_zip_take(mut out, n) < 0 { return Err(Invalid(keel_native_error())) }
+  out
+}
+
+// `level` runs from 0 (store) to 9 (smallest); 6 is the usual choice.
+fn compress(format Format, data []u8, level i64) Vec<u8> !Error {
+  _taken(keel_zip_compress(_format(format), level, data, data.len()))?
+}
+
+// Fails rather than produce more than `limit` bytes.
+fn decompress(format Format, data []u8, limit i64) Vec<u8> !Error {
+  _taken(keel_zip_decompress(_format(format), data, data.len(), limit))?
+}
+
+// ---------- archives ----------
+//
+// Extraction never leaves the destination directory, refuses links, and stops at 10,000 entries
+// or 256 MiB.
+
+extern "c:keel_native" fn keel_zip_archive_create(format i64, source Str, out Str) i64 +fs
+extern "c:keel_native" fn keel_zip_archive_read(format i64, archive Str, into Str) i64 +fs
+
+enum ArchiveFormat { Zip, Tar, TarGz }
+
+struct ArchiveEntry { name Str, size i64, is_dir bool }
+
+fn _archive(f ArchiveFormat) i64 {
+  match f {
+    Zip => 0
+    Tar => 1
+    TarGz => 2
+  }
+}
+
+fn _digits(s Str) i64 {
+  n := 0
+  for b in s.bytes() { n = n * 10 + i64(b) - 48 }
+  n
+}
+
+fn _entries(n i64) Vec<ArchiveEntry> !Error {
+  text := _taken(n)?.text() ?? ""
+  out := Vec<ArchiveEntry>.new()
+  if text.is_empty() { return out }
+  for line in text.split("\n") {
+    f := line.split("\t")
+    out.push(ArchiveEntry{is_dir: f[0] == "d", size: _digits(f[1]), name: f[2]})
+  }
+  out
+}
+
+// Packs a file, or a directory's contents, into a new archive: how many files went in.
+fn archive(format ArchiveFormat, source Str, out Str) i64 !Error +fs {
+  n := keel_zip_archive_create(_archive(format), source, out)
+  if n < 0 { return Err(Invalid(keel_native_error())) }
+  n
+}
+
+fn list(format ArchiveFormat, path Str) Vec<ArchiveEntry> !Error +fs {
+  _entries(keel_zip_archive_read(_archive(format), path, ""))?
+}
+
+fn extract(format ArchiveFormat, path Str, into Str) Vec<ArchiveEntry> !Error +fs {
+  if into.is_empty() { return Err(Invalid("compress: no directory to extract into")) }
+  _entries(keel_zip_archive_read(_archive(format), path, into))?
+}

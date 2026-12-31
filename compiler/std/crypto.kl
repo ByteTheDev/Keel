@@ -1,0 +1,92 @@
+// Hashes, message authentication, randomness, authenticated encryption, password-based keys and
+// Ed25519 signatures, from the `ring` library.
+
+extern "c:keel_native" fn keel_native_error() Str
+extern "c:keel_native" fn keel_crypto_take(mut out []u8, len i64) i64
+extern "c:keel_native" fn keel_crypto_digest(hash i64, data []u8, len i64) i64
+extern "c:keel_native" fn keel_crypto_hmac(hash i64, key []u8, key_len i64, data []u8, len i64) i64
+extern "c:keel_native" fn keel_crypto_hmac_verify(hash i64, key []u8, key_len i64, data []u8, len i64, tag []u8, tag_len i64) i64
+extern "c:keel_native" fn keel_crypto_random(len i64) i64 +io
+extern "c:keel_native" fn keel_crypto_seal(key []u8, key_len i64, data []u8, len i64, context []u8, context_len i64) i64 +io
+extern "c:keel_native" fn keel_crypto_open(key []u8, key_len i64, data []u8, len i64, context []u8, context_len i64) i64
+extern "c:keel_native" fn keel_crypto_pbkdf2(password []u8, password_len i64, salt []u8, salt_len i64, rounds i64, len i64) i64
+extern "c:keel_native" fn keel_crypto_ed25519_generate() i64 +io
+extern "c:keel_native" fn keel_crypto_ed25519_public(private []u8, len i64) i64
+extern "c:keel_native" fn keel_crypto_ed25519_sign(private []u8, key_len i64, data []u8, len i64) i64
+extern "c:keel_native" fn keel_crypto_ed25519_verify(public []u8, key_len i64, data []u8, len i64, sig []u8, sig_len i64) i64
+
+enum Hash { Sha256, Sha384, Sha512, Sha1 }
+
+fn _hash(h Hash) i64 {
+  match h {
+    Sha256 => 0
+    Sha384 => 1
+    Sha512 => 2
+    Sha1 => 3
+  }
+}
+
+fn _taken(n i64) Vec<u8> !Error {
+  if n < 0 { return Err(Invalid(keel_native_error())) }
+  out := Vec<u8>.fill(n, 0)
+  if keel_crypto_take(mut out, n) < 0 { return Err(Invalid(keel_native_error())) }
+  out
+}
+
+fn digest(hash Hash, data []u8) Vec<u8> !Error { _taken(keel_crypto_digest(_hash(hash), data, data.len()))? }
+
+fn hmac(hash Hash, key []u8, data []u8) Vec<u8> !Error {
+  _taken(keel_crypto_hmac(_hash(hash), key, key.len(), data, data.len()))?
+}
+// Checks a tag without leaking where it differs.
+fn hmac_verify(hash Hash, key []u8, data []u8, tag []u8) bool {
+  keel_crypto_hmac_verify(_hash(hash), key, key.len(), data, data.len(), tag, tag.len()) == 1
+}
+
+// Cryptographically secure random bytes.
+fn random(n i64) Vec<u8> !Error +io { _taken(keel_crypto_random(n))? }
+
+// AES-GCM with a 16 or 32 byte key and a new nonce each time. `context` is not stored but must be
+// the same to `open`: put there what the data belongs to.
+fn seal(key []u8, data []u8, context []u8) Vec<u8> !Error +io {
+  _taken(keel_crypto_seal(key, key.len(), data, data.len(), context, context.len()))?
+}
+fn open(key []u8, sealed []u8, context []u8) Vec<u8> !Error {
+  _taken(keel_crypto_open(key, key.len(), sealed, sealed.len(), context, context.len()))?
+}
+
+// A key from a password (PBKDF2, HMAC-SHA-256). Use a random salt and many rounds.
+fn derive_key(password Str, salt []u8, rounds i64, len i64) Vec<u8> !Error {
+  p := password.bytes()
+  _taken(keel_crypto_pbkdf2(p, p.len(), salt, salt.len(), rounds, len))?
+}
+
+struct KeyPair { private Vec<u8>, public Vec<u8> }
+
+fn generate_signing_key() KeyPair !Error +io {
+  private := _taken(keel_crypto_ed25519_generate())?
+  public := _taken(keel_crypto_ed25519_public(private, private.len()))?
+  KeyPair{private: private, public: public}
+}
+fn sign(private []u8, data []u8) Vec<u8> !Error {
+  _taken(keel_crypto_ed25519_sign(private, private.len(), data, data.len()))?
+}
+fn verify(public []u8, data []u8, signature []u8) bool {
+  keel_crypto_ed25519_verify(public, public.len(), data, data.len(), signature, signature.len()) == 1
+}
+
+// ---------- files ----------
+
+extern "c:keel_native" fn keel_crypto_checksum(algorithm i64, path Str) i64 +fs
+
+fn _hex_text(n i64) Str !Error {
+  match _taken(n)?.text() {
+    Some(s) => s
+    None => return Err(Invalid("crypto: not UTF-8 text"))
+  }
+}
+
+// The hex digest of a file of any size.
+fn hash_file(hash Hash, path Str) Str !Error +fs { _hex_text(keel_crypto_checksum(_hash(hash), path))? }
+// CRC-32, for noticing accidents, not tampering.
+fn crc32_file(path Str) Str !Error +fs { _hex_text(keel_crypto_checksum(4, path))? }

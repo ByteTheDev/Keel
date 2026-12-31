@@ -1,0 +1,267 @@
+// HTTP and HTTPS requests, WebSockets (ws and wss), UDP and name lookup. Connections and responses are resources:
+// they cannot be copied and close when dropped. For plain TCP use `tcp`, and to serve HTTP `http`.
+//
+// Calls that wait, wait: run them in a spawned task when something else has to carry on. In a
+// window, hand results back with `Window.poster`.
+
+extern "c:keel_native" fn keel_native_error() Str
+extern "c:keel_native" fn keel_net_take(mut out []u8, len i64) i64
+extern "c:keel_native" fn keel_net_request(method Str, url Str) i64
+extern "c:keel_native" fn keel_net_request_header(id i64, name Str, value Str) i64
+extern "c:keel_native" fn keel_net_request_body(id i64, data []u8, len i64) i64
+extern "c:keel_native" fn keel_net_request_timeout(id i64, ms i64) i64
+extern "c:keel_native" fn keel_net_send(id i64) i64 +net
+extern "c:keel_native" fn keel_net_status(id i64) i64
+extern "c:keel_native" fn keel_net_header(id i64, name Str) i64
+extern "c:keel_native" fn keel_net_read(id i64, mut out []u8, len i64) i64 +net
+extern "c:keel_native" fn keel_net_save(id i64, path Str) i64 +net +fs
+extern "c:keel_native" fn keel_net_ws_connect(url Str) i64 +net
+extern "c:keel_native" fn keel_net_ws_listen(port i64, local i64) i64 +net
+extern "c:keel_native" fn keel_net_ws_port(id i64) i64
+extern "c:keel_native" fn keel_net_ws_accept(id i64, timeout_ms i64) i64 +net
+extern "c:keel_native" fn keel_net_ws_send(id i64, data []u8, len i64, binary i64) i64 +net
+extern "c:keel_native" fn keel_net_ws_receive(id i64, timeout_ms i64) i64 +net
+extern "c:keel_native" fn keel_net_ws_length() i64
+extern "c:keel_native" fn keel_net_ws_close(id i64) i64 +net
+
+resource Request drop keel_native_release
+resource Response drop keel_native_release
+resource WebSocket drop keel_native_release
+resource WebSocketServer drop keel_native_release
+
+extern "c:keel_native" fn keel_native_adopt_request(id i64) Request
+extern "c:keel_native" fn keel_native_id_request(h Request) i64
+extern "c:keel_native" fn keel_native_adopt_response(id i64) Response
+extern "c:keel_native" fn keel_native_id_response(h Response) i64
+extern "c:keel_native" fn keel_native_adopt_socket(id i64) WebSocket
+extern "c:keel_native" fn keel_native_id_socket(h WebSocket) i64
+extern "c:keel_native" fn keel_native_adopt_server(id i64) WebSocketServer
+extern "c:keel_native" fn keel_native_id_server(h WebSocketServer) i64
+
+fn _error() Error { Other(keel_native_error()) }
+fn _ok(n i64) !Error {
+  if n < 0 { return Err(_error()) }
+}
+fn _taken(n i64) Vec<u8> !Error {
+  if n < 0 { return Err(_error()) }
+  out := Vec<u8>.fill(n, 0)
+  _ok(keel_net_take(mut out, n))?
+  out
+}
+
+// ---------- HTTP ----------
+
+resource Client drop keel_native_release
+
+extern "c:keel_native" fn keel_net_client() i64
+extern "c:keel_native" fn keel_net_client_proxy(id i64, url Str) i64
+extern "c:keel_native" fn keel_net_client_request(id i64, method Str, url Str) i64
+extern "c:keel_native" fn keel_native_adopt_client(id i64) Client
+extern "c:keel_native" fn keel_native_id_client(h Client) i64
+
+// Requests made through one client share its cookies, connections and proxy. A plain
+// `request` has none of these.
+fn client() Client { keel_native_adopt_client(keel_net_client()) }
+
+// Sends the client's requests through an HTTP or SOCKS proxy, such as
+// "http://user:password@proxy:8080". Cookies collected before this are dropped.
+fn Client.proxy(mut self, url Str) !Error {
+  _ok(keel_net_client_proxy(keel_native_id_client(self), url))?
+}
+
+fn Client.request(self, method Str, url Str) Request !Error {
+  id := keel_net_client_request(keel_native_id_client(self), method, url)
+  if id < 0 { return Err(_error()) }
+  keel_native_adopt_request(id)
+}
+
+// A request to build up and `send`.
+fn request(method Str, url Str) Request !Error {
+  id := keel_net_request(method, url)
+  if id < 0 { return Err(_error()) }
+  keel_native_adopt_request(id)
+}
+
+fn Request.header(mut self, name Str, value Str) !Error {
+  _ok(keel_net_request_header(keel_native_id_request(self), name, value))?
+}
+fn Request.body(mut self, data []u8) !Error {
+  _ok(keel_net_request_body(keel_native_id_request(self), data, data.len()))?
+}
+// How long to wait to connect, and for each part of the answer. The default is a minute.
+fn Request.timeout(mut self, ms i64) !Error {
+  _ok(keel_net_request_timeout(keel_native_id_request(self), ms))?
+}
+
+// Sends and waits for the status and headers. Any status is a response; an error means there
+// was none. Redirects are followed.
+fn Request.send(self) Response !Error +net {
+  id := keel_net_send(keel_native_id_request(self))
+  if id < 0 { return Err(_error()) }
+  keel_native_adopt_response(id)
+}
+
+fn get(url Str) Response !Error +net {
+  r := request("GET", url)?
+  r.send()?
+}
+
+fn post(url Str, content_type Str, body Str) Response !Error +net {
+  r := request("POST", url)?
+  r.header("Content-Type", content_type)?
+  r.body(body.bytes())?
+  r.send()?
+}
+
+fn Response.status(self) i64 { keel_net_status(keel_native_id_response(self)) }
+fn Response.ok(self) bool { self.status() >= 200 && self.status() < 300 }
+
+fn Response.header(self, name Str) ?Str {
+  n := keel_net_header(keel_native_id_response(self), name)
+  if n < 0 { return None }
+  match _taken(n) {
+    Ok(b) => b.text()
+    Err(_) => None
+  }
+}
+
+// Reads the next part of the body into `out`: the number of bytes, 0 at its end.
+fn Response.read(mut self, mut out []u8) i64 !Error +net {
+  n := keel_net_read(keel_native_id_response(self), mut out, out.len())
+  if n < 0 { return Err(_error()) }
+  n
+}
+
+// The rest of the body, up to 64 MiB; read larger ones in parts or `save` them.
+fn Response.bytes(mut self) Vec<u8> !Error +net {
+  all := Vec<u8>.new()
+  part := Vec<u8>.fill(65536, 0)
+  while true {
+    n := self.read(mut part)?
+    if n == 0 { break }
+    if all.len() + n > 67108864 { return Err(Invalid("net: the body is larger than 64 MiB")) }
+    for i in 0..n { all.push(part[i]) }
+  }
+  all
+}
+
+fn Response.text(mut self) Str !Error +net {
+  match self.bytes()?.text() {
+    Some(s) => s
+    None => return Err(Invalid("net: the body is not UTF-8 text"))
+  }
+}
+
+// Writes the rest of the body to a file.
+fn Response.save(mut self, path Str) !Error +net +fs {
+  _ok(keel_net_save(keel_native_id_response(self), path))?
+}
+
+// ---------- WebSocket ----------
+
+enum WsMessage { Text(Str), Binary(Vec<u8>), Timeout, Closed }
+
+// A copyable way to send on a connection from another task while one waits to receive.
+struct WebSocketSender { _id i64 }
+
+// Connects to a ws:// or wss:// URL.
+fn websocket(url Str) WebSocket !Error +net {
+  id := keel_net_ws_connect(url)
+  if id < 0 { return Err(_error()) }
+  keel_native_adopt_socket(id)
+}
+
+fn WebSocket.sender(self) WebSocketSender { WebSocketSender{_id: keel_native_id_socket(self)} }
+fn WebSocket.send(mut self, text Str) !Error +net { self.sender().send(text)? }
+fn WebSocket.send_bytes(mut self, data []u8) !Error +net { self.sender().send_bytes(data)? }
+
+fn WebSocketSender.send(self, text Str) !Error +net {
+  b := text.bytes()
+  _ok(keel_net_ws_send(self._id, b, b.len(), 0))?
+}
+fn WebSocketSender.send_bytes(self, data []u8) !Error +net {
+  _ok(keel_net_ws_send(self._id, data, data.len(), 1))?
+}
+
+// The next message, waiting up to `timeout_ms` (negative: as long as it takes).
+fn WebSocket.receive(mut self, timeout_ms i64) WsMessage !Error +net {
+  kind := keel_net_ws_receive(keel_native_id_socket(self), timeout_ms)
+  if kind < 0 { return Err(_error()) }
+  if kind == 0 { return Timeout }
+  if kind == 3 { return Closed }
+  data := _taken(keel_net_ws_length())?
+  if kind == 2 { return Binary(data) }
+  match data.text() {
+    Some(s) => Text(s)
+    None => return Err(Invalid("net: a text message was not UTF-8"))
+  }
+}
+
+// Says goodbye; `receive` returns `Closed` once the other side has too.
+fn WebSocket.close(mut self) !Error +net { _ok(keel_net_ws_close(keel_native_id_socket(self)))? }
+
+fn _ws_server(port i64, local i64) WebSocketServer !Error +net {
+  id := keel_net_ws_listen(port, local)
+  if id < 0 { return Err(_error()) }
+  keel_native_adopt_server(id)
+}
+// Accepts WebSocket connections on all interfaces. Port 0 picks a free one.
+fn websocket_listen(port i64) WebSocketServer !Error +net { _ws_server(port, 0)? }
+// The same for this machine only.
+fn websocket_listen_local(port i64) WebSocketServer !Error +net { _ws_server(port, 1)? }
+
+fn WebSocketServer.port(self) i64 { keel_net_ws_port(keel_native_id_server(self)) }
+
+// The next connection, or None if none came within `timeout_ms` (negative: wait).
+fn WebSocketServer.accept(mut self, timeout_ms i64) ?WebSocket !Error +net {
+  id := keel_net_ws_accept(keel_native_id_server(self), timeout_ms)
+  if id < 0 { return Err(_error()) }
+  if id == 0 { return None }
+  Some(keel_native_adopt_socket(id))
+}
+
+// ---------- UDP and names ----------
+
+extern "c:keel_native" fn keel_net_udp_bind(port i64, local i64) i64 +net
+extern "c:keel_native" fn keel_net_udp_port(id i64) i64
+extern "c:keel_native" fn keel_net_udp_send(id i64, host Str, port i64, data []u8, len i64) i64 +net
+extern "c:keel_native" fn keel_net_udp_receive(id i64, timeout_ms i64) i64 +net
+extern "c:keel_native" fn keel_net_udp_from(id i64) Str
+extern "c:keel_native" fn keel_net_lookup(host Str) i64 +net
+
+resource UdpSocket drop keel_native_release
+extern "c:keel_native" fn keel_native_adopt_udp(id i64) UdpSocket
+extern "c:keel_native" fn keel_native_id_udp(h UdpSocket) i64
+
+struct Datagram { from Str, data Vec<u8> }
+
+fn _udp(port i64, local i64) UdpSocket !Error +net {
+  id := keel_net_udp_bind(port, local)
+  if id < 0 { return Err(_error()) }
+  keel_native_adopt_udp(id)
+}
+// A UDP socket on all interfaces; port 0 picks a free one.
+fn udp_bind(port i64) UdpSocket !Error +net { _udp(port, 0)? }
+// The same for this machine only.
+fn udp_bind_local(port i64) UdpSocket !Error +net { _udp(port, 1)? }
+
+fn UdpSocket.port(self) i64 { keel_net_udp_port(keel_native_id_udp(self)) }
+fn UdpSocket.send_to(mut self, host Str, port i64, data []u8) !Error +net {
+  _ok(keel_net_udp_send(keel_native_id_udp(self), host, port, data, data.len()))?
+}
+// The next datagram, or None if none came within `timeout_ms` (negative: wait).
+fn UdpSocket.receive(mut self, timeout_ms i64) ?Datagram !Error +net {
+  id := keel_native_id_udp(self)
+  n := keel_net_udp_receive(id, timeout_ms)
+  if n < 0 { return Err(_error()) }
+  if n == 0 { return None }
+  data := _taken(keel_net_ws_length())?
+  Some(Datagram{from: keel_net_udp_from(id), data: data})
+}
+
+// The IP addresses of a host name.
+fn lookup(host Str) Vec<Str> !Error +net {
+  found := _taken(keel_net_lookup(host))?.text() ?? ""
+  if found.is_empty() { return [] }
+  found.split("\n")
+}

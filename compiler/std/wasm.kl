@@ -1,0 +1,61 @@
+// Run WebAssembly modules inside an application. They are interpreted and sandboxed: no imports,
+// a memory ceiling, and a budget of work for each call.
+//
+// To compile a Keel program *to* WebAssembly, use `keel build --wasm`.
+
+extern "c:keel_native" fn keel_native_error() Str
+extern "c:keel_native" fn keel_wasm_load(data []u8, len i64, max_bytes i64, fuel i64) i64
+extern "c:keel_native" fn keel_wasm_call(id i64, name Str, args []i64, count i64) i64
+extern "c:keel_native" fn keel_wasm_take(mut out []i64, count i64) i64
+extern "c:keel_native" fn keel_wasm_call_float(id i64, name Str, args []f64, count i64) i64
+extern "c:keel_native" fn keel_wasm_take_float(mut out []f64, count i64) i64
+extern "c:keel_native" fn keel_wasm_memory_size(id i64) i64
+extern "c:keel_native" fn keel_wasm_read(id i64, offset i64, mut out []u8, len i64) i64
+extern "c:keel_native" fn keel_wasm_write(id i64, offset i64, data []u8, len i64) i64
+
+resource Instance drop keel_native_release
+
+extern "c:keel_native" fn keel_native_adopt_wasm(id i64) Instance
+extern "c:keel_native" fn keel_native_id_wasm(h Instance) i64
+
+fn _error() Error { Invalid(keel_native_error()) }
+
+// 256 MiB of memory and about a hundred million instructions per call.
+fn load(module []u8) Instance !Error { load_with(module, 268435456, 100000000)? }
+
+fn load_with(module []u8, max_bytes i64, fuel i64) Instance !Error {
+  id := keel_wasm_load(module, module.len(), max_bytes, fuel)
+  if id < 0 { return Err(_error()) }
+  keel_native_adopt_wasm(id)
+}
+
+// Calls an exported function taking and returning integers.
+fn Instance.call(mut self, name Str, args []i64) Vec<i64> !Error {
+  n := keel_wasm_call(keel_native_id_wasm(self), name, args, args.len())
+  if n < 0 { return Err(_error()) }
+  out := Vec<i64>.fill(n, 0)
+  if keel_wasm_take(mut out, out.len()) < 0 { return Err(_error()) }
+  out
+}
+
+// The same for floating point functions.
+fn Instance.call_float(mut self, name Str, args []f64) Vec<f64> !Error {
+  n := keel_wasm_call_float(keel_native_id_wasm(self), name, args, args.len())
+  if n < 0 { return Err(_error()) }
+  out := Vec<f64>.fill(n, 0.0)
+  if keel_wasm_take_float(mut out, out.len()) < 0 { return Err(_error()) }
+  out
+}
+
+// The size in bytes of the memory the module exports as "memory".
+fn Instance.memory_size(self) i64 !Error {
+  n := keel_wasm_memory_size(keel_native_id_wasm(self))
+  if n < 0 { return Err(_error()) }
+  n
+}
+fn Instance.read(self, offset i64, mut out []u8) !Error {
+  if keel_wasm_read(keel_native_id_wasm(self), offset, mut out, out.len()) < 0 { return Err(_error()) }
+}
+fn Instance.write(mut self, offset i64, data []u8) !Error {
+  if keel_wasm_write(keel_native_id_wasm(self), offset, data, data.len()) < 0 { return Err(_error()) }
+}

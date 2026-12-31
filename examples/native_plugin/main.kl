@@ -1,0 +1,31 @@
+// Native code and a window: the .c file beside this one is compiled and linked with the program.
+
+extern "c" fn plugin_count_words(poster i64, text Str) i64
+
+fn count(win frontend.Window) !Error +io +unsafe {
+  poster := win.poster()?
+  started := unsafe { plugin_count_words(poster.handle(), "one two three") } reason "copies the text"
+  if started != 0 { return Err(Invalid("the plugin could not start")) }
+}
+
+fn main() !Error {
+  win := frontend.window("Plugin", "body \{ font-family: system-ui }", 240, 160)?
+  answer := "counting"
+  count(win)?
+  while true {
+    match win.step()? {
+      Quit => break
+      Draw => {
+        d := frontend.div()
+        d.on_signal("counted", 1)
+        d.child(frontend.h1(answer))
+        win.show(own d)?
+      }
+      Event(ev) => {
+        answer = "{ev.data} words"
+        print(answer)
+      }
+    }
+  }
+  win.close()?
+}

@@ -70,7 +70,7 @@ Configure uniforms and passes with `.num(name, v)`, `.vec(name, vals)`, `.color(
 
 Build GPU-accelerated 2D vector drawings with `c := frontend.canvas2d()`:
 `clear_rect`, `fill_rect`, `stroke_rect`, `save`, `restore`, `fill_color`, `stroke_color`,
-`fill_gradient`, `line_width`, `line_cap`, `line_dash`, `dash_offset`, `shadow`, `begin_path`,
+`fill_linear_gradient` / `fill_radial_gradient` with `color_stop`, `line_width`, `line_cap`, `line_dash`, `shadow`, `begin_path`,
 `move_to`, `line_to`, `close_path`, `arc`, `path_svg` (SVG `Path2D`), `fill`, `stroke`, attached
 with `canvas_node.drawing(c)`. Inline SVGs with 4×4 SSAA attach via `node.html("<svg ...>")`.
 
@@ -92,14 +92,75 @@ win.animate("#orb", "transform: translateX(0px)", "transform: translateX(200px)"
 win.animate("#orb", "transform: translateX(0px)", "transform: translateX(200px)", 800.0, "linear(0, 0.35 20%, 1.12 65%, 1)")?
 ```
 
-## GPU resources, desktop services, and media
+## GPU compute and rendering
 
-- **GPU compute & buffers:** `frontend.gpu_adapter()`, `frontend.gpu_device()`,
-  `frontend.gpu_buffer(dev, size, usage)`, `frontend.gpu_device_destroy(dev)`, `frontend.gpu_stats()`,
-  and `win.stats()` for deterministic resource lifecycle verification.
-- **Desktop:** `win.title(s)`, `frontend.clipboard_read()`, `frontend.clipboard_write(s)`, and
-  low-level `frontend.call(op, args_json)` for window commands, trays, shortcuts, notifications,
-  and WebGPU compute pipelines.
-- **Audio & video:** native `<audio>` and `<video>` elements via `frontend.audio(src, playing)` /
-  `frontend.video(src, playing)` backed by `rendrix-media` (MP3, FLAC, Ogg Vorbis, AAC/MP4, WAV,
-  and H.264 video decoding).
+Objects are owned values: dropping one frees it. A window has to be open.
+
+```keel
+dev := frontend.gpu_device()?
+data := dev.buffer(16, frontend.usage_storage | frontend.usage_copy_src | frontend.usage_copy_dst)?
+dev.write(data, 0, input)?
+shader := dev.shader(wgsl)?                       // a WGSL error is the Error
+pipeline := dev.compute_pipeline(shader, "main")?
+b := pipeline.bindings(0)?
+b.buffer(0, data)?
+dev.dispatch(pipeline, dev.bind_group(b)?, 4, 1, 1)?
+out := Vec<u8>.fill(16, 0)
+dev.read(data, 0, mut out)?                       // or read_async, then ready / wait / into
+```
+
+- Rendering: `render_pipeline`, `texture`, `write_texture`, `copy_texture_to_buffer`, `render`,
+  and `configure_canvas` / `canvas_texture` to draw into a `<canvas>` of the page.
+- Loss and recovery: `dev.alive()` turns false when the device is lost. The engine makes a new one
+  and raises a `gpu` event with `data` "restored"; create your objects again.
+- `gpu_adapter(key)` and `win.stat("gpu.memory.bytes")` report on the adapter and live resources.
+
+## Windows, desktop services and media
+
+- **Window:** `title`, `resize`, `min_size`, `max_size`, `position`, `center`, `fullscreen`,
+  `minimize`, `maximize`, `unmaximize`, `focus`, `always_on_top`, `decorations`, `resizable`,
+  `click_through`, `badge`, `progress`, `request_close`, `info`, `monitors`.
+- **Desktop:** `clipboard_read` / `clipboard_write`, `open_url`, `notify` / `notify_with` /
+  `close_notification`, `register_shortcut` / `unregister_shortcut`, `tray` with items,
+  checkboxes and nested `submenu`s, and `file_dialog` (answers as a `signal` event).
+- **Audio and video:** `frontend.audio(src, playing)` and `frontend.video(src, playing)`
+  (MP3, FLAC, Ogg Vorbis, AAC, WAV and H.264).
+
+Archives, processes, IPC, logs, updates and machine information are in the `system` and
+`compress` modules; HTTP, WebSockets and UDP in `net`; `crypto` and `wasm` are separate modules.
+These work without a window.
+
+## Other tasks and plugins
+
+`win.poster()` returns a copyable `Poster`; `post(name, data)` from any task wakes the window and
+arrives as a `signal` event. C code does the same with `keel_ui_post` from
+[`keel_ui.h`](../engine/crates/keel-frontend/include/keel_ui.h); add `.c` files to the project and
+declare them with `extern` (see [`examples/native_plugin`](../examples/native_plugin/)).
+
+## Developing
+
+- `keel app dev [dir]` rebuilds when files change and restarts the program. Control values,
+  focus, scrolling and window placement carry over; keep your own state with
+  `win.keep_state(text)` and read it back with `win.saved_state()`.
+- `keel app run --devtools` adds an in-app inspector (F12 or Ctrl/Cmd+Shift+I).
+  `--devtools=PORT` also serves a subset of the Chrome DevTools protocol on 127.0.0.1: DOM, CSS,
+  input, screenshots and the overlay. There is no `Runtime.evaluate`: there is no script engine.
+- `win.log(level, message)` writes to standard error and the inspector's console.
+
+## Accessibility, touch and gamepads
+
+The document is published to the platform's accessibility services through AccessKit. Name and
+describe elements with `role`, `label` and `description`, or `aria-*` attributes. Touch input
+produces pointer and click events with inertial scrolling and long press; gamepads raise
+`gamepadconnected` and related events.
+
+## Platforms
+
+macOS is built and tested. Linux, Windows, Android and iOS type-check, but no binary for them has
+been linked or run as part of this work. `tools/mobile/build-android.sh` and `build-ios.sh`
+package an application for a phone; they have not been run against the SDKs.
+
+## Not provided
+
+There is no web (browser) target, no locale formatting (`Intl`), and no error scopes, render
+bundles, query sets, custom samplers or vertex buffers in the typed GPU API.

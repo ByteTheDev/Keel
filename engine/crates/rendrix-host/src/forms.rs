@@ -357,10 +357,15 @@ impl App {
     }
 
     /// Check every control of `form`; the first bad one gets focus and a message.
+    /// Check a form, or one control, and show the first problem next to it.
     pub fn report_validity(&mut self, form: NodeId) -> bool {
         let bad: Vec<(NodeId, String)> = {
             let e = self.engine.borrow();
-            all(&e.doc, form, "input, select, textarea").into_iter().filter_map(|n| Some((n, validation_message(&e.doc, n)?))).collect()
+            let controls = match e.doc.tag(form) {
+                Some("input" | "select" | "textarea") => vec![form],
+                _ => all(&e.doc, form, "input, select, textarea"),
+            };
+            controls.into_iter().filter_map(|n| Some((n, validation_message(&e.doc, n)?))).collect()
         };
         let mut first = None;
         for (n, message) in bad.iter() {
@@ -502,6 +507,7 @@ impl App {
         let current = parse_date(&e.doc.value(control));
         let doc = &mut e.doc;
         doc.set_attr(popup, "aria-label", "Choose a date");
+        doc.set_attr(popup, "aria-modal", "true");
         let button = |doc: &mut Document, parent: NodeId, text: &str, label: &str, css: &str| {
             let b = doc.create_element("button");
             doc.set_attr(b, "type", "button");
@@ -517,6 +523,7 @@ impl App {
         let previous = button(doc, head, "‹", "Previous month", "");
         let title = doc.create_element("div");
         doc.set_attr(title, "aria-live", "polite");
+        doc.set_attr(title, "aria-atomic", "true");
         doc.set_attr(title, "style", "font-weight:600");
         doc.set_text_content(title, &format!("{} {year}", MONTHS[month as usize - 1]));
         let _ = doc.append_child(head, title);
@@ -565,7 +572,10 @@ impl App {
             if inside {
                 doc.set_focus(Some(p.control));
             }
-            for a in ["aria-expanded", "aria-controls", "aria-activedescendant"] {
+            if doc.tag(p.control) == Some("select") {
+                doc.set_attr(p.control, "aria-expanded", "false");
+            }
+            for a in ["aria-controls", "aria-activedescendant"] {
                 doc.remove_attr(p.control, a);
             }
         }

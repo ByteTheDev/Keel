@@ -41,7 +41,7 @@ fn render(items Vec<Str>, draft Str, status Str) frontend.Node {
   card.child(frontend.h1("Keel Full-Stack Notes"))
   sub := frontend.p(status)
   sub.id("status")
-  card.child(sub)
+  card.child(own sub)
 
   row := frontend.div()
   row.class("row")
@@ -49,16 +49,16 @@ fn render(items Vec<Str>, draft Str, status Str) frontend.Node {
   inp.id("note-input")
   inp.attr("placeholder", "Write a note...")
   inp.on("input", u32(1))
-  row.child(inp)
+  row.child(own inp)
 
   add_btn := frontend.button("Add", u32(2))
   add_btn.id("btn-add")
-  row.child(add_btn)
+  row.child(own add_btn)
 
   clr_btn := frontend.button("Clear", u32(3))
   clr_btn.id("btn-clear")
-  row.child(clr_btn)
-  card.child(row)
+  row.child(own clr_btn)
+  card.child(own row)
 
   list := frontend.element("ul")
   list.id("notes")
@@ -66,10 +66,10 @@ fn render(items Vec<Str>, draft Str, status Str) frontend.Node {
     li := frontend.element("li")
     li.key("n-{i}")
     li.text_child(item)
-    list.child(li)
+    list.child(own li)
   }
-  card.child(list)
-  root.child(card)
+  card.child(own list)
+  root.child(own card)
   root
 }
 

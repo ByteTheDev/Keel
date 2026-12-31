@@ -1,0 +1,402 @@
+// The machine around the program: other processes, directories and files (reading and writing
+// their contents is `fs`), watching for changes, and what platform this is.
+
+extern "c:keel_native" fn keel_native_error() Str
+extern "c:keel_native" fn keel_sys_take(mut out []u8, len i64) i64
+extern "c:keel_native" fn keel_sys_command(program Str) i64
+extern "c:keel_native" fn keel_sys_command_arg(id i64, arg Str) i64
+extern "c:keel_native" fn keel_sys_command_dir(id i64, dir Str) i64
+extern "c:keel_native" fn keel_sys_command_env(id i64, name Str, value Str) i64
+extern "c:keel_native" fn keel_sys_spawn(id i64) i64 +io
+extern "c:keel_native" fn keel_sys_write(id i64, data []u8, len i64) i64 +io
+extern "c:keel_native" fn keel_sys_close_input(id i64) i64 +io
+extern "c:keel_native" fn keel_sys_read(id i64, timeout_ms i64) i64 +io
+extern "c:keel_native" fn keel_sys_length() i64
+extern "c:keel_native" fn keel_sys_wait(id i64, timeout_ms i64) i64 +io
+extern "c:keel_native" fn keel_sys_kill(id i64) i64 +io
+extern "c:keel_native" fn keel_sys_open(target Str) i64 +io
+extern "c:keel_native" fn keel_sys_make_dir(path Str) i64 +fs
+extern "c:keel_native" fn keel_sys_rename(from Str, to Str) i64 +fs
+extern "c:keel_native" fn keel_sys_copy(from Str, to Str) i64 +fs
+extern "c:keel_native" fn keel_sys_remove_all(path Str) i64 +fs
+extern "c:keel_native" fn keel_sys_write_atomic(path Str, data []u8, len i64) i64 +fs
+extern "c:keel_native" fn keel_sys_stat(path Str, field i64) i64 +fs
+extern "c:keel_native" fn keel_sys_dir(which i64) i64 +io
+extern "c:keel_native" fn keel_sys_watch(path Str) i64 +fs
+extern "c:keel_native" fn keel_sys_changes(id i64, timeout_ms i64) i64 +fs
+extern "c:keel_native" fn keel_sys_single_instance(name Str) i64 +fs
+extern "c:keel_native" fn keel_sys_cpus() i64
+extern "c:keel_native" fn keel_sys_platform(which i64) i64
+
+resource Command drop keel_native_release
+resource Process drop keel_native_release
+resource Watcher drop keel_native_release
+resource InstanceLock drop keel_native_release
+
+extern "c:keel_native" fn keel_native_adopt_command(id i64) Command
+extern "c:keel_native" fn keel_native_id_command(h Command) i64
+extern "c:keel_native" fn keel_native_adopt_process(id i64) Process
+extern "c:keel_native" fn keel_native_id_process(h Process) i64
+extern "c:keel_native" fn keel_native_adopt_watcher(id i64) Watcher
+extern "c:keel_native" fn keel_native_id_watcher(h Watcher) i64
+extern "c:keel_native" fn keel_native_adopt_lock(id i64) InstanceLock
+extern "c:keel_native" fn keel_native_id_lock(h InstanceLock) i64
+
+fn _error() Error { Other(keel_native_error()) }
+fn _ok(n i64) !Error {
+  if n < 0 { return Err(_error()) }
+}
+fn _taken(n i64) Vec<u8> !Error {
+  if n < 0 { return Err(_error()) }
+  out := Vec<u8>.fill(n, 0)
+  _ok(keel_sys_take(mut out, n))?
+  out
+}
+fn _string(n i64) Str !Error {
+  match _taken(n)?.text() {
+    Some(s) => s
+    None => return Err(Invalid("system: not UTF-8 text"))
+  }
+}
+
+// ---------- processes ----------
+
+// A program to run. No shell is involved: every argument arrives exactly as given.
+fn command(program Str) Command !Error {
+  id := keel_sys_command(program)
+  if id < 0 { return Err(_error()) }
+  keel_native_adopt_command(id)
+}
+fn Command.arg(mut self, a Str) !Error { _ok(keel_sys_command_arg(keel_native_id_command(self), a))? }
+fn Command.dir(mut self, path Str) !Error { _ok(keel_sys_command_dir(keel_native_id_command(self), path))? }
+fn Command.env(mut self, name Str, value Str) !Error {
+  _ok(keel_sys_command_env(keel_native_id_command(self), name, value))?
+}
+
+// Starts the program with its three standard streams connected to this one. It is killed when
+// the Process is dropped while still running.
+fn Command.start(self) Process !Error +io {
+  id := keel_sys_spawn(keel_native_id_command(self))
+  if id < 0 { return Err(_error()) }
+  keel_native_adopt_process(id)
+}
+
+struct Output { status i64, stdout Str, stderr Str }
+
+// Runs the program to its end and collects what it printed.
+fn Command.output(self) Output !Error +io {
+  p := self.start()?
+  p.close_input()?
+  stdout := Vec<u8>.new()
+  stderr := Vec<u8>.new()
+  while true {
+    match p.read(-1)? {
+      Stdout(b) => { for x in b { stdout.push(x) } }
+      Stderr(b) => { for x in b { stderr.push(x) } }
+      Finished => break
+      Nothing => {}
+    }
+  }
+  status := p.wait()?
+  Output{status: status, stdout: stdout.text() ?? "", stderr: stderr.text() ?? ""}
+}
+
+enum Piece { Stdout(Vec<u8>), Stderr(Vec<u8>), Nothing, Finished }
+
+fn Process.write(mut self, data Str) !Error +io {
+  b := data.bytes()
+  _ok(keel_sys_write(keel_native_id_process(self), b, b.len()))?
+}
+fn Process.close_input(mut self) !Error +io { _ok(keel_sys_close_input(keel_native_id_process(self)))? }
+
+// The next piece of output, waiting up to `timeout_ms` (negative: as long as it takes).
+fn Process.read(mut self, timeout_ms i64) Piece !Error +io {
+  kind := keel_sys_read(keel_native_id_process(self), timeout_ms)
+  if kind < 0 { return Err(_error()) }
+  if kind == 0 { return Nothing }
+  if kind == 3 { return Finished }
+  data := _taken(keel_sys_length())?
+  if kind == 1 { Stdout(data) } else { Stderr(data) }
+}
+
+// Waits for the program to end: its exit status.
+fn Process.wait(mut self) i64 !Error +io {
+  n := keel_sys_wait(keel_native_id_process(self), -1)
+  if n < 0 { return Err(_error()) }
+  n
+}
+// The same, giving up after `timeout_ms` with None.
+fn Process.wait_for(mut self, timeout_ms i64) ?i64 !Error +io {
+  n := keel_sys_wait(keel_native_id_process(self), timeout_ms)
+  if n == -1 { return Err(_error()) }
+  if n == -2 { return None }
+  Some(n)
+}
+fn Process.kill(mut self) !Error +io { _ok(keel_sys_kill(keel_native_id_process(self)))? }
+
+// Opens a file or URL with whatever the user has chosen for it.
+fn open(target Str) !Error +io { _ok(keel_sys_open(target))? }
+
+// ---------- directories and files ----------
+
+// Creates a directory and any missing parents.
+fn make_dir(path Str) !Error +fs { _ok(keel_sys_make_dir(path))? }
+fn rename(from Str, to Str) !Error +fs { _ok(keel_sys_rename(from, to))? }
+fn copy(from Str, to Str) !Error +fs { _ok(keel_sys_copy(from, to))? }
+// Removes a file, or a directory with everything in it.
+fn remove_all(path Str) !Error +fs { _ok(keel_sys_remove_all(path))? }
+// Replaces a file so that readers see the old contents or the new, never part of them.
+fn write_atomic(path Str, data []u8) !Error +fs { _ok(keel_sys_write_atomic(path, data, data.len()))? }
+
+struct FileInfo { is_file bool, is_dir bool, size i64, modified_ms i64 }
+
+// What is at `path`, or None if nothing is.
+fn stat(path Str) ?FileInfo !Error +fs {
+  kind := keel_sys_stat(path, 0)
+  if kind < 0 { return Err(_error()) }
+  if kind == 0 { return None }
+  Some(FileInfo{is_file: kind == 1, is_dir: kind == 2, size: keel_sys_stat(path, 1), modified_ms: keel_sys_stat(path, 2)})
+}
+
+fn home_dir() Str !Error +io { _string(keel_sys_dir(0))? }
+fn temp_dir() Str !Error +io { _string(keel_sys_dir(1))? }
+// Where this user's applications keep their data; make your own directory inside.
+fn data_dir() Str !Error +io { _string(keel_sys_dir(2))? }
+
+// Watches a file or a directory tree.
+fn watch(path Str) Watcher !Error +fs {
+  id := keel_sys_watch(path)
+  if id < 0 { return Err(_error()) }
+  keel_native_adopt_watcher(id)
+}
+// The files added, changed or removed, waiting up to `timeout_ms` for there to be some.
+fn Watcher.changes(mut self, timeout_ms i64) Vec<Str> !Error +fs {
+  all := _string(keel_sys_changes(keel_native_id_watcher(self), timeout_ms))?
+  if all.is_empty() { return [] }
+  all.split("\n")
+}
+
+// ---------- the application and the machine ----------
+
+// Keep the lock while running. None means another copy of `name` already holds it.
+fn single_instance(name Str) ?InstanceLock !Error +fs {
+  id := keel_sys_single_instance(name)
+  if id < 0 { return Err(_error()) }
+  if id == 0 { return None }
+  Some(keel_native_adopt_lock(id))
+}
+
+fn cpu_count() i64 { keel_sys_cpus() }
+// "macos", "windows", "linux", "android" or "ios".
+fn platform() Str !Error { _string(keel_sys_platform(0))? }
+// "aarch64", "x86_64" and so on.
+fn arch() Str !Error { _string(keel_sys_platform(1))? }
+
+// ---------- the desktop ----------
+
+extern "c:keel_native" fn keel_sys_trash(path Str) i64 +fs
+extern "c:keel_native" fn keel_sys_startup(app Str, what i64) i64 +fs
+extern "c:keel_native" fn keel_sys_register(app Str, kind i64, what Str) i64 +fs
+extern "c:keel_native" fn keel_sys_relaunch() i64 +io
+
+// Moves a file or directory to the trash, returning where it went. macOS and Linux.
+fn trash(path Str) Str !Error +fs { _string(keel_sys_trash(path))? }
+
+// Starting at login, and opening URL schemes and file types, are registered on Linux only.
+fn set_starts_at_login(app Str, on bool) !Error +fs {
+  what := if on { 1 } else { 0 }
+  _ok(keel_sys_startup(app, what))?
+}
+fn starts_at_login(app Str) bool !Error +fs {
+  n := keel_sys_startup(app, 2)
+  _ok(n)?
+  n == 1
+}
+fn register_url_scheme(app Str, scheme Str) !Error +fs { _ok(keel_sys_register(app, 0, scheme))? }
+fn register_file_type(app Str, mime Str) !Error +fs { _ok(keel_sys_register(app, 1, mime))? }
+
+// Starts another copy of this program with the same arguments; end this one afterwards.
+fn relaunch() !Error +io { _ok(keel_sys_relaunch())? }
+
+// ---------- messages between processes ----------
+//
+// Lines of text between programs of this user on this machine. macOS and Linux.
+
+extern "c:keel_native" fn keel_sys_ipc_listen(name Str) i64 +io
+extern "c:keel_native" fn keel_sys_ipc_accept(server i64, timeout_ms i64) i64 +io
+extern "c:keel_native" fn keel_sys_ipc_connect(name Str) i64 +io
+extern "c:keel_native" fn keel_sys_ipc_send(connection i64, message Str) i64 +io
+extern "c:keel_native" fn keel_sys_ipc_receive(connection i64, timeout_ms i64) i64 +io
+
+resource IpcServer drop keel_native_release
+resource IpcConnection drop keel_native_release
+
+extern "c:keel_native" fn keel_native_adopt_ipc_server(id i64) IpcServer
+extern "c:keel_native" fn keel_native_id_ipc_server(h IpcServer) i64
+extern "c:keel_native" fn keel_native_adopt_ipc_connection(id i64) IpcConnection
+extern "c:keel_native" fn keel_native_id_ipc_connection(h IpcConnection) i64
+
+fn ipc_listen(name Str) IpcServer !Error +io {
+  id := keel_sys_ipc_listen(name)
+  if id < 0 { return Err(_error()) }
+  keel_native_adopt_ipc_server(id)
+}
+fn ipc_connect(name Str) IpcConnection !Error +io {
+  id := keel_sys_ipc_connect(name)
+  if id < 0 { return Err(_error()) }
+  keel_native_adopt_ipc_connection(id)
+}
+// The next program to connect, waiting up to `timeout_ms` (negative: as long as it takes).
+fn IpcServer.accept(mut self, timeout_ms i64) ?IpcConnection !Error +io {
+  id := keel_sys_ipc_accept(keel_native_id_ipc_server(self), timeout_ms)
+  if id < 0 { return Err(_error()) }
+  if id == 0 { return None }
+  Some(keel_native_adopt_ipc_connection(id))
+}
+// One line, of at most 1 MiB.
+fn IpcConnection.send(mut self, message Str) !Error +io {
+  _ok(keel_sys_ipc_send(keel_native_id_ipc_connection(self), message))?
+}
+// The next line, or None if none came in time. An error once the other side has gone.
+fn IpcConnection.receive(mut self, timeout_ms i64) ?Str !Error +io {
+  n := keel_sys_ipc_receive(keel_native_id_ipc_connection(self), timeout_ms)
+  if n == -2 { return None }
+  Some(_string(n)?)
+}
+
+// ---------- logs and crash reports ----------
+
+extern "c:keel_native" fn keel_sys_logger(path Str, level i64, as_json i64, max_bytes i64, keep i64) i64 +fs
+extern "c:keel_native" fn keel_sys_log(id i64, level i64, component Str, message Str) i64 +fs
+extern "c:keel_native" fn keel_sys_crash_report(dir Str, app Str, why Str) i64 +fs
+
+resource Logger drop keel_native_release
+
+extern "c:keel_native" fn keel_native_adopt_logger(id i64) Logger
+extern "c:keel_native" fn keel_native_id_logger(h Logger) i64
+
+enum LogLevel { Tracing, Debugging, Information, Warning, Failure }
+
+fn _level(l LogLevel) i64 {
+  match l {
+    Tracing => 0
+    Debugging => 1
+    Information => 2
+    Warning => 3
+    Failure => 4
+  }
+}
+
+// Appends to `path` the entries at `lowest` and above, as text or one JSON object per line. At
+// `max_bytes` the file becomes path.1, and `keep` old files stay.
+fn logger(path Str, lowest LogLevel, json bool, max_bytes i64, keep i64) Logger !Error +fs {
+  as_json := if json { 1 } else { 0 }
+  id := keel_sys_logger(path, _level(lowest), as_json, max_bytes, keep)
+  if id < 0 { return Err(_error()) }
+  keel_native_adopt_logger(id)
+}
+fn Logger.log(self, level LogLevel, component Str, message Str) !Error +fs {
+  _ok(keel_sys_log(keel_native_id_logger(self), _level(level), component, message))?
+}
+
+// Writes a JSON crash report into `dir`, returning its path.
+fn crash_report(dir Str, app Str, why Str) Str !Error +fs { _string(keel_sys_crash_report(dir, app, why))? }
+
+// ---------- updates ----------
+
+extern "c:keel_native" fn keel_sys_update_check(feed Str, current Str) i64 +net
+extern "c:keel_native" fn keel_sys_update_download(url Str, sha256 Str) i64 +net +fs
+extern "c:keel_native" fn keel_sys_update_install(staged Str) i64 +fs
+
+struct Update { newer bool, version Str, url Str, sha256 Str }
+
+// Reads a manifest, `{"version": "1.2.0", "url": "https://...", "sha256": "..."}`.
+fn check_update(feed Str, current_version Str) Update !Error +net {
+  f := _string(keel_sys_update_check(feed, current_version))?.split("\n")
+  Update{newer: f[0] == "1", version: f[1], url: f[2], sha256: f[3]}
+}
+// Downloads and checks it: the path to pass to `install_update`.
+fn download_update(update Update) Str !Error +net +fs {
+  _string(keel_sys_update_download(update.url, update.sha256))?
+}
+// Puts a downloaded update in place of this program. Follow with `relaunch`.
+fn install_update(staged Str) !Error +fs { _ok(keel_sys_update_install(staged))? }
+
+// ---------- the machine ----------
+
+extern "c:keel_native" fn keel_machine_number(which i64) i64 +io
+extern "c:keel_native" fn keel_machine_text(which i64) i64 +io
+extern "c:keel_native" fn keel_machine_disk(path Str, which i64) i64 +fs
+
+// Each figure is None where the platform does not say.
+fn _figure(which i64) ?i64 +io {
+  n := keel_machine_number(which)
+  if n < 0 { return None }
+  Some(n)
+}
+fn _named(which i64) ?Str !Error +io {
+  s := _string(keel_machine_text(which))?
+  if s.is_empty() { return None }
+  Some(s)
+}
+
+struct Memory { total ?i64, free ?i64, available ?i64, swap_total ?i64, swap_free ?i64, resident ?i64 }
+fn memory() Memory +io {
+  Memory{total: _figure(0), free: _figure(1), available: _figure(2), swap_total: _figure(3), swap_free: _figure(4), resident: _figure(5)}
+}
+
+fn uptime_ms() ?i64 +io { _figure(6) }
+struct CpuTicks { idle i64, total i64 }
+// Ticks since the machine started; two readings give the load between them.
+fn cpu_ticks() ?CpuTicks +io {
+  idle := _figure(7)?
+  total := _figure(8)?
+  Some(CpuTicks{idle: idle, total: total})
+}
+// Averages over 1, 5 and 15 minutes, in thousandths of a processor.
+struct Load { one i64, five i64, fifteen i64 }
+fn load_average() ?Load +io {
+  one := _figure(12)?
+  five := _figure(13)?
+  fifteen := _figure(14)?
+  Some(Load{one: one, five: five, fifteen: fifteen})
+}
+
+struct Battery { percent i64, charging bool }
+fn battery() ?Battery +io {
+  percent := _figure(9)?
+  Some(Battery{percent: percent, charging: keel_machine_number(10) == 1})
+}
+
+fn cpu_model() ?Str !Error +io { _named(0)? }
+fn host_name() ?Str !Error +io { _named(1)? }
+fn kernel_version() ?Str !Error +io { _named(2)? }
+
+// Whether some interface has an address that reaches beyond the local link.
+fn online() bool +io { keel_machine_number(11) == 1 }
+
+struct Interface { name Str, up bool, loopback bool, received i64, sent i64 }
+
+fn _count(s Str) i64 {
+  n := 0
+  for b in s.bytes() { n = n * 10 + i64(b) - 48 }
+  n
+}
+
+fn interfaces() Vec<Interface> !Error +io {
+  text := _string(keel_machine_text(3))?
+  out := Vec<Interface>.new()
+  if text.is_empty() { return out }
+  for line in text.split("\n") {
+    f := line.split("\t")
+    out.push(Interface{name: f[0], up: f[1] == "1", loopback: f[2] == "1", received: _count(f[3]), sent: _count(f[4])})
+  }
+  out
+}
+
+struct DiskSpace { total i64, available i64 }
+fn disk_space(path Str) DiskSpace !Error +fs {
+  total := keel_machine_disk(path, 0)
+  _ok(total)?
+  DiskSpace{total: total, available: keel_machine_disk(path, 1)}
+}

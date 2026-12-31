@@ -125,6 +125,9 @@ pub struct AliasDecl {
     pub name: Ident,
     pub generics: Vec<GParam>,
     pub ty: TypeExpr,
+    /// `resource Name drop c_fn` (standard library only): an owned native handle and the C
+    /// function that releases it.
+    pub resource: Option<Ident>,
 }
 
 #[derive(Clone, Debug)]

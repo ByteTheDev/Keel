@@ -34,7 +34,8 @@ against the unified release native Keel compiler and `libkeel_frontend.dylib` (f
 
 ## Visual comparison (1440×900 offscreen Metal)
 
-All four interactive showcase states were captured identically at 1440×900:
+All four interactive showcase states were captured at 1440×900. Correction: they are **not**
+identical; see [the restoration report](../frontend-restoration/README.md#rendering-against-the-original).
 
 | State | Original TS/QuickJS Baseline | Unified Native Keel |
 |---|---|---|

@@ -3139,7 +3139,9 @@ impl Scene {
         if let Some(tm) = &desc.tonemap {
             let named = parse_post(Some(&serde_json::json!({ "toneMapping": tm })))?;
             post.tone_mapping = named.tone_mapping;
-            post.srgb |= named.srgb;
+            // An explicit `post.srgb` wins over the tone mapping's default.
+            let explicit = desc.post.as_ref().and_then(|p| p.get("srgb")).and_then(serde_json::Value::as_bool);
+            post.srgb = explicit.unwrap_or(post.srgb || named.srgb);
         }
 
         Ok(Scene {
@@ -3647,6 +3649,14 @@ pub struct SceneDraw {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_explicit_srgb_setting_wins_over_the_tone_mapping_default() {
+        let srgb = |extra: &str| Scene::from_json(&format!(r#"{{"tonemap":"aces"{extra},"meshes":[]}}"#)).unwrap().post.srgb;
+        assert!(srgb(""));
+        assert!(srgb(r#","post":{"srgb":true}"#));
+        assert!(!srgb(r#","post":{"srgb":false}"#));
+    }
 
     const BOX: &str = r#"{
         "camera": { "fovY": 60, "near": 0.1, "far": 100, "position": [0, 1, 5], "lookAt": [0, 0, 0] },

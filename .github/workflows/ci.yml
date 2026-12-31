@@ -15,7 +15,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev libasound2-dev libx11-dev libxkbcommon-dev libwayland-dev
+        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev libasound2-dev libx11-dev libxkbcommon-dev libwayland-dev libudev-dev
       - if: runner.os == 'Windows'
         uses: msys2/setup-msys2@v2
         id: msys2
@@ -39,3 +39,28 @@ jobs:
         run: cargo test --release --test run
         env:
           KEEL_SANITIZE: 1
+
+  # Phones: the application builds and links. Nothing here runs it on a device or emulator.
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add aarch64-linux-android
+      - name: Build an APK
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          (cd compiler && cargo build --release)
+          compiler/target/release/keel app new "$RUNNER_TEMP/demo"
+          tools/mobile/build-android.sh "$RUNNER_TEMP/demo"
+
+  ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add aarch64-apple-ios-sim aarch64-apple-ios
+      - name: Build for the simulator and for devices
+        run: |
+          (cd compiler && cargo build --release)
+          compiler/target/release/keel app new "$RUNNER_TEMP/demo"
+          tools/mobile/build-ios.sh "$RUNNER_TEMP/demo" sim
+          tools/mobile/build-ios.sh "$RUNNER_TEMP/demo" device

@@ -76,7 +76,8 @@ Create, check, test, run, render offscreen, build, and package native applicatio
 keel app new my-app
 keel app check my-app
 keel app test my-app
-keel app run my-app
+keel app run my-app        # --devtools[=PORT] for the inspector
+keel app dev my-app        # rebuild and reload on change
 keel app render examples/frontend_showcase --script examples/frontend_showcase/e2e.json
 keel app build my-app
 keel app package my-app    # bundles executable + libkeel_frontend in dist/<name>/
@@ -84,6 +85,13 @@ keel app package my-app    # bundles executable + libkeel_frontend in dist/<name
 
 Backend-only and CLI programs never build, link, or load the rendering engine—they incur zero
 graphics compilation cost, binary size, or runtime overhead.
+
+The standard library also has `net` (HTTP(S), WebSockets, UDP), `crypto`, `compress` (including ZIP
+and TAR), `wasm` (sandboxed WebAssembly) and `system` (processes, file watching, IPC, logging,
+updates, machine information). Each is linked only into programs that use it.
+
+Platforms: macOS is built and tested. Linux, Windows, Android and iOS type-check but have not been
+linked or run; see [docs/native-frontend.md](docs/native-frontend.md#platforms).
 
 Included native frontend examples:
 
@@ -96,7 +104,7 @@ Included native frontend examples:
 
 See [docs/apps.md](docs/apps.md) and [docs/native-frontend.md](docs/native-frontend.md) for the full
 API reference (including all 8 built-in shader presets, custom WGSL, Canvas 2D, 3D PBR, audio/video,
-and WebGPU-derived compute/buffer APIs).
+and WebGPU-derived compute and rendering APIs).
 
 ## Build from source
 
@@ -160,6 +168,7 @@ Rust itself can use the MSVC toolchain.
 * [docs/apps.md](docs/apps.md): native frontend and full-stack applications (`keel app`).
 * [docs/native-frontend.md](docs/native-frontend.md): native `frontend` module API, shaders, 3D PBR, Canvas 2D, and GPU operations.
 * [bench/reports/frontend-unification/README.md](bench/reports/frontend-unification/README.md): benchmarks and visual comparison against the original TypeScript/QuickJS baseline.
+* [bench/reports/frontend-restoration/README.md](bench/reports/frontend-restoration/README.md): what was restored, tests, performance, platforms and limits.
 * [SPEC.md](SPEC.md): the language specification, error-code catalog and standard library API.
 * [BENCHMARK.md](BENCHMARK.md): 30 tasks in Keel, Rust and Go (correctness, tokens, speed) and
   10 bug classes (where each language stops them). Run with `python3 bench/run.py` and

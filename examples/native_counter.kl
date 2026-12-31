@@ -10,7 +10,7 @@ fn render(count i64) frontend.Node {
   card.child(frontend.h1("Keel Native Counter"))
   card.child(frontend.p("Zero JavaScript · Native Rendrix GPU Engine"))
   card.child(frontend.button("Count: {count}", u32(1)))
-  root.child(card)
+  root.child(own card)
   root
 }
 
