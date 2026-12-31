@@ -271,6 +271,8 @@ struct State {
     clip: Vec<ClipEntry>,
     opacity: Vec<f32>,
     filter: Vec<Vec<FilterOp>>,
+    /// Open `corner-shape`s, packed (see `pack_corner_shape`).
+    corner_shape: Vec<f32>,
     /// `backdrop-filter` levels. Stored for push/pop balance only: sampling the backdrop
     /// needs an offscreen feedback pass, so the ops have no visual effect (documented approx).
     backdrop: Vec<Vec<FilterOp>>,
@@ -449,7 +451,7 @@ impl Composite {
         self.module.get_or_insert_with(|| {
             device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("rendrix composite shader"),
-                source: wgpu::ShaderSource::Wgsl(include_str!("composite.wgsl").into()),
+                source: wgpu::ShaderSource::Wgsl(concat!(include_str!("corner.wgsl"), include_str!("composite.wgsl")).into()),
             })
         })
     }
@@ -759,6 +761,7 @@ struct MeshU {
     trans: [f32; 4],
     atten: [f32; 4],
     user_u: [[f32; 4]; 4],
+    rim: [f32; 4],
 }
 
 /// Per-pass post-processing uniform block (matches `PostU` in `scene3d_post.wgsl`).
@@ -1401,7 +1404,7 @@ impl Renderer {
         let comp = make_composite(&device);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rendrix shader"),
-            source: wgpu::ShaderSource::Wgsl(if webgl2 { include_str!("shader_compat.wgsl") } else { include_str!("shader.wgsl") }.into()),
+            source: wgpu::ShaderSource::Wgsl(if webgl2 { concat!(include_str!("corner.wgsl"), include_str!("shader_compat.wgsl")) } else { concat!(include_str!("corner.wgsl"), include_str!("shader.wgsl")) }.into()),
         });
         let g_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("rendrix globals"),
@@ -3168,17 +3171,26 @@ impl Renderer {
             fwd: [a, b, c, d],
             inv,
             origin: [x, y, content.width as f32, content.height as f32],
-            bounds: [info.rect[2], info.rect[3], effect.margin, info.radii[0]],
+            bounds: [info.rect[2], info.rect[3], effect.margin, info.corner_shape.unwrap_or(1.0)],
             time: [effect.time(), det.abs().sqrt(), if list.pointer_down { 1.0 } else { 0.0 }, 0.0],
             pointer: [ptr_local[0], ptr_local[1], list.scroll[0], list.scroll[1]],
             backdrop: [layer_origin[0], layer_origin[1], bg_size[0], bg_size[1]],
+            radii: info.radii,
+        };
+        let blurred = match backdrop {
+            Some(bg) if effect.reads_backdrop_blur() => Some(self.blur_kawase(enc, &bg.view, (bg.width, bg.height), effect.backdrop_blur * scale)),
+            _ => None,
         };
         let slot = self.take_comp_slot();
         let bg_view = backdrop.map(|bg| &bg.view).unwrap_or(&self.white_view);
+        let blur_view = blurred.as_ref().map_or(bg_view, |b| &b.view);
         self.queue.write_buffer(&self.comp.slots[slot].u_buf, 0, bytemuck::bytes_of(&frame));
-        effect.draw(enc, self.format, &self.comp.slots[slot].u_buf, &content.view, bg_view, &self.comp.sampler, &out.view);
+        effect.draw(enc, self.format, &self.comp.slots[slot].u_buf, &content.view, bg_view, blur_view, &self.comp.sampler, &out.view);
         self.stats.passes += 1;
         self.stats.draws += 1;
+        if let Some(b) = blurred {
+            self.release_target(b);
+        }
         out
     }
 
@@ -3826,6 +3838,40 @@ impl Renderer {
         }
     }
 
+    /// A wide, cheap blur of `src`: a Dual-Kawase pyramid, half the size at each step down and back.
+    fn blur_kawase(&mut self, enc: &mut wgpu::CommandEncoder, src: &wgpu::TextureView, size: (u32, u32), sigma: f32) -> TargetTex {
+        let white = self.white_view.clone();
+        let sigma = sigma.max(1.0);
+        let levels = (sigma.log2().floor() as usize).clamp(1, 5);
+        let spread = (sigma / (1u32 << levels) as f32).clamp(0.75, 2.25);
+        let mut mips: Vec<TargetTex> = Vec::with_capacity(levels);
+        for _ in 0..levels {
+            let from = mips.last().map_or(size, |m| (m.width, m.height));
+            if from.0 <= 2 && from.1 <= 2 {
+                break;
+            }
+            let dst = self.target((from.0 / 2).max(1), (from.1 / 2).max(1));
+            let view = mips.last().map_or(src, |m| &m.view);
+            self.blur_pass(enc, &dst, from, spread, 5.0, view, &white);
+            mips.push(dst);
+        }
+        while mips.len() > 1 {
+            let small = mips.pop().expect("more than one level");
+            let into = mips.last().expect("a level above");
+            self.blur_pass(enc, into, (small.width, small.height), spread, 6.0, &small.view, &white);
+            self.release_target(small);
+        }
+        let out = self.target(size.0, size.1);
+        match mips.pop() {
+            Some(half) => {
+                self.blur_pass(enc, &out, (half.width, half.height), spread, 6.0, &half.view, &white);
+                self.release_target(half);
+            }
+            None => self.blur_pass(enc, &out, size, 0.0, 0.0, src, &white),
+        }
+        out
+    }
+
     /// Blur `source` by `sigma` device pixels. For small radii (`sigma <= 7`), runs a single
     /// full-resolution horizontal pass and returns `(tex, false)` so `fs_main` finishes the
     /// vertical half. For wider radii (`sigma > 7`), progressively 2x-downsamples until the
@@ -4238,7 +4284,7 @@ impl Renderer {
         }
         let u = LayerU {
             // viewport.w = 1 selects REPLACE blending with the backdrop already resolved.
-            viewport: [size_px.0 as f32, size_px.1 as f32, 0.0, if backdrop_needed || seed_backdrop { 1.0 } else { 0.0 }],
+            viewport: [size_px.0 as f32, size_px.1 as f32, info.corner_shape.unwrap_or(1.0) - 1.0, if backdrop_needed || seed_backdrop { 1.0 } else { 0.0 }],
             layer_texel: [1.0 / lw as f32, 1.0 / lh as f32, 0.0, 0.0],
             backdrop_texel: [1.0 / size_px.0 as f32, 1.0 / size_px.1 as f32, 0.0, 0.0],
             rect: [x0, y0, lw as f32, lh as f32],
@@ -4447,6 +4493,7 @@ impl Renderer {
             opacity: vec![1.0],
             filter: Vec::new(),
             backdrop: Vec::new(),
+            corner_shape: vec![0.0],
         };
 
         for item in &list.items {
@@ -4460,6 +4507,7 @@ impl Renderer {
             let det_sc = (xf[0] * xf[3] - xf[1] * xf[2]).abs().sqrt().max(1e-3);
             let blur_local = if f_blur > 0.0 { f_blur * 0.5 / det_sc } else { 0.0 };
             let clip_kind = if clip_e { 1.0 } else { 0.0 };
+            let shape_code = st.corner_shape.last().copied().unwrap_or(0.0);
             let base = |rect: [f32; 4], kind: f32| Inst {
                 rect,
                 xf0: [xf[0], xf[1], xf[2], xf[3]],
@@ -4468,7 +4516,7 @@ impl Renderer {
                 // Shapes sample the atlas's white block (see `Renderer::new`).
                 uv: [1.0 / ATLAS_SIZE as f32, 1.0 / ATLAS_SIZE as f32, 0.0, 0.0],
                 extra: [0.0, 0.0, clip_r, 0.0],
-                clip_info: [clip_kind, f_gray, f_bright, 0.0],
+                clip_info: [clip_kind + shape_code, f_gray, f_bright, 0.0],
                 ..Default::default()
             };
             match item {
@@ -4524,7 +4572,7 @@ impl Renderer {
                     i.radii = clamp_radii(s.radii, s.rect[2], s.rect[3]);
                     i.c[0] = mul_alpha(s.color, op);
                     i.extra[0] = s.blur;
-                    i.extra[3] = if s.inset { 0.0 } else { s.blur };
+                    i.extra[3] = if s.inset { 0.0 } else { s.blur * 1.5 };
                     i.border = s.hole;
                     i.bcolor = clamp_radii(if s.inset { s.radii } else { s.hole_radii }, s.hole[2], s.hole[3]);
                     push_inst(insts, batches, Tex::Atlas, i, blur_local);
@@ -4740,6 +4788,12 @@ impl Renderer {
                 Item::PopOpacity => {
                     if st.opacity.len() > 1 {
                         st.opacity.pop();
+                    }
+                }
+                Item::PushCornerShape(k) => st.corner_shape.push(pack_corner_shape(*k)),
+                Item::PopCornerShape => {
+                    if st.corner_shape.len() > 1 {
+                        st.corner_shape.pop();
                     }
                 }
                 Item::PushFilter(ops) => st.filter.push(ops.clone()),
@@ -5042,6 +5096,7 @@ impl Renderer {
                     trans: [mat.transmission, mat.ior, mat.thickness, joint_offset],
                     atten: [mat.attenuation_color[0], mat.attenuation_color[1], mat.attenuation_color[2], 0.0],
                     user_u: mat.shader_uniforms,
+                    rim: [mat.rim_color[0], mat.rim_color[1], mat.rim_color[2], mat.rim_power],
                 };
                 let slot = meshes.len();
                 meshes.push(uni);
@@ -5716,11 +5771,27 @@ impl TargetTex {
 }
 
 fn is_open(item: &Item) -> bool {
-    matches!(item, Item::PushTransform(_) | Item::PushClip { .. } | Item::PushEllipseClip { .. } | Item::PushOpacity(_) | Item::PushFilter(_) | Item::PushBackdrop(_))
+    matches!(item, Item::PushTransform(_) | Item::PushClip { .. } | Item::PushEllipseClip { .. } | Item::PushOpacity(_) | Item::PushFilter(_) | Item::PushBackdrop(_) | Item::PushCornerShape(_))
 }
 
 fn is_close(item: &Item) -> bool {
-    matches!(item, Item::PopTransform | Item::PopClip | Item::PopOpacity | Item::PopFilter | Item::PopBackdrop)
+    matches!(item, Item::PopTransform | Item::PopClip | Item::PopOpacity | Item::PopFilter | Item::PopBackdrop | Item::PopCornerShape)
+}
+
+/// `corner-shape` as shaders unpack it from above the clip kind in `Inst::clip_info`: twice a code
+/// that is 0 for round and otherwise places -6..6 in 512..=3584, with square and notch outside.
+fn pack_corner_shape(k: f32) -> f32 {
+    if (k - 1.0).abs() < 1e-3 {
+        return 0.0;
+    }
+    let code = if k >= 50.0 {
+        4000.0
+    } else if k <= -50.0 {
+        100.0
+    } else {
+        ((k.clamp(-6.0, 6.0) + 8.0) * 256.0).round()
+    };
+    code * 2.0
 }
 
 /// The device-space bounds `[x0, y0, x1, y1]` of a rectangle.
@@ -5832,6 +5903,7 @@ fn closing(item: &Item) -> Option<Item> {
         Item::PushClip { .. } | Item::PushEllipseClip { .. } => Some(Item::PopClip),
         Item::PushOpacity(_) => Some(Item::PopOpacity),
         Item::PushFilter(_) => Some(Item::PopFilter),
+        Item::PushCornerShape(_) => Some(Item::PopCornerShape),
         Item::PushBackdrop(_) => Some(Item::PopBackdrop),
         _ => None,
     }
@@ -5896,7 +5968,7 @@ fn painted_bounds(open: &[Item], children: &[Item], text: &mut TextSystem, scale
         };
         match item {
             Item::Rect(r) => add(r.rect, 0.0),
-            Item::Shadow(s) => add(s.rect, if s.inset { 0.0 } else { s.blur }),
+            Item::Shadow(s) => add(s.rect, if s.inset { 0.0 } else { s.blur * 1.5 }),
             Item::Image(i) => add(i.rect, 0.0),
             Item::Scene3D(s) => add(s.rect, 0.0),
             Item::Text(t) => {

@@ -81,6 +81,8 @@ struct MeshU {
     atten: vec4<f32>,
     // 4 custom user uniform vec4s for custom WGSL shaders.
     user_u: array<vec4<f32>, 4>,
+    // rgb = rim glow colour, w = Fresnel power (0 = off).
+    rim: vec4<f32>,
 };
 
 struct JointPalette {
@@ -706,6 +708,11 @@ fn fs_main(in: VSOut, @builtin(front_facing) front_facing: bool) -> @location(0)
         ibl = ibl * (vec3<f32>(1.0) - cc_f) + cc_env * cc_f * spec_ao;
     }
 
-    let col = apply_fog(lo + ibl + emis, in.world);
+    var rim = vec3<f32>(0.0);
+    if (mesh.rim.w > 0.0) {
+        rim = decode_color(mesh.rim.rgb) * pow(clamp(1.0 - n_dot_v, 0.0, 1.0), mesh.rim.w);
+    }
+
+    let col = apply_fog(lo + ibl + emis + rim, in.world);
     return vec4<f32>(col * alpha, alpha);
 }

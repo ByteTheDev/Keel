@@ -2,7 +2,7 @@
 //! drawn from nothing, and application shaders must stay inside their element.
 
 use rendrix_css::{Color, FilterOp};
-use rendrix_gfx::effects::{source, Effect, EffectProgram};
+use rendrix_gfx::effects::{source, Effect, EffectProgram, Reads};
 use rendrix_gfx::*;
 use std::sync::Arc;
 
@@ -234,7 +234,7 @@ fn effects_can_sample_backdrop_and_chain_and_read_pointer() {
     // 1. Backdrop-reading shader: paints the backdrop's red channel into blue, green into red.
     let src = source("fn effect(in: EffectInput) -> vec4f { let bg = sampleBackdrop(in.uv); return vec4f(bg.g, 0.0, bg.r, 1.0); }", &[], &[]).unwrap();
     let module = p.ctx.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(src.into()) });
-    let prog = EffectProgram::new_with_flags(&p.ctx.device, module, 0, 0, true, false);
+    let prog = EffectProgram::with_reads(&p.ctx.device, module, 0, 0, Reads { backdrop: true, ..Default::default() });
     let bg_fx = Arc::new(Effect::new(Arc::new(prog), &p.ctx.queue, &[], vec![], false, 0.0).unwrap());
     let mut l = list();
     // Paint a pure green rect behind the layer.
@@ -265,7 +265,7 @@ fn effects_can_sample_backdrop_and_chain_and_read_pointer() {
         &[],
     ).unwrap();
     let ptr_mod = p.ctx.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(ptr_src.into()) });
-    let ptr_prog = EffectProgram::new_with_flags(&p.ctx.device, ptr_mod, 0, 0, false, true);
+    let ptr_prog = EffectProgram::with_reads(&p.ctx.device, ptr_mod, 0, 0, Reads { pointer: true, ..Default::default() });
     let ptr_fx = Arc::new(Effect::new(Arc::new(ptr_prog), &p.ctx.queue, &[], vec![], false, 0.0).unwrap());
     let mut pl = with_effect(&ptr_fx, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], 0.0);
     pl.pointer = [60.0, 70.0]; // box-local (20, 30)
@@ -526,4 +526,101 @@ fn partial_redraw_works_on_a_page_with_glass() {
         }
     }
     assert!(partial >= 5, "expected partial redraws on a page with glass, got only {partial}/10");
+}
+
+#[test]
+fn corner_shape_squircle_bevel_and_notch_render_distinct_corners() {
+    let Some(mut p) = pair() else { return };
+    let draw_shape = |p: &mut Pair, k: f32| {
+        let mut l = list();
+        l.push(Item::PushCornerShape(k));
+        l.push(Item::Rect(RectItem {
+            rect: [40.0, 20.0, 120.0, 120.0],
+            radii: [40.0; 4],
+            fill: Fill::Solid(Color::from_u8(20, 120, 240, 1.0)),
+            border: None,
+        }));
+        l.push(Item::PopCornerShape);
+        p.draw(&l)
+    };
+    let round_img = draw_shape(&mut p, 1.0);
+    let squircle_img = draw_shape(&mut p, 2.0);
+    let bevel_img = draw_shape(&mut p, 0.0);
+    let notch_img = draw_shape(&mut p, -100.0);
+    // Point inside the corner quadrant at (50, 30): distance from corner center (80, 60) is (-30, -30).
+    // For radius 40: u = (0.75, 0.75).
+    // - squircle (p=4): 0.75^4 + 0.75^4 = 0.633 < 1 -> INSIDE (blue)!
+    // - round (p=2):    0.75^2 + 0.75^2 = 1.125 > 1 -> OUTSIDE (white)!
+    // - bevel (p=1):    0.75 + 0.75 = 1.50 > 1 -> OUTSIDE (white)!
+    // Point (62, 42) has u = (0.45, 0.45):
+    // - round:  0.45^2 + 0.45^2 = 0.405 < 1 -> INSIDE (blue)!
+    // - bevel:  0.45 + 0.45 = 0.90 < 1 -> INSIDE (blue)!
+    // - notch:  cut out square -> OUTSIDE (white)!
+    assert!(px(&squircle_img, 50, 30)[2] > 200 && px(&squircle_img, 50, 30)[0] < 40, "squircle fills further into corner than circle");
+    assert!(px(&round_img, 50, 30)[0] > 230, "circle is outside at (50,30)");
+    assert!(px(&bevel_img, 62, 42)[2] > 200 && px(&bevel_img, 62, 42)[0] < 40, "bevel is inside at (62,42)");
+    assert!(px(&notch_img, 62, 42)[0] > 230, "notch cuts out the corner square at (62,42)");
+}
+
+#[test]
+fn backdrop_aware_and_pointer_tracked_effects_sample_live_scene() {
+    let Some(mut p) = pair() else { return };
+    // Effect that samples the live backdrop and mixes it with pointer position.
+    let code = "fn effect(in: EffectInput) -> vec4f {
+        let bg = sampleBackdrop(in.uv);
+        let blur = sampleBackdropBlur(in.uv);
+        let inside = in.pointerInside;
+        return vec4f(mix(bg.rgb, blur.rgb, 0.5) * 0.5 + vec3f(0.0, 0.0, inside * 0.5), 1.0);
+    }";
+    let caps = Reads::of(code);
+    assert!(caps.backdrop && caps.backdrop_blur && caps.pointer);
+    let wgsl = source(code, &[], &[]).unwrap();
+    let module = p.ctx.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("backdrop_ptr_test"),
+        source: wgpu::ShaderSource::Wgsl(wgsl.into()),
+    });
+    let prog = Arc::new(EffectProgram::with_reads(&p.ctx.device, module, 0, 0, caps));
+    let eff = Arc::new(Effect::with_backdrop_blur(prog, &p.ctx.queue, &[], vec![], false, 0.0, 8.0).unwrap());
+
+    let mut l = list();
+    // Paint bright red behind the effect layer.
+    l.push(rect(0.0, 0.0, 200.0, 160.0, Color::from_u8(240, 20, 20, 1.0)));
+    l.push(Item::PushLayer(LayerInfo {
+        rect: [40.0, 30.0, 120.0, 100.0],
+        opacity: 1.0,
+        effects: vec![eff],
+        ..Default::default()
+    }));
+    l.push(Item::PopLayer);
+
+    // Pointer outside -> blue channel stays low, red channel reflects red backdrop.
+    l.pointer = [5.0, 5.0];
+    let out_img = p.draw(&l);
+    let c_out = px(&out_img, 100, 80);
+    assert!(c_out[0] > 90 && c_out[2] < 40, "expected red backdrop with pointer outside, got {c_out:?}");
+
+    // Pointer inside -> blue channel jumps up by ~128!
+    l.pointer = [100.0, 80.0];
+    let in_img = p.draw(&l);
+    let c_in = px(&in_img, 100, 80);
+    assert!(c_in[0] > 90 && c_in[2] > 115, "expected red backdrop + blue pointer boost inside, got {c_in:?}");
+}
+
+#[test]
+fn hidpi_scale_keeps_layer_children_aligned() {
+    let Some(mut p) = pair() else { return };
+    let mut l = DisplayList::new(200.0, 160.0, Color::WHITE);
+    l.push(Item::PushLayer(LayerInfo { rect: [80.0, 60.0, 60.0, 40.0], opacity: 0.9, ..Default::default() }));
+    l.push(rect(80.0, 60.0, 60.0, 40.0, Color::from_u8(20, 200, 60, 1.0)));
+    l.push(Item::PopLayer);
+    // Render at 2x Retina scale (400x320 device pixels): center of [80..140, 60..100] is (220, 160) in device px.
+    let img = p.reusing.render_to_rgba(&l, &mut p.text, (400, 320), 2.0);
+    let at = |x: u32, y: u32| -> [u8; 4] {
+        let i = ((y * 400 + x) * 4) as usize;
+        img[i..i + 4].try_into().unwrap()
+    };
+    let center = at(220, 160);
+    assert!(center[1] > 180 && center[0] < 60, "HiDPI layer child must land at (220,160), got {center:?}");
+    let outside = at(40, 40);
+    assert!(outside[0] > 240 && outside[1] > 240 && outside[2] > 240, "outside layer stays white, got {outside:?}");
 }

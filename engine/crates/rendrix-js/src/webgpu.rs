@@ -1275,13 +1275,14 @@ pub fn gpu_op(host: &DomHost, op: &str, args: &[Val]) -> Result<Val, String> {
             let bad = |e: serde_json::Error| format!("TypeError: {e}");
             let (fields, textures): (Vec<(String, String)>, Vec<String>) = (serde_json::from_str(text(1)).map_err(bad)?, serde_json::from_str(text(3)).map_err(bad)?);
             let raw_code = text(0);
-            let reads_backdrop = matches!(args.get(5), Some(Val::Bool(true))) || raw_code.contains("sampleBackdrop");
-            let reads_pointer = matches!(args.get(6), Some(Val::Bool(true))) || raw_code.contains(".pointer");
+            let mut reads = effects::Reads::of(raw_code);
+            reads.backdrop |= matches!(args.get(5), Some(Val::Bool(true)));
+            reads.pointer |= matches!(args.get(6), Some(Val::Bool(true)));
             let code = effects::source(raw_code, &fields, &textures).map_err(|e| format!("TypeError: {e}"))?;
             let (module, mut fail, messages) = compile(&ctx, Some(text(4)), &code);
             let mut program = None;
             if let (Some(m), None) = (module, &fail) {
-                (program, fail) = scoped(&ctx, || EffectProgram::new_with_flags(&ctx.device, m, num(2) as u32, textures.len(), reads_backdrop, reads_pointer));
+                (program, fail) = scoped(&ctx, || EffectProgram::with_reads(&ctx.device, m, num(2) as u32, textures.len(), reads));
                 gpu.stats.pipelines += fail.is_none() as u64;
             }
             let program = program.filter(|_| fail.is_none()).map(|p| Res::Program(Arc::new(p)));
@@ -1331,7 +1332,7 @@ pub fn gpu_op(host: &DomHost, op: &str, args: &[Val]) -> Result<Val, String> {
                 r => return Err(format!("TypeError: expected an effect shader, found a {}", r.kind())),
             };
             let views = effect_textures(gpu, strings(3))?;
-            let effect = Arc::new(Effect::new(program, &ctx.queue, bytes(2), views, matches!(args.get(4), Some(Val::Bool(true))), num(5) as f32).map_err(|e| format!("TypeError: {e}"))?);
+            let effect = Arc::new(Effect::with_backdrop_blur(program, &ctx.queue, bytes(2), views, matches!(args.get(4), Some(Val::Bool(true))), num(5) as f32, args.get(6).and_then(|v| v.as_f64()).unwrap_or(14.0) as f32).map_err(|e| format!("TypeError: {e}"))?);
             let append = matches!(args.get(6), Some(Val::Bool(true)));
             let node = num(1) as u32;
             let mut e = host.engine.borrow_mut();

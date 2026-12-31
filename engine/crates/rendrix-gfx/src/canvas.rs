@@ -198,6 +198,28 @@ impl Path {
         self.0.clear();
     }
 
+    /// Parse SVG path data (`d`) into this path (supports all commands including elliptical arcs).
+    pub fn from_svg(d: &str) -> Path {
+        let mut p = Path::default();
+        for (pts, closed) in crate::svg::flatten_path(d) {
+            if let Some((&first, rest)) = pts.split_first() {
+                p.move_to(first[0], first[1]);
+                for &pt in rest {
+                    p.line_to(pt[0], pt[1]);
+                }
+                if closed {
+                    p.close();
+                }
+            }
+        }
+        p
+    }
+
+    /// Append another path's commands onto this path (`Path2D.prototype.addPath`).
+    pub fn add_path(&mut self, other: &Path) {
+        self.0.extend_from_slice(&other.0);
+    }
+
     pub fn close(&mut self) {
         self.0.push(PathCmd::Close);
     }
@@ -260,6 +282,8 @@ struct Saved {
     line_width: f32,
     cap: LineCap,
     join: LineJoin,
+    line_dash: Vec<f32>,
+    line_dash_offset: f32,
     alpha: f32,
     composite: CompositeOp,
     clip: Option<Rc<Region>>,
@@ -476,6 +500,8 @@ pub struct Canvas2D {
     line_width: f32,
     cap: LineCap,
     join: LineJoin,
+    line_dash: Vec<f32>,
+    line_dash_offset: f32,
     alpha: f32,
     composite: CompositeOp,
     path: Path,
@@ -514,6 +540,8 @@ impl Canvas2D {
             line_width: 1.0,
             cap: LineCap::Butt,
             join: LineJoin::Miter,
+            line_dash: Vec::new(),
+            line_dash_offset: 0.0,
             alpha: 1.0,
             composite: CompositeOp::SourceOver,
             path: Path::default(),
@@ -600,6 +628,8 @@ impl Canvas2D {
             line_width: self.line_width,
             cap: self.cap,
             join: self.join,
+            line_dash: self.line_dash.clone(),
+            line_dash_offset: self.line_dash_offset,
             alpha: self.alpha,
             composite: self.composite,
             clip: self.clip.clone(),
@@ -622,6 +652,8 @@ impl Canvas2D {
             self.line_width = s.line_width;
             self.cap = s.cap;
             self.join = s.join;
+            self.line_dash = s.line_dash;
+            self.line_dash_offset = s.line_dash_offset;
             self.alpha = s.alpha;
             self.composite = s.composite;
             self.clip = s.clip;
@@ -713,6 +745,32 @@ impl Canvas2D {
 
     pub fn set_line_join(&mut self, j: LineJoin) {
         self.join = j;
+    }
+
+    pub fn set_line_dash(&mut self, segs: &[f32]) {
+        if segs.iter().any(|&v| !v.is_finite() || v < 0.0) {
+            return;
+        }
+        let mut out = segs.to_vec();
+        if out.len() % 2 == 1 {
+            let copy = out.clone();
+            out.extend(copy);
+        }
+        self.line_dash = out;
+    }
+
+    pub fn line_dash(&self) -> &[f32] {
+        &self.line_dash
+    }
+
+    pub fn set_line_dash_offset(&mut self, off: f32) {
+        if off.is_finite() {
+            self.line_dash_offset = off;
+        }
+    }
+
+    pub fn line_dash_offset(&self) -> f32 {
+        self.line_dash_offset
     }
 
     /// Values outside `[0,1]` (or non-finite) are ignored (per spec).
@@ -975,14 +1033,17 @@ impl Canvas2D {
             return;
         }
         let q = self.corners([x, y, w, h]);
-        if let Some(b) = axis_rect(&q).filter(|b| self.join == LineJoin::Miter && !self.shadow_active() && b[0] < b[2] && b[1] < b[3]) {
-            // Four disjoint pixel rectangles around the hole.
-            for r in ring_rects(b, self.half_width(), self.limit()) {
-                self.paint_region(&Region::rect(r), &paint, inv, false);
+        if self.line_dash.is_empty() {
+            if let Some(b) = axis_rect(&q).filter(|b| self.join == LineJoin::Miter && !self.shadow_active() && b[0] < b[2] && b[1] < b[3]) {
+                // Four disjoint pixel rectangles around the hole.
+                for r in ring_rects(b, self.half_width(), self.limit()) {
+                    self.paint_region(&Region::rect(r), &paint, inv, false);
+                }
+                return;
             }
-            return;
         }
-        let shape = Region::stroke(&vec![(q.to_vec(), true)], self.half_width(), self.cap, self.join, self.limit());
+        let polys = self.apply_dash(vec![(q.to_vec(), true)]);
+        let shape = Region::stroke(&polys, self.half_width(), self.cap, self.join, self.limit());
         self.paint_region(&shape, &paint, inv, false);
     }
 
@@ -1379,8 +1440,8 @@ impl Canvas2D {
             return;
         }
         let half = self.half_width();
-        let quads = self.gpu.is_some() && !self.shadow_active();
-        if !self.shadow_active() {
+        let quads = self.gpu.is_some() && !self.shadow_active() && self.line_dash.is_empty();
+        if !self.shadow_active() && self.line_dash.is_empty() {
             if let Some([c, u, v]) = whole_ellipse(cmds, self.xf) {
                 // Under a similarity a stroked circle is a ring.
                 let (r, r2) = (u[0].hypot(u[1]), v[0].hypot(v[1]));
@@ -1418,7 +1479,7 @@ impl Canvas2D {
                 }
             }
         }
-        let polys = self.polys(cmds);
+        let polys = self.apply_dash(self.polys(cmds));
         if let ([(p, false)], true) = (polys.as_slice(), quads) {
             if let Ok([a, b]) = <[[f32; 2]; 2]>::try_from(p.as_slice()) {
                 let len = (b[0] - a[0]).hypot(b[1] - a[1]);
@@ -1446,6 +1507,79 @@ impl Canvas2D {
         }
         let shape = Region::stroke(&polys, half, self.cap, self.join, self.limit());
         self.paint_region(&shape, &paint, inv, false);
+    }
+
+    /// Split stroke polylines according to `line_dash` and `line_dash_offset` (scaled by CTM).
+    fn apply_dash(&self, polys: Polys) -> Polys {
+        if self.line_dash.is_empty() {
+            return polys;
+        }
+        let det = (self.xf[0] * self.xf[3] - self.xf[1] * self.xf[2]).abs();
+        let sc = if det > 1e-12 { det.sqrt() } else { 1.0 };
+        let dash: Vec<f32> = self.line_dash.iter().map(|&d| d * sc).collect();
+        let total: f32 = dash.iter().sum();
+        if total <= 1e-4 {
+            return polys;
+        }
+        let off = (self.line_dash_offset * sc).rem_euclid(total);
+        let mut out = Vec::new();
+        for (pts, closed) in polys {
+            if pts.len() < 2 {
+                continue;
+            }
+            let mut pat_pos = off;
+            let mut idx = 0usize;
+            while idx < dash.len() && pat_pos >= dash[idx] {
+                pat_pos -= dash[idx];
+                idx = (idx + 1) % dash.len();
+            }
+            let mut rem = (dash[idx] - pat_pos).max(1e-6);
+            let mut drawing = idx % 2 == 0;
+            let mut cur: Vec<[f32; 2]> = Vec::new();
+            let n = pts.len();
+            let segs = if closed { n } else { n - 1 };
+            for i in 0..segs {
+                let mut a = pts[i % n];
+                let b = pts[(i + 1) % n];
+                let mut dx = b[0] - a[0];
+                let mut dy = b[1] - a[1];
+                let mut len = dx.hypot(dy);
+                while len > 1e-6 {
+                    if drawing && cur.is_empty() {
+                        cur.push(a);
+                    }
+                    if rem >= len {
+                        if drawing {
+                            cur.push(b);
+                        }
+                        rem -= len;
+                        len = 0.0;
+                    } else {
+                        let t = rem / len;
+                        let mid = [a[0] + dx * t, a[1] + dy * t];
+                        if drawing {
+                            cur.push(mid);
+                            if cur.len() >= 2 {
+                                out.push((std::mem::take(&mut cur), false));
+                            } else {
+                                cur.clear();
+                            }
+                        }
+                        a = mid;
+                        dx = b[0] - a[0];
+                        dy = b[1] - a[1];
+                        len -= rem;
+                        idx = (idx + 1) % dash.len();
+                        drawing = idx % 2 == 0;
+                        rem = dash[idx].max(1e-6);
+                    }
+                }
+            }
+            if drawing && cur.len() >= 2 {
+                out.push((cur, false));
+            }
+        }
+        out
     }
 
     /// Ellipse with centre `c` and half axes `u`, `v`; `inner` is the squared relative radius of
@@ -2426,6 +2560,22 @@ impl PathStore {
         let id = self.next;
         self.paths.insert(id, cmds);
         Some(id)
+    }
+
+    /// Create a path object from SVG path data (`new Path2D("M10 10 ...")`).
+    pub fn path_from_svg(&mut self, d: &str) -> u64 {
+        self.next += 1;
+        let id = self.next;
+        self.paths.insert(id, Path::from_svg(d));
+        id
+    }
+
+    /// Append `src` onto `dst` (`dst.addPath(src)`).
+    pub fn path_add(&mut self, dst: u64, src: u64) -> bool {
+        let Some(other) = self.paths.get(&src).cloned() else { return false };
+        let Some(target) = self.paths.get_mut(&dst) else { return false };
+        target.add_path(&other);
+        true
     }
 
     /// Drop a path object (`None` is fine — double drops are ignored).

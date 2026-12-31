@@ -18,7 +18,7 @@
 // layer's own content may reach outside that shape. Opacity and masks fade to the raw backdrop.
 
 struct LayerU {
-    viewport: vec4<f32>,       // xy = target size in device px; z = blur sigma (blur pass); w = mode/source
+    viewport: vec4<f32>,       // xy = target size in device px; z = blur sigma (blur pass) or corner-shape - 1 (composite); w = mode/source
     layer_texel: vec4<f32>,    // xy = 1 / layer texture size (also the blur source texel)
     backdrop_texel: vec4<f32>, // xy = 1 / backdrop texture size
     rect: vec4<f32>,           // layer bounds in device px
@@ -136,6 +136,28 @@ fn fs_blur_h(v: VOut) -> @location(0) vec4<f32> {
             sum = sum + textureSampleLevel(layer_tex, samp, v.uv + vec2<f32>( d.x,  d.y), 0.0);
         }
         return sum * 0.25;
+    }
+    // 5 and 6 are the halves of a Dual-Kawase pyramid; `viewport.z` scales the tap offsets.
+    if (mode == 5) {
+        let o = u.backdrop_texel.xy * 0.5 * u.viewport.z;
+        var sum = textureSampleLevel(layer_tex, samp, v.uv, 0.0) * 4.0;
+        sum = sum + textureSampleLevel(layer_tex, samp, v.uv - o, 0.0);
+        sum = sum + textureSampleLevel(layer_tex, samp, v.uv + o, 0.0);
+        sum = sum + textureSampleLevel(layer_tex, samp, v.uv + vec2<f32>(o.x, -o.y), 0.0);
+        sum = sum + textureSampleLevel(layer_tex, samp, v.uv + vec2<f32>(-o.x, o.y), 0.0);
+        return sum * 0.125;
+    }
+    if (mode == 6) {
+        let o = u.backdrop_texel.xy * 0.5 * u.viewport.z;
+        var sum = textureSampleLevel(layer_tex, samp, v.uv + vec2<f32>(-o.x * 2.0, 0.0), 0.0);
+        sum = sum + textureSampleLevel(layer_tex, samp, v.uv + vec2<f32>(o.x * 2.0, 0.0), 0.0);
+        sum = sum + textureSampleLevel(layer_tex, samp, v.uv + vec2<f32>(0.0, -o.y * 2.0), 0.0);
+        sum = sum + textureSampleLevel(layer_tex, samp, v.uv + vec2<f32>(0.0, o.y * 2.0), 0.0);
+        sum = sum + textureSampleLevel(layer_tex, samp, v.uv + vec2<f32>(-o.x, o.y), 0.0) * 2.0;
+        sum = sum + textureSampleLevel(layer_tex, samp, v.uv + o, 0.0) * 2.0;
+        sum = sum + textureSampleLevel(layer_tex, samp, v.uv + vec2<f32>(o.x, -o.y), 0.0) * 2.0;
+        sum = sum + textureSampleLevel(layer_tex, samp, v.uv - o, 0.0) * 2.0;
+        return sum / 12.0;
     }
     let sigma = u.viewport.z;
     if (mode == 2) {
@@ -284,23 +306,22 @@ fn corner_radius(c: vec2<f32>, half: vec2<f32>, radii: vec4<f32>) -> f32 {
 }
 
 // Signed distance to a rounded box, negative inside. Radii: tl, tr, br, bl.
-fn rounded_box(p: vec2<f32>, rect: vec4<f32>, radii: vec4<f32>) -> f32 {
+fn rounded_box(p: vec2<f32>, rect: vec4<f32>, radii: vec4<f32>, k: f32) -> f32 {
     let half = rect.zw * 0.5;
     let c = p - rect.xy - half;
     let r = corner_radius(c, half, radii);
-    let q = abs(c) - half + vec2<f32>(r);
-    return min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0))) - r;
+    return corner_distance(abs(c) - half + vec2<f32>(r), r, k);
 }
 
 fn shape_distance(p: vec2<f32>) -> f32 {
     let n = i32(u.light.w);
     if (n < 0) {
-        return rounded_box(p, vec4<f32>(0.0, 0.0, u.shape.zw), u.radii);
+        return rounded_box(p, vec4<f32>(0.0, 0.0, u.shape.zw), u.radii, 1.0 + u.viewport.z);
     }
     var d = 1e6;
     var nearest = 0;
     for (var i = 0; i < n; i = i + 1) {
-        let e = rounded_box(p, poly[GLASS_AT + i * 2], poly[GLASS_AT + i * 2 + 1]);
+        let e = rounded_box(p, poly[GLASS_AT + i * 2], poly[GLASS_AT + i * 2 + 1], 1.0);
         if (e < d) { d = e; nearest = i; }
     }
     // Surfaces pull towards each other like a quadratic smooth minimum, scaled so that two
@@ -312,7 +333,7 @@ fn shape_distance(p: vec2<f32>) -> f32 {
     var pull = 0.0;
     for (var i = 0; i < n; i = i + 1) {
         if (i == nearest) { continue; }
-        let e = rounded_box(p, poly[GLASS_AT + i * 2], poly[GLASS_AT + i * 2 + 1]);
+        let e = rounded_box(p, poly[GLASS_AT + i * 2], poly[GLASS_AT + i * 2 + 1], 1.0);
         let h = max(k - (e - d), 0.0) / k;
         if (h > 0.0) {
             let same = 0.5 + 0.5 * dot(facing, box_normal(p, i));

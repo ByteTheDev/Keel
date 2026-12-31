@@ -1820,7 +1820,7 @@ fn scene3d_validation_errors_and_unsupported_gl_calls() {
     run(
         &mut r,
         "globalThis.errs = [];
-         try { RendrixScene.createScene('c', { meshes: [{ geo: { kind: 'torus' } }] }); } catch (e) { errs.push(e.name); }
+         try { RendrixScene.createScene('c', { meshes: [{ geo: { kind: 'teapot' } }] }); } catch (e) { errs.push(e.name); }
          try { RendrixScene.createScene('c', { meshes: [{ geo: { kind: 'tris', verts: [0, 1] } }] }); } catch (e) { errs.push(e.name); }
          try { RendrixScene.createScene(document.body, {}); } catch (e) { errs.push(e.name); }
          try { RendrixScene.createScene('no-such-id', {}); } catch (e) { errs.push(e.constructor.name); }

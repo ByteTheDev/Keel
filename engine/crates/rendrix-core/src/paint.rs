@@ -633,6 +633,7 @@ impl<'a> Painter<'a> {
             let clip_area = [rect[0] + mask_clip_local[0], rect[1] + mask_clip_local[1], mask_clip_local[2], mask_clip_local[3]];
             self.mask_gradient_items(g, &style, rect, origin_area, clip_area)
         });
+        let corner = (style.corner_shape != rendrix_css::CornerShape::ROUND).then_some(style.corner_shape.0);
         let effects: Vec<_> = if is_real { self.engine.effects_of(node.id as NodeId).to_vec() } else { Vec::new() };
         for e in &effects {
             e.tick(self.engine.now);
@@ -660,6 +661,7 @@ impl<'a> Painter<'a> {
                 rect,
                 mask,
                 radii: resolve_radii(&style, b.width, b.height),
+                corner_shape: corner,
                 glass: if merges { self.glass_shapes(node, &b, rect) } else { Vec::new() },
                 opacity: style.opacity,
                 filter: style.filter.clone(),
@@ -692,7 +694,7 @@ impl<'a> Painter<'a> {
             pushed_clip_path = self.push_clip_path(&style, rect);
         }
         if visible {
-            self.paint_self(node, &style, &b, rect);
+            self.with_corner_shape(corner, |p| p.paint_self(node, &style, &b, rect));
             if style.background_clip.contains(&rendrix_css::BackgroundClip::Text) {
                 self.paint_text_clipped_background(node, &style, &b, rect, origin);
             }
@@ -700,7 +702,7 @@ impl<'a> Painter<'a> {
         if is_real {
             self.add_hit(node.id as NodeId, rect, &style);
         }
-        self.paint_content(node, &style, &b, rect, visible);
+        self.with_corner_shape(corner, |p| p.paint_content(node, &style, &b, rect, visible));
         // Children paint inside this box's perspective; a `preserve-3d` box also hands them
         // its own matrix and closes its flat drawing first, so each child projects itself.
         let persp = style.perspective.map(|d| {
@@ -717,7 +719,7 @@ impl<'a> Painter<'a> {
             persp
         };
         if preserve && child_ctx.is_some_and(|m| m != IDENTITY4) {
-            self.paint_decorations(node, &style, &b, rect, visible, is_real);
+            self.with_corner_shape(corner, |p| p.paint_decorations(node, &style, &b, rect, visible, is_real));
             if pushed_clip_path {
                 self.list.push(Item::PopClip);
                 self.clips.pop();
@@ -741,7 +743,7 @@ impl<'a> Painter<'a> {
             self.ctx3d.push(child_ctx);
             self.paint_children(node, &style, &b, rect, origin);
             self.ctx3d.pop();
-            self.paint_decorations(node, &style, &b, rect, visible, is_real);
+            self.with_corner_shape(corner, |p| p.paint_decorations(node, &style, &b, rect, visible, is_real));
         }
 
         // `clip-path` was pushed inside any layer/transform, so it MUST pop before `pops`
@@ -765,6 +767,20 @@ impl<'a> Painter<'a> {
         }
         if let Some(name) = vt_name {
             self.vt_ranges.push(crate::viewtx::NamedRange { name, rect, start: vt_start, end: self.list.items.len() });
+        }
+    }
+
+    /// Runs `f` with every box it draws using `corner-shape`: `k`.
+    fn with_corner_shape(&mut self, k: Option<f32>, f: impl FnOnce(&mut Self)) {
+        let Some(k) = k else { return f(self) };
+        let start = self.list.items.len();
+        self.list.push(Item::PushCornerShape(k));
+        f(self);
+        if self.list.items.len() == start + 1 {
+            // Nothing was drawn: keep the list free of empty scopes.
+            self.list.items.pop();
+        } else {
+            self.list.push(Item::PopCornerShape);
         }
     }
 

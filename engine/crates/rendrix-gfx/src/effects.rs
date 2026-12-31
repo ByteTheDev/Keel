@@ -27,6 +27,11 @@ struct EffectInput {
     pointerUv: vec2<f32>,
     pointerDown: f32,
     scroll: vec2<f32>,
+    // 1 while the pointer is over the element's box.
+    pointerInside: f32,
+    // Corner radii in logical px (tl, tr, br, bl) and the superellipse parameter of `corner-shape`.
+    radii: vec4<f32>,
+    cornerShape: f32,
 }
 struct RxFrame {
     fwd: vec4<f32>,
@@ -36,21 +41,35 @@ struct RxFrame {
     time: vec4<f32>,
     pointer: vec4<f32>,
     backdrop: vec4<f32>,
+    radii: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> rx_frame: RxFrame;
 @group(0) @binding(1) var rx_content: texture_2d<f32>;
 @group(0) @binding(2) var linearSampler: sampler;
 @group(0) @binding(3) var rx_backdrop: texture_2d<f32>;
+@group(0) @binding(4) var rx_backdrop_blur: texture_2d<f32>;
+// Signed distance to the element's border box; `p` is relative to its centre.
+fn sdfBox(p: vec2<f32>, halfSize: vec2<f32>, radii: vec4<f32>, cornerShape: f32) -> f32 {
+    let side = select(vec2<f32>(radii.x, radii.w), vec2<f32>(radii.y, radii.z), p.x >= 0.0);
+    let r = min(select(side.x, side.y, p.y >= 0.0), min(halfSize.x, halfSize.y));
+    return corner_distance(abs(p) - halfSize + vec2<f32>(r), r, cornerShape);
+}
 fn sampleContent(uv: vec2<f32>) -> vec4<f32> {
     let p = uv * rx_frame.bounds.xy;
     let at = vec2<f32>(dot(rx_frame.fwd.xz, p), dot(rx_frame.fwd.yw, p)) + rx_frame.origin.xy;
     return textureSampleLevel(rx_content, linearSampler, at / rx_frame.origin.zw, 0.0);
 }
-fn sampleBackdrop(uv: vec2<f32>) -> vec4<f32> {
+fn rx_backdrop_uv(uv: vec2<f32>) -> vec2<f32> {
     let p = uv * rx_frame.bounds.xy;
     let layer_px = vec2<f32>(dot(rx_frame.fwd.xz, p), dot(rx_frame.fwd.yw, p)) + rx_frame.origin.xy;
-    let screen_px = layer_px + rx_frame.backdrop.xy;
-    return textureSampleLevel(rx_backdrop, linearSampler, screen_px / max(rx_frame.backdrop.zw, vec2<f32>(1.0)), 0.0);
+    return (layer_px + rx_frame.backdrop.xy) / max(rx_frame.backdrop.zw, vec2<f32>(1.0));
+}
+fn sampleBackdrop(uv: vec2<f32>) -> vec4<f32> {
+    return textureSampleLevel(rx_backdrop, linearSampler, rx_backdrop_uv(uv), 0.0);
+}
+// The backdrop under a wide blur (`backdropBlur` logical px).
+fn sampleBackdropBlur(uv: vec2<f32>) -> vec4<f32> {
+    return textureSampleLevel(rx_backdrop_blur, linearSampler, rx_backdrop_uv(uv), 0.0);
 }
 @vertex
 fn rx_vertex(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -62,12 +81,11 @@ fn rx_fragment(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let p = vec2<f32>(dot(rx_frame.inv.xz, d), dot(rx_frame.inv.yw, d));
     let size = rx_frame.bounds.xy;
     let extent = size * 0.5 + rx_frame.bounds.z;
-    let r = min(rx_frame.bounds.w, min(extent.x, extent.y));
-    let q = abs(p - size * 0.5) - extent + r;
-    let edge = (min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0))) - r) * rx_frame.time.y;
+    let edge = sdfBox(p - size * 0.5, extent, rx_frame.radii, rx_frame.bounds.w) * rx_frame.time.y;
     let rx_ptr = rx_frame.pointer.xy;
     let rx_ptr_uv = select(vec2<f32>(-1e6, -1e6), rx_ptr / max(size, vec2<f32>(1.0)), rx_ptr.x > -1e5);
-    let c = effect(EffectInput(p / size, p, size, rx_frame.time.x, rx_frame.time.y, rx_ptr, rx_ptr_uv, rx_frame.time.z, rx_frame.pointer.zw));
+    let rx_in = select(0.0, 1.0, all(rx_ptr >= vec2<f32>(0.0)) && all(rx_ptr <= size));
+    let c = effect(EffectInput(p / size, p, size, rx_frame.time.x, rx_frame.time.y, rx_ptr, rx_ptr_uv, rx_frame.time.z, rx_frame.pointer.zw, rx_in, rx_frame.radii, rx_frame.bounds.w));
     return clamp(c, vec4<f32>(0.0), vec4<f32>(1.0)) * clamp(0.5 - edge, 0.0, 1.0);
 }
 "#;
@@ -81,7 +99,7 @@ pub(crate) struct Frame {
     pub inv: [f32; 4],
     /// Box origin in the layer texture, and the texture's size.
     pub origin: [f32; 4],
-    /// Box size, margin, corner radius.
+    /// Box size, margin, corner-shape.
     pub bounds: [f32; 4],
     /// Seconds since the effect was attached, device pixels per logical pixel, pointerDown (0/1), reserved.
     pub time: [f32; 4],
@@ -89,6 +107,23 @@ pub(crate) struct Frame {
     pub pointer: [f32; 4],
     /// Layer origin in the screen backdrop texture (xy), and the backdrop texture's size (zw).
     pub backdrop: [f32; 4],
+    /// Corner radii in logical px: tl, tr, br, bl.
+    pub radii: [f32; 4],
+}
+
+/// What an effect's code reads besides its element, found by the names it uses.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Reads {
+    pub backdrop: bool,
+    pub backdrop_blur: bool,
+    pub pointer: bool,
+}
+
+impl Reads {
+    pub fn of(code: &str) -> Reads {
+        let backdrop_blur = code.contains("sampleBackdropBlur");
+        Reads { backdrop: code.contains("sampleBackdrop"), backdrop_blur, pointer: code.contains(".pointer") }
+    }
 }
 
 /// The module to compile for `code`: the application's source followed by the support code and
@@ -102,7 +137,7 @@ pub fn source(code: &str, fields: &[(String, String)], textures: &[String]) -> R
     if textures.len() > MAX_TEXTURES {
         return Err(format!("an effect can use at most {MAX_TEXTURES} textures"));
     }
-    let mut out = format!("{code}\n{SUPPORT}");
+    let mut out = format!("{code}\n{}{SUPPORT}", include_str!("corner.wgsl"));
     if !fields.is_empty() {
         out.push_str("struct Uniforms {\n");
         for (n, t) in fields {
@@ -111,10 +146,10 @@ pub fn source(code: &str, fields: &[(String, String)], textures: &[String]) -> R
             }
             out.push_str(&format!("    {n}: {t},\n"));
         }
-        out.push_str("}\n@group(0) @binding(4) var<uniform> u: Uniforms;\n");
+        out.push_str("}\n@group(0) @binding(5) var<uniform> u: Uniforms;\n");
     }
     for (i, n) in textures.iter().enumerate() {
-        out.push_str(&format!("@group(0) @binding({}) var {n}: texture_2d<f32>;\n", 5 + i));
+        out.push_str(&format!("@group(0) @binding({}) var {n}: texture_2d<f32>;\n", 6 + i));
     }
     Ok(out)
 }
@@ -127,20 +162,17 @@ pub struct EffectProgram {
     pipelines: Mutex<HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>>,
     pub uniform_bytes: u32,
     pub textures: usize,
-    /// True when the shader calls `sampleBackdrop(uv)` or opted into backdrop sampling.
-    pub reads_backdrop: bool,
-    /// True when the shader references `pointer`, `pointerUv`, or `pointerDown`.
-    pub reads_pointer: bool,
+    pub reads: Reads,
 }
 
 impl EffectProgram {
     /// `module` must have been compiled from [`source`] with the same uniforms and textures.
     /// Creates the first pipeline, so an error scope around the call sees every mistake.
     pub fn new(device: &wgpu::Device, module: wgpu::ShaderModule, uniform_bytes: u32, textures: usize) -> EffectProgram {
-        Self::new_with_flags(device, module, uniform_bytes, textures, false, false)
+        Self::with_reads(device, module, uniform_bytes, textures, Reads::default())
     }
 
-    pub fn new_with_flags(device: &wgpu::Device, module: wgpu::ShaderModule, uniform_bytes: u32, textures: usize, reads_backdrop: bool, reads_pointer: bool) -> EffectProgram {
+    pub fn with_reads(device: &wgpu::Device, module: wgpu::ShaderModule, uniform_bytes: u32, textures: usize, reads: Reads) -> EffectProgram {
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::FRAGMENT, ty, count: None };
         let uniform = wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None };
         let texture = wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false };
@@ -149,14 +181,15 @@ impl EffectProgram {
             entry(1, texture),
             entry(2, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
             entry(3, texture),
+            entry(4, texture),
         ];
         if uniform_bytes > 0 {
-            entries.push(entry(4, uniform));
+            entries.push(entry(5, uniform));
         }
-        entries.extend((0..textures as u32).map(|i| entry(5 + i, texture)));
+        entries.extend((0..textures as u32).map(|i| entry(6 + i, texture)));
         let bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("rendrix effect"), entries: &entries });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("rendrix effect"), bind_group_layouts: &[&bind_layout], push_constant_ranges: &[] });
-        let program = EffectProgram { device: device.clone(), module, bind_layout, layout, pipelines: Mutex::default(), uniform_bytes, textures, reads_backdrop, reads_pointer };
+        let program = EffectProgram { device: device.clone(), module, bind_layout, layout, pipelines: Mutex::default(), uniform_bytes, textures, reads };
         program.pipeline(wgpu::TextureFormat::Rgba8Unorm);
         program
     }
@@ -203,6 +236,8 @@ pub struct Effect {
     pub animate: bool,
     /// Logical pixels around the element's box that the effect may also draw on.
     pub margin: f32,
+    /// Blur of `sampleBackdropBlur`, in logical pixels.
+    pub backdrop_blur: f32,
 }
 
 impl std::fmt::Debug for Effect {
@@ -220,11 +255,16 @@ impl PartialEq for Effect {
 
 impl Effect {
     pub fn new(program: Arc<EffectProgram>, queue: &wgpu::Queue, uniforms: &[u8], textures: Vec<wgpu::TextureView>, animate: bool, margin: f32) -> Result<Effect, String> {
+        Self::with_backdrop_blur(program, queue, uniforms, textures, animate, margin, 14.0)
+    }
+
+    pub fn with_backdrop_blur(program: Arc<EffectProgram>, queue: &wgpu::Queue, uniforms: &[u8], textures: Vec<wgpu::TextureView>, animate: bool, margin: f32, backdrop_blur: f32) -> Result<Effect, String> {
         let buffer = (program.uniform_bytes > 0).then(|| {
             program.device.create_buffer(&wgpu::BufferDescriptor { label: Some("rendrix effect uniforms"), size: program.uniform_bytes as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false })
         });
         let margin = if margin.is_finite() { margin.clamp(0.0, 512.0) } else { 0.0 };
-        let e = Effect { program, uniforms: buffer, textures: Mutex::default(), revision: AtomicU64::new(0), started: Mutex::new(None), time: AtomicU32::new(0), animate, margin };
+        let backdrop_blur = if backdrop_blur.is_finite() { backdrop_blur.clamp(0.0, 128.0) } else { 0.0 };
+        let e = Effect { program, uniforms: buffer, textures: Mutex::default(), revision: AtomicU64::new(0), started: Mutex::new(None), time: AtomicU32::new(0), animate, margin, backdrop_blur };
         e.set_uniforms(queue, uniforms)?;
         e.set_textures(textures)?;
         Ok(e)
@@ -265,11 +305,15 @@ impl Effect {
     }
 
     pub fn reads_backdrop(&self) -> bool {
-        self.program.reads_backdrop
+        self.program.reads.backdrop
     }
 
     pub fn reads_pointer(&self) -> bool {
-        self.program.reads_pointer
+        self.program.reads.pointer
+    }
+
+    pub fn reads_backdrop_blur(&self) -> bool {
+        self.program.reads.backdrop_blur
     }
 
     /// Record the pass that turns `content` into `target`, both of `format`.
@@ -281,6 +325,7 @@ impl Effect {
         frame: &wgpu::Buffer,
         content: &wgpu::TextureView,
         backdrop: &wgpu::TextureView,
+        backdrop_blur: &wgpu::TextureView,
         sampler: &wgpu::Sampler,
         target: &wgpu::TextureView,
     ) {
@@ -292,11 +337,12 @@ impl Effect {
             wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(content) },
             wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(sampler) },
             wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(backdrop) },
+            wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(backdrop_blur) },
         ];
         if let Some(b) = &self.uniforms {
-            entries.push(wgpu::BindGroupEntry { binding: 4, resource: b.as_entire_binding() });
+            entries.push(wgpu::BindGroupEntry { binding: 5, resource: b.as_entire_binding() });
         }
-        entries.extend(textures.iter().enumerate().map(|(i, v)| wgpu::BindGroupEntry { binding: 5 + i as u32, resource: wgpu::BindingResource::TextureView(v) }));
+        entries.extend(textures.iter().enumerate().map(|(i, v)| wgpu::BindGroupEntry { binding: 6 + i as u32, resource: wgpu::BindingResource::TextureView(v) }));
         let bind = p.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("rendrix effect"), layout: &p.bind_layout, entries: &entries });
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("rendrix effect pass"),
@@ -314,6 +360,13 @@ impl Effect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn code_tells_what_it_reads() {
+        assert_eq!(Reads::of("fn effect(in: EffectInput) -> vec4f { return sampleContent(in.uv); }"), Reads::default());
+        let all = Reads::of("return sampleBackdropBlur(in.uv) + vec4f(in.pointerUv, 0.0, 0.0);");
+        assert_eq!(all, Reads { backdrop: true, backdrop_blur: true, pointer: true });
+    }
 
     #[test]
     fn names_cannot_smuggle_code_into_the_module() {

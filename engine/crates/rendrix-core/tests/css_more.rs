@@ -978,8 +978,8 @@ fn corner_shape_starting_style_spring_and_dialog_backdrop_work() {
     let sq = by_id(&e, "sq");
     assert_eq!(e.computed_value(sq, "corner-shape"), "squircle");
     assert!(
-        (e.style_of(sq).unwrap().corner_shape.0 - 2.0).abs() < 1e-4,
-        "squircle corner-shape resolves to exponent 2.0"
+        e.display_list().items.iter().any(|i| matches!(i, rendrix_gfx::Item::PushCornerShape(k) if (*k - 2.0).abs() < 1e-4)),
+        "PushCornerShape(2.0) emitted for squircle"
     );
 
     // `@starting-style` triggers transitions when `#panel` transitions from display:none -> display:block.

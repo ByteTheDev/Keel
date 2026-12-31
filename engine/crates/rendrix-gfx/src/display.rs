@@ -180,6 +180,8 @@ pub struct LayerInfo {
     /// Corner radii in logical pixels: top-left, top-right, bottom-right, bottom-left. They
     /// shape the area `backdrop` covers; other layers round with the first.
     pub radii: [f32; 4],
+    /// CSS `corner-shape` of the area `backdrop` covers and of effects (`None` = `round`).
+    pub corner_shape: Option<f32>,
     /// Group opacity applied once to the whole composited layer.
     pub opacity: f32,
     /// Filters applied to the layer's own content (before it is composited).
@@ -258,6 +260,10 @@ pub enum Item {
     /// flat-path filter stack for items emitted outside a layer.
     PushBackdrop(Vec<FilterOp>),
     PopBackdrop,
+    /// CSS `corner-shape` of the rounded rects, shadows and images up to `PopCornerShape`, as the
+    /// superellipse parameter: 1 round, 2 squircle, 0 bevel, -1 scoop.
+    PushCornerShape(f32),
+    PopCornerShape,
 }
 
 #[derive(Debug, Clone)]

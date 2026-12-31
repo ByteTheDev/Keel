@@ -52,7 +52,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     return o;
 }
 
-fn sd_rrect(p: vec2<f32>, half: vec2<f32>, r: vec4<f32>) -> f32 {
+fn sd_rrect(p: vec2<f32>, half: vec2<f32>, r: vec4<f32>, k: f32) -> f32 {
     var rr: f32;
     if (p.x < 0.0) {
         if (p.y < 0.0) { rr = r.x; } else { rr = r.w; }
@@ -60,7 +60,24 @@ fn sd_rrect(p: vec2<f32>, half: vec2<f32>, r: vec4<f32>) -> f32 {
         if (p.y < 0.0) { rr = r.y; } else { rr = r.z; }
     }
     let q = abs(p) - half + vec2<f32>(rr);
-    return min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0))) - rr;
+    return corner_distance(q, rr, k);
+}
+
+// The corner shape packed above the clip kind by `pack_corner_shape`; 0 means round.
+fn corner_shape(inst: Inst) -> f32 {
+    let code = floor(inst.clip_info.x * 0.5);
+    if (code < 0.5) { return 1.0; }
+    if (code < 511.5) { return -100.0; }
+    if (code > 3584.5) { return 100.0; }
+    return code / 256.0 - 8.0;
+}
+
+// Gaussian error function (Abramowitz & Stegun 7.1.27, error below 5e-4).
+fn erf(x: f32) -> f32 {
+    let a = abs(x);
+    let t = 1.0 + (0.278393 + (0.230389 + (0.000972 + 0.078108 * a) * a) * a) * a;
+    let t2 = t * t;
+    return sign(x) * (1.0 - 1.0 / (t2 * t2));
 }
 
 fn coverage(d: f32, aa: f32) -> f32 {
@@ -148,7 +165,7 @@ fn fs_main(v: VOut) -> @location(0) vec4<f32> {
     // Clip (screen space, device pixels): rounded rect, or the ellipse inscribed in
     // the clip rect for `clip-path: circle()` / `ellipse()`.
     var clip_cov = 1.0;
-    if (inst.clip_info.x > 0.5) {
+    if (inst.clip_info.x - 2.0 * floor(inst.clip_info.x * 0.5) > 0.5) {
         let ec = inst.clip.xy + inst.clip.zw * 0.5;
         let er = max(inst.clip.zw * 0.5, vec2<f32>(1e-4));
         let q = (v.pos.xy - ec) / er;
@@ -158,17 +175,18 @@ fn fs_main(v: VOut) -> @location(0) vec4<f32> {
         clip_cov = clamp(0.5 - ed, 0.0, 1.0);
     } else {
         let ch = inst.clip.zw * 0.5;
-        let cd = sd_rrect(v.pos.xy - (inst.clip.xy + ch), ch, vec4<f32>(inst.extra.z));
+        let cd = sd_rrect(v.pos.xy - (inst.clip.xy + ch), ch, vec4<f32>(inst.extra.z), 1.0);
         clip_cov = clamp(0.5 - cd, 0.0, 1.0);
     }
 
     let center = inst.rect.xy + inst.rect.zw * 0.5;
     let half = inst.rect.zw * 0.5;
+    let k = corner_shape(inst);
     var out = vec4<f32>(0.0);
 
     if (kind == 0u) {
         // Rounded rect: fill (solid or gradient) plus optional border.
-        let d_outer = sd_rrect(p - center, half, inst.radii);
+        let d_outer = sd_rrect(p - center, half, inst.radii, k);
         let cov_outer = coverage(d_outer, aa);
         var fill = premul(inst.c0);
         if (inst.xf1.w > 0.5) { fill = gradient(inst, p); }
@@ -178,7 +196,7 @@ fn fs_main(v: VOut) -> @location(0) vec4<f32> {
             let ioff = vec2<f32>((bw.w - bw.y) * 0.5, (bw.x - bw.z) * 0.5);
             let shrink = vec4<f32>(
                 (bw.x + bw.w) * 0.5, (bw.x + bw.y) * 0.5, (bw.z + bw.y) * 0.5, (bw.z + bw.w) * 0.5);
-            let d_inner = sd_rrect(p - center - ioff, ihalf, max(inst.radii - shrink, vec4<f32>(0.0)));
+            let d_inner = sd_rrect(p - center - ioff, ihalf, max(inst.radii - shrink, vec4<f32>(0.0)), k);
             let cov_inner = coverage(d_inner, aa);
             let d = p - center;
             // Distance past each side's inner edge. At a corner two weights are
@@ -234,24 +252,23 @@ fn fs_main(v: VOut) -> @location(0) vec4<f32> {
         }
     } else if (kind == 1u) {
         // Outer box shadow: soft falloff around the (offset, spread) rounded rect.
-        let d = sd_rrect(p - center, half, inst.radii);
-        let blur = max(inst.extra.x, aa);
-        var t = clamp(0.5 - d / blur, 0.0, 1.0);
-        t = t * t * (3.0 - 2.0 * t);
+        let d = sd_rrect(p - center, half, inst.radii, k);
+        // The blur radius is two standard deviations of the Gaussian.
+        let sigma = max(inst.extra.x * 0.5, aa * 0.5);
+        var t = clamp(0.5 - 0.5 * erf(d / (sigma * 1.41421356)), 0.0, 1.0);
         // Nothing under the box that casts it, or it would darken a translucent one.
         if (inst.border.z > 0.0 && inst.border.w > 0.0) {
             let hh = inst.border.zw * 0.5;
-            t = t * (1.0 - coverage(sd_rrect(p - inst.border.xy - hh, hh, inst.bcolor), aa));
+            t = t * (1.0 - coverage(sd_rrect(p - inst.border.xy - hh, hh, inst.bcolor, k), aa));
         }
         out = premul(inst.c0) * t;
     } else if (kind == 2u) {
         // Inset shadow: darkness inside the box, outside the offset "hole".
-        let d_box = sd_rrect(p - center, half, inst.radii);
+        let d_box = sd_rrect(p - center, half, inst.radii, k);
         let hc = inst.border.xy + inst.border.zw * 0.5;
-        let d_hole = sd_rrect(p - hc, inst.border.zw * 0.5, inst.bcolor);
-        let blur = max(inst.extra.x, aa);
-        var t = clamp(0.5 + d_hole / blur, 0.0, 1.0);
-        t = t * t * (3.0 - 2.0 * t);
+        let d_hole = sd_rrect(p - hc, inst.border.zw * 0.5, inst.bcolor, k);
+        let sigma = max(inst.extra.x * 0.5, aa * 0.5);
+        let t = clamp(0.5 + 0.5 * erf(d_hole / (sigma * 1.41421356)), 0.0, 1.0);
         out = premul(inst.c0) * t * coverage(d_box, aa);
     } else if (kind == 3u) {
         // Mask glyph: atlas holds premultiplied white; tint with the text color.
@@ -259,7 +276,7 @@ fn fs_main(v: VOut) -> @location(0) vec4<f32> {
         out = premul(inst.c0) * texel.a * inside;
     } else {
         // Image or colour glyph: premultiplied texel, rounded-rect masked, modulated by opacity.
-        let d = sd_rrect(p - center, half, inst.radii);
+        let d = sd_rrect(p - center, half, inst.radii, k);
         out = vec4<f32>(texel.rgb, max(texel.a, inst.extra.y)) * inst.c0.a * coverage(d, aa);
     }
     // Pointwise `filter` factors (exact for brightness/grayscale; blur is expanded into

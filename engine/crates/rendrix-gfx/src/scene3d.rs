@@ -271,6 +271,9 @@ pub struct Material {
     /// Optical thickness for refraction distortion & Beer-Lambert absorption.
     pub thickness: f32,
     pub attenuation_color: [f32; 3],
+    /// Fresnel rim glow added on top of the lighting; `rim_power` 0 turns it off.
+    pub rim_color: [f32; 3],
+    pub rim_power: f32,
     /// Optional registered custom WGSL fragment shader id.
     pub shader_id: Option<u32>,
     /// Up to 4 `vec4<f32>` user uniforms passed to custom WGSL shaders.
@@ -306,6 +309,8 @@ impl Default for Material {
             ior: 1.5,
             thickness: 0.5,
             attenuation_color: [1.0, 1.0, 1.0],
+            rim_color: [0.0; 3],
+            rim_power: 0.0,
             shader_id: None,
             shader_uniforms: [[0.0; 4]; 4],
             alpha_mode: AlphaMode::Opaque,
@@ -1707,6 +1712,106 @@ pub fn build_capsule(radius: f32, length: f32, cap_segs: usize, radial_segs: usi
     (verts, idx)
 }
 
+/// Parametric (p, q) torus knot sculpture mesh with continuous parallel-transport (Bishop) frame.
+pub fn build_torus_knot(p: f32, q: f32, radius: f32, tube: f32, segs: usize, radial: usize) -> (Vec<Vertex3>, Vec<u32>) {
+    let segs = segs.clamp(32, 256);
+    let radial = radial.clamp(8, 48);
+    let eval = |t: f32| -> Vec3 {
+        let pt = p * t;
+        let qt = q * t;
+        let r = radius * (0.5 * (2.0 + qt.cos()));
+        Vec3::new(r * pt.cos(), r * pt.sin(), radius * 0.5 * qt.sin())
+    };
+    // Build a smooth closed-loop Bishop frame via parallel transport so there are zero Frenet flips.
+    let mut centers = Vec::with_capacity(segs + 1);
+    let mut tangents = Vec::with_capacity(segs + 1);
+    let mut normals = Vec::with_capacity(segs + 1);
+    for i in 0..=segs {
+        let t = (i as f32 / segs as f32) * std::f32::consts::TAU;
+        let c = eval(t);
+        let p_prev = eval(t - 0.0015);
+        let p_next = eval(t + 0.0015);
+        let tan = (p_next - p_prev).normalize_or_zero();
+        centers.push(c);
+        tangents.push(tan);
+    }
+    let t0 = tangents[0];
+    let seed = if t0.y.abs() > 0.9 { Vec3::X } else { Vec3::Y };
+    let n0 = seed.cross(t0).normalize_or_zero();
+    normals.push(n0);
+    for i in 1..=segs {
+        let prev_n = normals[i - 1];
+        let ti = tangents[i];
+        let proj = prev_n - ti * prev_n.dot(ti);
+        normals.push(proj.normalize_or_zero());
+    }
+    // Unwind any closed-loop holonomy twist linearly along the curve so the seam closes seamlessly.
+    let b0 = t0.cross(n0).normalize_or_zero();
+    let n_end = normals[segs];
+    let twist = n_end.dot(b0).atan2(n_end.dot(n0));
+
+    let mut verts = Vec::with_capacity((segs + 1) * (radial + 1));
+    let mut idx = Vec::with_capacity(segs * radial * 6);
+    for i in 0..=segs {
+        let u = i as f32 / segs as f32;
+        let p0 = centers[i];
+        let tangent = tangents[i];
+        let base_n = normals[i];
+        let base_b = tangent.cross(base_n).normalize_or_zero();
+        let corr = -u * twist;
+        let (cc, cs) = (corr.cos(), corr.sin());
+        let normal_f = (base_n * cc + base_b * cs).normalize_or_zero();
+        let binormal = tangent.cross(normal_f).normalize_or_zero();
+        for j in 0..=radial {
+            let v = j as f32 / radial as f32;
+            let phi = v * std::f32::consts::TAU;
+            let dir = (normal_f * phi.cos() + binormal * phi.sin()).normalize_or_zero();
+            let pos = p0 + dir * tube;
+            verts.push(Vertex3::basic([pos.x, pos.y, pos.z], [dir.x, dir.y, dir.z], [u * 6.0, v]));
+        }
+    }
+    let stride = radial + 1;
+    for i in 0..segs {
+        for j in 0..radial {
+            let a = (i * stride + j) as u32;
+            let b = ((i + 1) * stride + j) as u32;
+            let c = ((i + 1) * stride + j + 1) as u32;
+            let d = (i * stride + j + 1) as u32;
+            idx.extend_from_slice(&[a, b, d, b, c, d]);
+        }
+    }
+    (verts, idx)
+}
+
+/// Faceted icosahedron (radius 0.5) with crisp per-face normals.
+pub fn build_icosahedron() -> (Vec<Vertex3>, Vec<u32>) {
+    let t = (1.0 + 5.0f32.sqrt()) * 0.5;
+    let raw = [
+        [-1.0, t, 0.0], [1.0, t, 0.0], [-1.0, -t, 0.0], [1.0, -t, 0.0],
+        [0.0, -1.0, t], [0.0, 1.0, t], [0.0, -1.0, -t], [0.0, 1.0, -t],
+        [t, 0.0, -1.0], [t, 0.0, 1.0], [-t, 0.0, -1.0], [-t, 0.0, 1.0],
+    ];
+    let p: Vec<Vec3> = raw.iter().map(|v| Vec3::from(*v).normalize() * 0.5).collect();
+    let faces = [
+        [0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11],
+        [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8],
+        [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9],
+        [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1],
+    ];
+    let mut verts = Vec::with_capacity(60);
+    let mut idx = Vec::with_capacity(60);
+    for [ia, ib, ic] in faces {
+        let (a, b, c) = (p[ia], p[ib], p[ic]);
+        let n = (b - a).cross(c - a).normalize_or_zero();
+        let base = verts.len() as u32;
+        verts.push(Vertex3::basic([a.x, a.y, a.z], [n.x, n.y, n.z], [0.0, 0.0]));
+        verts.push(Vertex3::basic([b.x, b.y, b.z], [n.x, n.y, n.z], [1.0, 0.0]));
+        verts.push(Vertex3::basic([c.x, c.y, c.z], [n.x, n.y, n.z], [0.5, 1.0]));
+        idx.extend_from_slice(&[base, base + 1, base + 2]);
+    }
+    (verts, idx)
+}
+
 /// Geodesic icosphere of radius 0.5 with `subdivisions` (0..=4).
 pub fn build_icosphere(subdivisions: u32) -> (Vec<Vertex3>, Vec<u32>) {
     let sub = subdivisions.min(4);
@@ -1813,6 +1918,12 @@ struct Desc {
     fog: Option<serde_json::Value>,
     #[serde(default)]
     post: Option<serde_json::Value>,
+    /// Shorthand for `environment.intensity`.
+    #[serde(rename = "envIntensity", default)]
+    env_intensity: Option<f32>,
+    /// Shorthand for `post.toneMapping`.
+    #[serde(default)]
+    tonemap: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -1989,6 +2100,11 @@ struct GeoDesc {
     length: Option<f32>,
     #[serde(default)]
     subdivisions: Option<u32>,
+    /// Torus-knot winding numbers.
+    #[serde(default)]
+    p: Option<f32>,
+    #[serde(default)]
+    q: Option<f32>,
 }
 
 impl Default for GeoDesc {
@@ -2012,6 +2128,8 @@ impl Default for GeoDesc {
             height: None,
             length: None,
             subdivisions: None,
+            p: None,
+            q: None,
         }
     }
 }
@@ -2056,6 +2174,10 @@ struct MatDesc {
     thickness: f32,
     #[serde(rename = "attenuationColor", default)]
     attenuation_color: Option<serde_json::Value>,
+    #[serde(rename = "rimColor", default)]
+    rim_color: Option<serde_json::Value>,
+    #[serde(rename = "rimPower", default)]
+    rim_power: Option<f32>,
     #[serde(rename = "shaderId", default)]
     shader_id: Option<u32>,
     #[serde(rename = "shaderUniforms", default)]
@@ -2101,6 +2223,8 @@ impl Default for MatDesc {
             ior: d_ior(),
             thickness: d_thickness(),
             attenuation_color: None,
+            rim_color: None,
+            rim_power: None,
             shader_id: None,
             shader_uniforms: None,
             alpha_mode: None,
@@ -2384,6 +2508,12 @@ fn parse_material_desc(tag: &str, mat: &MatDesc) -> Result<Material, String> {
         ior: if mat.ior.is_finite() { mat.ior.clamp(1.0, 2.5) } else { 1.5 },
         thickness: if mat.thickness.is_finite() { mat.thickness.clamp(0.0, 10.0) } else { 0.5 },
         attenuation_color: parse_rgb_hdr(&format!("{tag}.material.attenuationColor"), mat.attenuation_color.as_ref(), [1.0, 1.0, 1.0])?,
+        rim_color: parse_rgb_hdr(&format!("{tag}.material.rimColor"), mat.rim_color.as_ref(), [0.0; 3])?,
+        rim_power: match mat.rim_power {
+            Some(p) if p.is_finite() => p.clamp(0.0, 32.0),
+            _ if mat.rim_color.is_some() => 3.0,
+            _ => 0.0,
+        },
         shader_id: mat.shader_id,
         shader_uniforms,
         alpha_mode,
@@ -2502,6 +2632,29 @@ fn parse_mesh_desc(tag: &str, m: &MeshDesc) -> Result<Mesh, String> {
                 }
                 Geometry::Capsule
             }
+        }
+        "torusknot" | "torus-knot" | "knot" => {
+            if !sz.is_empty() {
+                let s0 = at(0, 1.0);
+                size_scale = [s0, s0, s0];
+            }
+            let (verts, indices) = build_torus_knot(
+                m.geo.p.unwrap_or(2.0),
+                m.geo.q.unwrap_or(3.0),
+                m.geo.radius.unwrap_or(0.55).max(0.05),
+                m.geo.tube.unwrap_or(0.14).max(0.01),
+                m.geo.segments.unwrap_or(144),
+                m.geo.rings.unwrap_or(20),
+            );
+            make_tris(verts, indices)
+        }
+        "icosahedron" => {
+            if !sz.is_empty() {
+                let d = at(0, 0.5) * 2.0;
+                size_scale = [d, d, d];
+            }
+            let (verts, indices) = build_icosahedron();
+            make_tris(verts, indices)
         }
         "icosphere" => {
             if let Some(sub) = m.geo.subdivisions {
@@ -2977,9 +3130,17 @@ impl Scene {
             desc.background.as_ref().or(desc.clear_color.as_ref()),
             [0.0, 0.0, 0.0, 0.0],
         )?;
-        let environment = parse_environment(desc.environment.as_ref())?;
+        let mut environment = parse_environment(desc.environment.as_ref())?;
+        if let Some(i) = desc.env_intensity.filter(|i| i.is_finite()) {
+            environment.intensity = i.max(0.0);
+        }
         let fog = parse_fog(desc.fog.as_ref())?;
-        let post = parse_post(desc.post.as_ref())?;
+        let mut post = parse_post(desc.post.as_ref())?;
+        if let Some(tm) = &desc.tonemap {
+            let named = parse_post(Some(&serde_json::json!({ "toneMapping": tm })))?;
+            post.tone_mapping = named.tone_mapping;
+            post.srgb |= named.srgb;
+        }
 
         Ok(Scene {
             camera,
