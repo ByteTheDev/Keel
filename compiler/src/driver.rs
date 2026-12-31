@@ -530,6 +530,17 @@ fn link_program(inputs: &[std::path::PathBuf], link: &Link, out: &std::path::Pat
         }
     }
     dirs.dedup();
+    // Windows has no rpath: the engine's DLLs have to sit beside the executable.
+    if cfg!(windows) {
+        for lib in ["keel_frontend", "keel_native"] {
+            let file = library_file(lib);
+            let Some(dll) = dirs.iter().map(|dir| dir.join(&file)).find(|p| link.libs.iter().any(|l| l == lib) && p.is_file()) else {
+                continue;
+            };
+            let beside = out.with_file_name(&file);
+            std::fs::copy(&dll, &beside).map_err(|e| format!("cannot copy {file} to {}: {e}", beside.display()))?;
+        }
+    }
     for dir in dirs {
         args.push(format!("-L{}", dir.display()));
         if cfg!(any(target_os = "macos", target_os = "linux")) {
@@ -629,6 +640,11 @@ fn native_library_dir(name: &str, package: &str) -> Result<std::path::PathBuf, S
     if release {
         cmd.arg("--release");
     }
+    // Keel links with a MinGW compiler, which cannot use what Rust's default MSVC target produces.
+    let triple = cfg!(windows).then(|| format!("{}-pc-windows-gnu", std::env::consts::ARCH));
+    if let Some(triple) = &triple {
+        cmd.args(["--target", triple]);
+    }
     let output = cmd.output().map_err(|e| format!("cannot build {package}: {e}"))?;
     if !output.status.success() {
         return Err(format!("{package} build failed:\n{}", String::from_utf8_lossy(&output.stderr)));
@@ -636,6 +652,10 @@ fn native_library_dir(name: &str, package: &str) -> Result<std::path::PathBuf, S
     let target = std::env::var_os("CARGO_TARGET_DIR").map(std::path::PathBuf::from).unwrap_or_else(|| engine.join("target"));
     let target = if target.is_absolute() { target } else { engine.join(target) };
     let profile_dir = if release { "release" } else { "debug" };
+    let target = match triple {
+        Some(triple) => target.join(triple),
+        None => target,
+    };
     std::fs::canonicalize(target.join(profile_dir)).map_err(|e| format!("{package} library directory: {e}"))
 }
 

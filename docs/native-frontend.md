@@ -117,6 +117,9 @@ dev.read(data, 0, mut out)?                       // or read_async, then ready /
 
 ## Windows, desktop services and media
 
+On Windows, building the engine from a checkout needs `rustup target add x86_64-pc-windows-gnu`
+(Keel links with MinGW), and each program gets the engine DLLs copied beside it.
+
 - **Window:** `title`, `resize`, `min_size`, `max_size`, `position`, `center`, `fullscreen`,
   `minimize`, `maximize`, `unmaximize`, `focus`, `always_on_top`, `decorations`, `resizable`,
   `click_through`, `badge`, `progress`, `request_close`, `info`, `monitors`.
