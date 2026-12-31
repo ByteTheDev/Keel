@@ -509,6 +509,7 @@ fn copy_property(dst: &mut ComputedStyle, src: &ComputedStyle, name: &str) -> bo
         "border-top-right-radius" => { dst.border_radius[1] = src.border_radius[1]; true }
         "border-bottom-right-radius" => { dst.border_radius[2] = src.border_radius[2]; true }
         "border-bottom-left-radius" => { dst.border_radius[3] = src.border_radius[3]; true }
+        "corner-shape" => cp!(corner_shape),
         "font" => cp!(font_style, font_weight, font_size, line_height, font_family),
         "grid-column-start" => { dst.grid_column.0 = src.grid_column.0; true }
         "grid-column-end" => { dst.grid_column.1 = src.grid_column.1; true }
@@ -1040,6 +1041,9 @@ fn apply_inner(
                 _ => 3,
             };
             st.border_radius[i] = non_negative(parse_length(split_ws(v).first()?, cx)?)?;
+        }
+        "corner-shape" => {
+            st.corner_shape = CornerShape::parse(v)?;
         }
         "outline" => {
             let (mut w, mut c) = (None, None);
@@ -3521,6 +3525,7 @@ fn parse_spring(inner: &str) -> Option<TimingKind> {
         "snappy" => return Some(TimingKind::Spring { stiffness: 380.0, damping: 28.0, mass: 1.0, velocity: 0.0 }),
         "bouncy" => return Some(TimingKind::Spring { stiffness: 260.0, damping: 14.0, mass: 1.0, velocity: 0.0 }),
         "gentle" => return Some(TimingKind::Spring { stiffness: 120.0, damping: 18.0, mass: 1.0, velocity: 0.0 }),
+        "wobbly" => return Some(TimingKind::Spring { stiffness: 220.0, damping: 9.0, mass: 1.0, velocity: 0.0 }),
         "stiff" => return Some(TimingKind::Spring { stiffness: 500.0, damping: 32.0, mass: 1.0, velocity: 0.0 }),
         _ => {}
     }

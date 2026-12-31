@@ -12,6 +12,9 @@ pub enum ElementState {
     FocusWithin,
     Disabled,
     Checked,
+    Open,
+    PopoverOpen,
+    Modal,
 }
 
 pub trait SelectorElement: Sized + Clone {
@@ -97,6 +100,9 @@ pub enum PseudoClass {
     Disabled,
     Enabled,
     Checked,
+    Open,
+    PopoverOpen,
+    Modal,
     Root,
     Empty,
     FirstChild,
@@ -119,6 +125,7 @@ pub enum PseudoClass {
 pub enum PseudoElement {
     Before,
     After,
+    Backdrop,
     Placeholder,
     Selection,
     Other,
@@ -433,6 +440,9 @@ fn pseudo_matches<E: SelectorElement>(p: &PseudoClass, el: &E) -> bool {
             matches!(el.tag(), "button" | "input" | "select" | "textarea") && !el.has_state(ElementState::Disabled)
         }
         PseudoClass::Checked => el.has_state(ElementState::Checked),
+        PseudoClass::Open => el.has_state(ElementState::Open),
+        PseudoClass::PopoverOpen => el.has_state(ElementState::PopoverOpen),
+        PseudoClass::Modal => el.has_state(ElementState::Modal),
         PseudoClass::Root => el.is_root(),
         PseudoClass::Empty => el.is_empty(),
         PseudoClass::FirstChild => el.prev_sibling_element().is_none(),
@@ -620,6 +630,7 @@ fn parse_compound(chars: &[char], mut i: usize) -> Option<CompoundParse> {
                     pe = Some(match name.as_str() {
                         "before" => PseudoElement::Before,
                         "after" => PseudoElement::After,
+                        "backdrop" => PseudoElement::Backdrop,
                         "placeholder" => PseudoElement::Placeholder,
                         "selection" => PseudoElement::Selection,
                         _ => PseudoElement::Other,
@@ -636,6 +647,9 @@ fn parse_compound(chars: &[char], mut i: usize) -> Option<CompoundParse> {
                     ("disabled", None) => PseudoClass::Disabled,
                     ("enabled", None) => PseudoClass::Enabled,
                     ("checked", None) => PseudoClass::Checked,
+                    ("open", None) => PseudoClass::Open,
+                    ("popover-open", None) => PseudoClass::PopoverOpen,
+                    ("modal", None) => PseudoClass::Modal,
                     ("root", None) => PseudoClass::Root,
                     ("empty", None) => PseudoClass::Empty,
                     ("first-child", None) => PseudoClass::FirstChild,

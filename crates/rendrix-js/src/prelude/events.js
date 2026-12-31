@@ -126,6 +126,9 @@ class PromiseRejectionEvent extends Event {
 class ProgressEvent extends Event {
   constructor(type, init = {}) { super(type, init); this.loaded = init.loaded || 0; this.total = init.total || 0; this.lengthComputable = !!init.lengthComputable; }
 }
+class ToggleEvent extends Event {
+  constructor(type, init = {}) { super(type, init); this.oldState = init.oldState || 'closed'; this.newState = init.newState || 'closed'; }
+}
 
 // QuickJS stacks omit the "Name: message" header; add it.
 function errorText(err) {
@@ -252,7 +255,7 @@ const ON_EVENTS = ['click', 'dblclick', 'mousedown', 'mouseup', 'mousemove', 'mo
   'keydown', 'keyup', 'keypress', 'input', 'change', 'submit', 'reset', 'focus', 'blur', 'focusin', 'focusout', 'wheel', 'scroll',
   'load', 'error', 'abort', 'resize', 'select', 'invalid', 'drag', 'drop', 'touchstart', 'touchend', 'touchmove', 'animationend', 'transitionend',
   'beforeunload', 'unload', 'hashchange', 'popstate', 'message', 'visibilitychange', 'readystatechange',
-  'progress', 'loadstart', 'loadend', 'timeout'];
+  'progress', 'loadstart', 'loadend', 'timeout', 'toggle', 'beforetoggle', 'close', 'cancel'];
 for (const type of ON_EVENTS) {
   Object.defineProperty(EventTarget.prototype, 'on' + type, {
     configurable: true,
