@@ -36,7 +36,7 @@ drop_path_line() {
 uninstall() {
   [ -f "${home:?}/bin/keel" ] || die "Keel is not installed in $home"
   rm -f "${home:?}/bin/keel"
-  rm -rf "${home:?}/share/keel"
+  rm -rf "${home:?}/lib" "${home:?}/share/keel"
   # only directories that are now empty
   rmdir "${home:?}/share" "${home:?}/bin" "${home:?}" 2>/dev/null || true
   drop_path_line "$(profile)"
@@ -78,8 +78,9 @@ install() {
   [ -n "$want" ] && [ "$(sha256 "$tmp/$name")" = "$want" ] || die "checksum mismatch for $name; nothing was installed"
 
   tar -xzf "$tmp/$name" -C "$tmp"
-  mkdir -p "$home/bin" "$home/share/keel"
+  mkdir -p "$home/bin" "$home/lib" "$home/share/keel"
   cp -R "$tmp/keel/share/keel/." "$home/share/keel/"
+  if [ -d "$tmp/keel/lib" ]; then cp -R "$tmp/keel/lib/." "$home/lib/" 2>/dev/null || true; fi
   # a new file, then a rename: a running keel keeps working
   cp "$tmp/keel/bin/keel" "$home/bin/keel.new"
   chmod 755 "$home/bin/keel.new"

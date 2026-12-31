@@ -1,0 +1,31 @@
+[package]
+name = "rendrix-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+rendrix-core.workspace = true
+rendrix-dom.workspace = true
+rendrix-css.workspace = true
+rendrix-gfx.workspace = true
+rendrix-layout.workspace = true
+rendrix-media.workspace = true
+bytemuck.workspace = true
+serde_json.workspace = true
+wgpu.workspace = true
+pollster.workspace = true
+accesskit = "0.25"
+# `pattern` attributes of form fields.
+regex-lite = "0.1"
+# Media elements play http(s) sources.
+ureq = { version = "2", default-features = false, features = ["tls"] }
+
+# Audio output: cpal covers Windows (WASAPI), macOS (CoreAudio) and Linux (ALSA). Video decoding is
+# OpenH264, built from its C source. File dialogs use the system's own.
+[target.'cfg(any(windows, target_os = "macos", target_os = "linux"))'.dependencies]
+rendrix-media = { workspace = true, features = ["device", "h264"] }
+rfd = "0.18"

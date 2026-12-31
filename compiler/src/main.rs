@@ -17,8 +17,7 @@ const USAGE: &str = "usage: keel <command> [path] [flags]
   audit [path] [--json]      list every unsafe block, extern fn and +unsafe function
   iface [path] [--check]     write x.kli interface files (--check: exit 1 if any is stale)
   emit-c [path] [--test]     print the generated C
-  app <command> [dir]        apps with a Rendrix front end: new, dev, run, build, package,
-                             check, setup, doctor (`keel app help`)
+  app <command> [dir]        native apps: new, run, build, test, check, render, package
   lsp [project]              serve editor requests over standard I/O
   pkg add|update|remove|list|verify   vendor packages from a directory or git
   guide [module|list]        show the agent guide or a standard module API
@@ -335,12 +334,6 @@ fn main() {
             build(path, &a, &driver::exe_path(&out));
         }
         "run" => {
-            // an app (a project with ui/rendrix.json) runs with its Rendrix front end
-            if std::path::Path::new(path).is_dir() && app::is_app(path) {
-                let mut rest = vec!["run".to_string()];
-                rest.extend(a.pos.iter().cloned());
-                app::main(&rest)
-            }
             let exe = temp_exe(path);
             build(path, &a, &exe);
             run_exe(&exe, &a.pos[1..])

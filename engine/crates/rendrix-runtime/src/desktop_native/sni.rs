@@ -5,7 +5,7 @@ use super::*;
 use ksni::blocking::{Handle, TrayMethods};
 use ksni::menu::{CheckmarkItem, StandardItem, SubMenu};
 use ksni::MenuItem;
-use rendrix_js::desktop::{find_menu_item, TrayMenuItem};
+use rendrix_host::desktop::{find_menu_item, TrayMenuItem};
 
 struct Item {
     spec: TraySpec,

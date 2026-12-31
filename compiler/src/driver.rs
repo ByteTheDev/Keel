@@ -19,6 +19,7 @@ pub const STD_FILES: &[(&str, &str)] = &[
     ("http", include_str!("../std/http.kl")),
     ("db", include_str!("../std/db.kl")),
     ("ui", include_str!("../std/ui.kl")),
+    ("frontend", include_str!("../std/frontend.kl")),
 ];
 
 /// One user source file.
@@ -45,12 +46,13 @@ fn standard_modules(inputs: &[Input]) -> std::collections::HashSet<&str> {
             match name {
                 "Conn" | "Listener" => { needed.insert("tcp"); }
                 "Db" => { needed.insert("db"); }
-                "os" | "fs" | "time" | "fmt" | "json" | "tcp" | "http" | "db" | "ui" => { needed.insert(name); }
+                "os" | "fs" | "time" | "fmt" | "json" | "tcp" | "http" | "db" | "ui" | "frontend" => { needed.insert(name); }
                 _ => {}
             }
         }
     }
     // Dependencies of the embedded sources, in reverse topological order.
+    if needed.contains("frontend") { needed.insert("json"); }
     if needed.contains("ui") { needed.extend(["os", "http", "json"]); }
     if needed.contains("http") { needed.insert("tcp"); }
     if needed.contains("json") { needed.insert("fmt"); }
@@ -515,6 +517,15 @@ fn compile_units(path: &str, units: &[Unit], link: &Link, out: &std::path::Path)
 fn link_program(inputs: &[std::path::PathBuf], link: &Link, out: &std::path::Path, size: bool) -> Result<(), String> {
     let rt = runtime_dir(size)?;
     let mut args = cflags(size);
+    if link.libs.iter().any(|lib| lib == "keel_frontend") {
+        let dir = frontend_library_dir()?;
+        args.push(format!("-L{}", dir.display()));
+        if cfg!(any(target_os = "macos", target_os = "linux")) {
+            let adjacent = if cfg!(target_os = "macos") { "@loader_path" } else { "$ORIGIN" };
+            args.extend(["-Xlinker".into(), "-rpath".into(), "-Xlinker".into(), adjacent.into()]);
+            args.extend(["-Xlinker".into(), "-rpath".into(), "-Xlinker".into(), dir.display().to_string()]);
+        }
+    }
     if cfg!(target_vendor = "apple") {
         args.push("-Wl,-dead_strip".into());
     } else if cfg!(any(target_os = "linux", windows)) {
@@ -555,13 +566,61 @@ fn link_program(inputs: &[std::path::PathBuf], link: &Link, out: &std::path::Pat
         args.push("-lsqlite3".into());
     }
     if cfg!(windows) {
-        // self-contained executables with the same 8 MB main stack as Linux
-        args.extend(["-lws2_32", "-static", "-Wl,--stack,8388608"].iter().map(|s| s.to_string()));
+        // self-contained executables with the same 8 MB main stack as Linux; dynamic frontend DLLs
+        // cannot be statically linked into the C executable.
+        let uses_frontend = link.libs.iter().any(|lib| lib == "keel_frontend");
+        if uses_frontend {
+            args.extend(["-lws2_32", "-Wl,--stack,8388608"].iter().map(|s| s.to_string()));
+        } else {
+            args.extend(["-lws2_32", "-static", "-Wl,--stack,8388608"].iter().map(|s| s.to_string()));
+        }
         if std::env::var("KEEL_SANITIZE").is_err() && !c_compiler().contains("clang") {
             args.push("-s".into());
         }
     }
     run_cc(&args)
+}
+
+/// Locate a supplied or installed frontend library, or build the in-tree engine on demand.
+/// Ordinary Keel programs never call this, so they don't pay for the graphics toolchain.
+pub fn frontend_library_dir() -> Result<std::path::PathBuf, String> {
+    let lib_file = if cfg!(target_os = "macos") {
+        "libkeel_frontend.dylib"
+    } else if cfg!(windows) {
+        "keel_frontend.dll"
+    } else {
+        "libkeel_frontend.so"
+    };
+    if let Some(path) = std::env::var_os("KEEL_FRONTEND_LIB_DIR") {
+        return std::fs::canonicalize(&path).map_err(|e| format!("KEEL_FRONTEND_LIB_DIR: {e}"));
+    }
+    if let Some(installed) = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.canonicalize().ok())
+        .and_then(|e| Some(e.parent()?.parent()?.join("lib")))
+    {
+        if installed.join(lib_file).is_file() {
+            return Ok(installed);
+        }
+    }
+    let engine = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("engine");
+    if !engine.join("Cargo.toml").is_file() {
+        return Err("native frontend library not found; set KEEL_FRONTEND_LIB_DIR to its directory".into());
+    }
+    let release = std::env::var("KEEL_FRONTEND_PROFILE").is_ok_and(|v| v == "release");
+    let mut cmd = std::process::Command::new("cargo");
+    cmd.current_dir(&engine).args(["build", "--quiet", "-p", "keel-frontend", "--lib"]);
+    if release {
+        cmd.arg("--release");
+    }
+    let output = cmd.output().map_err(|e| format!("cannot build native frontend: {e}"))?;
+    if !output.status.success() {
+        return Err(format!("native frontend build failed:\n{}", String::from_utf8_lossy(&output.stderr)));
+    }
+    let target = std::env::var_os("CARGO_TARGET_DIR").map(std::path::PathBuf::from).unwrap_or_else(|| engine.join("target"));
+    let target = if target.is_absolute() { target } else { engine.join(target) };
+    let profile_dir = if release { "release" } else { "debug" };
+    std::fs::canonicalize(target.join(profile_dir)).map_err(|e| format!("native frontend library directory: {e}"))
 }
 
 /// Everything but the generated C that identifies a program's cached native code.

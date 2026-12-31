@@ -1,0 +1,17 @@
+test "next count advances" {
+  assert next_count(0) == 1
+  assert next_count(41) == 42
+}
+
+test "next count handles negatives" {
+  assert next_count(-1) == 0
+}
+
+test "native view builder keeps child text and listener" {
+  button := frontend.element("button")
+  button.on("click", u32(1))
+  button.child(frontend.text("Count"))
+  assert button.data.get("tag").unwrap().text().unwrap() == "button"
+  assert button.data.get("kids").unwrap().len() == 1
+  assert button.data.get("on").unwrap().len() == 1
+}

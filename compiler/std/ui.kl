@@ -1,6 +1,4 @@
-// The backend of a Rendrix front end. `keel app` builds the project's ui/ folder with Rendrix,
-// starts this program with KEEL_PORT set and opens the window; the front end calls the
-// handler over HTTP on 127.0.0.1 (ui/src/keel.ts).
+// Helpers for serving a local HTTP API from a Keel program.
 
 // The port the front end calls: KEEL_PORT, else 7070.
 fn port() i64 +io {

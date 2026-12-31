@@ -1,0 +1,10 @@
+test "backend applies add and clear operations" {
+  items := Vec<Str>.new()
+  s1 := apply_op(mut items, NoteCmd{op: "add", text: "  hello keel  "})
+  assert s1 == "Saved 1 notes"
+  assert items.len() == 1
+  assert items[0] == "hello keel"
+  s2 := apply_op(mut items, NoteCmd{op: "clear", text: ""})
+  assert s2 == "Cleared all notes"
+  assert items.len() == 0
+}

@@ -1,0 +1,34 @@
+// Native Keel counter example using the typed frontend API and Liquid Glass shader preset.
+fn render(count i64) frontend.Node {
+  root := frontend.div()
+  root.class("shell")
+  card := frontend.div()
+  card.class("card")
+  glass := frontend.liquid_glass()
+  glass.blur(16.0)
+  card.shader(glass)
+  card.child(frontend.h1("Keel Native Counter"))
+  card.child(frontend.p("Zero JavaScript · Native Rendrix GPU Engine"))
+  card.child(frontend.button("Count: {count}", u32(1)))
+  root.child(card)
+  root
+}
+
+fn main() !Error {
+  css := "body \{ margin: 0; background: #0f172a; color: #f8fafc; font-family: system-ui, sans-serif; } .shell \{ display: flex; align-items: center; justify-content: center; width: 100vw; height: 100vh; } .card \{ padding: 32px; border-radius: 22px; corner-shape: squircle; border: 1px solid rgba(255,255,255,0.16); display: flex; flex-direction: column; gap: 14px; } button \{ font-size: 18px; font-weight: 600; padding: 12px 20px; border-radius: 12px; border: 0; background: #38bdf8; color: #0f172a; cursor: pointer; }"
+  win := frontend.window("Keel Counter", css, 480, 300)?
+  count := 0
+  while true {
+    match win.step()? {
+      Quit => break
+      Draw => win.show(render(count))?
+      Event(ev) => {
+        if ev.handler == 1 {
+          count += 1
+          win.title("Keel Counter ({count})")?
+        }
+      }
+    }
+  }
+  win.close()?
+}

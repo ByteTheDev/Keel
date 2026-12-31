@@ -1,0 +1,81 @@
+[
+  {
+    "type": "wait",
+    "ms": 2500
+  },
+  {
+    "type": "expect_no_errors"
+  },
+  {
+    "type": "expect_text",
+    "selector": "#status",
+    "contains": "ready"
+  },
+  {
+    "type": "screenshot",
+    "path": "showcase-hero.png"
+  },
+  {
+    "type": "click",
+    "selector": "[data-env=cyber]"
+  },
+  {
+    "type": "wait",
+    "ms": 300
+  },
+  {
+    "type": "expect_attr",
+    "selector": "[data-env=cyber]",
+    "name": "class",
+    "equals": "env-btn active"
+  },
+  {
+    "type": "expect_visible",
+    "selector": ".motion-tracks"
+  },
+  {
+    "type": "screenshot",
+    "path": "showcase-cyber.png"
+  },
+  {
+    "type": "click",
+    "selector": "#btn-popover"
+  },
+  {
+    "type": "wait",
+    "ms": 1500
+  },
+  {
+    "type": "screenshot",
+    "path": "showcase-popover.png"
+  },
+  {
+    "type": "click",
+    "selector": "#btn-popover"
+  },
+  {
+    "type": "wait",
+    "ms": 500
+  },
+  {
+    "type": "click",
+    "selector": "#btn-modal"
+  },
+  {
+    "type": "wait",
+    "ms": 1500
+  },
+  {
+    "type": "expect_attr",
+    "selector": "#studio-dialog",
+    "name": "open",
+    "equals": ""
+  },
+  {
+    "type": "expect_no_errors"
+  },
+  {
+    "type": "screenshot",
+    "path": "showcase-modal.png"
+  }
+]

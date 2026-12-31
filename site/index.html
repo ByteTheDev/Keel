@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Keel programming language</title>
 <meta name="claude:search" content="The home page of Keel, a memory-safe programming language that compiles through C to small native binaries and is designed for AI agents to write in few tokens. It shows an interactive sailboat against an orange sun, side-by-side Keel and Rust code, token and binary-size bars, a bug-class safety matrix and install commands. A product landing page for a programming language.">
-<meta name="description" content="Keel is a native, memory-safe programming language built for AI agents: no GC, no null, no data races, and about a third fewer tokens than Rust or Go.">
+<meta name="description" content="Keel is a unified native programming language for backend and GPU-accelerated frontend apps: no GC, no null, no data races, zero Chromium, powered by its internal Rendrix engine.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23000'/%3E%3Cg fill='none' stroke='%23fff' stroke-width='5'%3E%3Ccircle cx='32' cy='13' r='6'/%3E%3Cpath d='M32 19v34M21 24h22M13 34c3 12 11 19 19 19s16-7 19-19'/%3E%3C/g%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -269,6 +269,7 @@ nav .wrap{height:64px}
     </a>
     <ul>
       <li><a href="#code">Code</a></li>
+      <li><a href="#frontend">Frontend</a></li>
       <li><a href="#tokens">Tokens</a></li>
       <li><a href="#safety">Safety</a></li>
       <li><a href="#speed">Speed</a></li>
@@ -286,8 +287,8 @@ nav .wrap{height:64px}
   <div class="wrap">
     <div>
       <a class="ver" href="https://github.com/ByteTheDev/Keel/releases/latest">Keel v0.2.5 ↗</a>
-      <h1>Native code.<br>Built for<br><em>AI agents.</em></h1>
-      <p class="lead">Keel is a memory-safe programming language that compiles to small native binaries. In 30 benchmark tasks, Keel uses about a third fewer tokens than Rust or Go. Every compiler error comes with a fix.</p>
+      <h1>One language.<br>Backend to<br><em>GPU UI.</em></h1>
+      <p class="lead">Keel is a memory-safe native programming language for both backend systems and GPU-accelerated desktop frontends—powered by its internal Rendrix rendering engine with zero JavaScript, zero QuickJS, and zero Chromium. In 30 benchmark tasks, Keel uses about a third fewer tokens than Rust or Go.</p>
       <div class="cta">
         <a class="btn red" href="#install">Install Keel ↓</a>
         <a class="btn ghost" href="https://github.com/ByteTheDev/Keel/blob/main/AGENT_GUIDE.md">Agent guide ↗</a>
@@ -328,7 +329,7 @@ nav .wrap{height:64px}
     </div>
   </div>
 </header>
-<div class="guarantees"><div class="wrap"><span>No garbage collector</span><span>No null</span><span>No data races</span><span>Explicit effects</span></div></div>
+<div class="guarantees"><div class="wrap"><span>No garbage collector</span><span>No null</span><span>No data races</span><span>Explicit effects</span><span>Native GPU frontend</span></div></div>
 
 <main>
 <section class="band deep d1" id="code">
@@ -477,6 +478,23 @@ fn main() {
       <p>Ownership without lifetimes, errors without exceptions, and side effects you can read off a signature. Each idea is one or two rules.</p>
     </div>
     <div class="tour" id="tourgrid"></div>
+  </div>
+</section>
+
+<section class="band deep d5" id="frontend" style="border-top:1px solid rgba(255,255,255,.07)">
+  <div class="wrap" data-title="Native frontend">
+    <div class="head">
+      <h2>Native GPU UI, built right into Keel.</h2>
+      <p>Keel integrates the Rendrix rendering engine directly—wgpu (Metal, Vulkan, DX12), ACES Filmic PBR 3D, Liquid Glass and 8 built-in WGSL shader presets, CSS layout with superellipse <code>corner-shape</code>, Canvas 2D, SVG, and spring physics. No Node.js, no TypeScript, no QuickJS, and zero overhead for backend-only binaries.</p>
+    </div>
+    <figure style="margin:24px 0 0">
+      <img src="screenshots/keel-studio.png" alt="Keel Studio native GPU showcase rendered directly from compiled Keel code" style="width:100%;border-radius:16px;border:1px solid rgba(255,255,255,.14);display:block">
+      <figcaption class="small" style="margin-top:12px">Keel Studio (<code>examples/frontend_showcase</code>): ACES PBR 3D, Dual-Kawase Liquid Glass refraction, Holographic/Spotlight/Aurora/Mesh presets, WAAPI <code>spring()</code>, SVG &amp; Canvas 2D—compiled directly from native Keel with <code>0 unsafe items</code>.</figcaption>
+    </figure>
+    <div class="cta" style="margin-top:24px">
+      <a class="btn red" href="https://github.com/ByteTheDev/Keel/blob/main/docs/apps.md">Native app guide ↗</a>
+      <a class="btn ghost" style="color:#fff;border-color:rgba(255,255,255,.2)" href="https://github.com/ByteTheDev/Keel/blob/main/docs/native-frontend.md">Frontend API ↗</a>
+    </div>
   </div>
 </section>
 

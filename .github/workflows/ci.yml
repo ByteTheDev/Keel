@@ -12,13 +12,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        working-directory: compiler
     steps:
       - uses: actions/checkout@v4
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
+        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev libasound2-dev libx11-dev libxkbcommon-dev libwayland-dev
       - if: runner.os == 'Windows'
         uses: msys2/setup-msys2@v2
         id: msys2
@@ -30,9 +27,15 @@ jobs:
         run: |
           "${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin" >> $env:GITHUB_PATH
           "KEEL_CC=${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin\gcc.exe" >> $env:GITHUB_ENV
-      - run: cargo test --release
+      - name: Test Keel compiler
+        working-directory: compiler
+        run: cargo test --release
+      - name: Test Rendrix native engine
+        working-directory: engine
+        run: cargo test --workspace
       - if: runner.os == 'Linux'
-        name: run tests under ASan and UBSan
+        name: Run compiler tests under ASan and UBSan
+        working-directory: compiler
         run: cargo test --release --test run
         env:
           KEEL_SANITIZE: 1

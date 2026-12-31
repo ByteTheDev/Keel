@@ -8,7 +8,7 @@ use crate::types::*;
 use crate::map::{HashMap, HashSet, NodeMap};
 
 pub const PRELUDE: &str = "prelude";
-pub const STD_MODULES: &[&str] = &["io", "fs", "time", "json", "tcp", "http", "db", "os", "fmt", "math", "net", "ui"];
+pub const STD_MODULES: &[&str] = &["io", "fs", "time", "json", "tcp", "http", "db", "os", "fmt", "math", "net", "ui", "frontend"];
 pub const BUILTIN_TYPES: &[&str] = &["Str", "Vec", "Map", "Set", "Lock", "Chan", "Tx", "Task", "Conn", "Listener", "Db", "Option", "Result"];
 
 #[derive(Clone, Debug)]

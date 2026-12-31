@@ -1,0 +1,39 @@
+{
+  "platform": "macOS arm64 (Metal)",
+  "upstream_commits": {
+    "keel_origin_main": "84c708170e09d4793faf421ebe28b34542eb8de6",
+    "rendrix_origin_main": "487a8ddec1c4bbe6b9b4b85e2665ec983330e3c9",
+    "rendrix_showcase_feature": "59113fb4c11d1e88ee46c0da66eb719269b44a80",
+    "rendrix_local_presync_main": "a2d5fb4ded995e1f8a6ce0a1124770dc76ac826b"
+  },
+  "sizes": {
+    "orig_rendrix_runtime_mb": 18.01,
+    "native_libkeel_frontend_mb": 15.27,
+    "native_showcase_exe_kb": 135.62,
+    "native_counter_exe_kb": 71.44,
+    "backend_hello_exe_kb": 35.15,
+    "backend_hello_size_exe_kb": 34.39
+  },
+  "compile_ms": {
+    "showcase_build_ms": 402.5,
+    "backend_hello_cold_ms": 332.3,
+    "backend_hello_warm_cached_ms": 5.0
+  },
+  "startup_first_frame_median": {
+    "orig_ts_showcase": { "wall_ms": 2486.2, "cpu_ms": 1100.0, "rss_mb": 247.16 },
+    "native_keel_showcase": { "wall_ms": 89.52, "cpu_ms": 90.0, "rss_mb": 94.55 },
+    "native_keel_counter": { "wall_ms": 34.12, "cpu_ms": 20.0, "rss_mb": 36.16 }
+  },
+  "full_showcase_4shot": {
+    "orig_ts_showcase": { "wall_ms": 8904.69, "cpu_ms": 2240.0, "user_ms": 2060.0, "sys_ms": 180.0, "rss_mb": 247.45 },
+    "native_keel_showcase": { "wall_ms": 6563.51, "cpu_ms": 470.0, "user_ms": 360.0, "sys_ms": 110.0, "rss_mb": 106.95 }
+  },
+  "idle_2s": {
+    "orig_ts_idle": { "wall_ms": 2037.57, "cpu_ms": 160.0, "user_ms": 150.0, "sys_ms": 10.0, "rss_mb": 31.67 },
+    "native_keel_counter_idle": { "wall_ms": 2027.38, "cpu_ms": 10.0, "user_ms": 10.0, "sys_ms": 0.0, "rss_mb": 23.84 }
+  },
+  "logic_5m_iters": {
+    "native_keel": { "wall_ms": 52.45, "cpu_ms": 0.0, "rss_mb": 1.42 },
+    "orig_quickjs": { "wall_ms": 172.65, "cpu_ms": 170.0, "rss_mb": 31.83 }
+  }
+}

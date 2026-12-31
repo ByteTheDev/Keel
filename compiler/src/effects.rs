@@ -32,7 +32,7 @@ pub fn check(p: &Program, info: &TypeInfo, diags: &mut Diags) {
                     let Some(fid) = p.fn_locs.get(&(fi, ii)).copied() else { continue };
                     let def = p.func(fid as FnId);
                     let is_main = def.name == "main" && def.owner.is_none() && def.module == "main";
-                    let allowed = if is_main { E_ALL } else { def.effects };
+                    let allowed = if is_main { E_ALL } else if def.is_std { def.effects | E_UNSAFE } else { def.effects };
                     let mut ec = Ec { p, info, diags, allowed, fn_name: def.qual_name(), sig_end: def.sig_end, in_unsafe: false, in_panic: false, contract: false, used: 0, reported: 0 };
                     ec.block(&fd.body);
                 }

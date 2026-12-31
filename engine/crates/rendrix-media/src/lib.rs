@@ -7,7 +7,7 @@
 //!   in-memory backend that needs no hardware at all.
 //! - [`player`]: glue whose playback clock is the sink's count of frames the device consumed.
 //!
-//! Nothing here knows about the DOM. `rendrix-js` owns the element state and the events; a sink
+//! Nothing here knows about the DOM. `rendrix-host` owns the element state and the events; a sink
 //! is created on `play()` so loading metadata never touches audio hardware.
 
 pub mod decode;

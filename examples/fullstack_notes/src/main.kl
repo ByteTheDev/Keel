@@ -1,0 +1,116 @@
+// Full-stack native Keel app: concurrent Keel backend worker (spawn + channels)
+// communicating with a native Rendrix GPU-accelerated frontend window.
+
+struct NoteCmd { op Str, text Str }
+struct Snap { items Vec<Str>, status Str }
+
+fn apply_op(mut items Vec<Str>, req NoteCmd) Str {
+  if req.op == "add" {
+    trimmed := req.text.trim()
+    if trimmed.len() == 0 { return "Enter a note first" }
+    items.push(own trimmed)
+    return "Saved {items.len()} notes"
+  }
+  if req.op == "clear" {
+    items = Vec<Str>.new()
+    return "Cleared all notes"
+  }
+  "Ready"
+}
+
+fn backend_worker(rx Chan<NoteCmd>, tx Tx<Snap>) +io {
+  items := Vec<Str>.new()
+  items.push("Compile Keel natively")
+  items.push("Render with Rendrix GPU")
+  for req in rx {
+    status := apply_op(mut items, req)
+    tx.send(Snap{items: items.copy(), status: status})
+  }
+}
+
+fn render(items Vec<Str>, draft Str, status Str) frontend.Node {
+  root := frontend.div()
+  root.class("app")
+
+  card := frontend.div()
+  card.class("card")
+  glass := frontend.liquid_glass()
+  glass.blur(16.0)
+  card.shader(glass)
+
+  card.child(frontend.h1("Keel Full-Stack Notes"))
+  sub := frontend.p(status)
+  sub.id("status")
+  card.child(sub)
+
+  row := frontend.div()
+  row.class("row")
+  inp := frontend.input("text", draft)
+  inp.id("note-input")
+  inp.attr("placeholder", "Write a note...")
+  inp.on("input", u32(1))
+  row.child(inp)
+
+  add_btn := frontend.button("Add", u32(2))
+  add_btn.id("btn-add")
+  row.child(add_btn)
+
+  clr_btn := frontend.button("Clear", u32(3))
+  clr_btn.id("btn-clear")
+  row.child(clr_btn)
+  card.child(row)
+
+  list := frontend.element("ul")
+  list.id("notes")
+  for i, item in items {
+    li := frontend.element("li")
+    li.key("n-{i}")
+    li.text_child(item)
+    list.child(li)
+  }
+  card.child(list)
+  root.child(card)
+  root
+}
+
+fn main() !Error {
+  req_tx := Tx<NoteCmd>.new(16)
+  snap_tx := Tx<Snap>.new(16)
+  snap_rx := snap_tx.receiver()
+  worker := spawn backend_worker(req_tx.receiver(), snap_tx.copy())
+  snap_tx.close()
+
+  items := ["Compile Keel natively", "Render with Rendrix GPU"]
+  draft := "Ship unified Keel"
+  status := "2 notes loaded from backend"
+
+  css := "body \{ margin: 0; background: #090d1a; color: #f8fafc; font-family: system-ui, sans-serif; } .app \{ display: flex; align-items: center; justify-content: center; width: 100vw; height: 100vh; } .card \{ width: 480px; padding: 28px; border-radius: 22px; corner-shape: squircle; border: 1px solid rgba(255,255,255,0.16); display: flex; flex-direction: column; gap: 14px; } .row \{ display: flex; gap: 8px; } input \{ flex: 1; padding: 10px 12px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.2); background: rgba(15,23,42,0.7); color: white; } button \{ padding: 10px 16px; border-radius: 10px; border: 0; background: #38bdf8; color: #0f172a; font-weight: 700; cursor: pointer; } ul \{ margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; }"
+  win := frontend.window("Keel Full-Stack Notes", css, 640, 420)?
+  while true {
+    match win.step()? {
+      Quit => break
+      Draw => win.show(render(items, draft, status))?
+      Event(ev) => {
+        if ev.handler == 1 { draft = ev.value }
+        if ev.handler == 2 {
+          req_tx.send(NoteCmd{op: "add", text: draft.copy()})
+          if snap := snap_rx.recv() {
+            items = snap.items
+            status = snap.status
+            draft = ""
+          }
+        }
+        if ev.handler == 3 {
+          req_tx.send(NoteCmd{op: "clear", text: ""})
+          if snap := snap_rx.recv() {
+            items = snap.items
+            status = snap.status
+          }
+        }
+      }
+    }
+  }
+  win.close()?
+  req_tx.close()
+  worker.join()
+}

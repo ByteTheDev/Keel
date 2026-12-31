@@ -3,30 +3,19 @@ name = "rendrix-runtime"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Rendrix application runtime: window, input, frame loop and bundle loader"
+description = "Rendrix native application runtime: window, input, frame loop and offscreen driver"
+autobins = false
 
 [lib]
 doctest = false
 name = "rendrix_runtime"
 
-[[bin]]
-name = "rendrix-runtime"
-path = "src/main.rs"
-
-[features]
-default = ["compiler", "wasm"]
-compiler = ["dep:rendrix-compile"]
-wasm = ["rendrix-js/wasm"]
-native-modules = ["dep:rendrix-native-host", "rendrix-js/native-modules"]
-
 [dependencies]
-rendrix-compile = { workspace = true, optional = true }
-rendrix-native-host = { path = "../rendrix-native-host", optional = true }
 rendrix-core.workspace = true
 rendrix-dom.workspace = true
 rendrix-css.workspace = true
 rendrix-gfx.workspace = true
-rendrix-js.workspace = true
+rendrix-host.workspace = true
 rendrix-sched.workspace = true
 wgpu.workspace = true
 image.workspace = true
@@ -35,7 +24,7 @@ serde_json.workspace = true
 accesskit = "0.25"
 web-time = "1"
 
-# Native shells (desktop + Android/iOS) use winit; the web target is driven by `rendrix-web`.
+# Native shells (desktop + Android/iOS) use winit.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 winit.workspace = true
 pollster.workspace = true
@@ -80,11 +69,3 @@ windows = { version = "0.62", features = ["Data_Xml_Dom", "Foundation", "UI_Noti
 [target.'cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))'.dependencies]
 arboard = { version = "3", default-features = false }
 gilrs = "0.11"
-
-[dev-dependencies]
-criterion.workspace = true
-tungstenite = "0.30"
-
-[[bench]]
-name = "pipeline"
-harness = false

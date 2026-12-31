@@ -1777,7 +1777,7 @@ pub fn build_torus_knot(p: f32, q: f32, radius: f32, tube: f32, segs: usize, rad
             let b = ((i + 1) * stride + j) as u32;
             let c = ((i + 1) * stride + j + 1) as u32;
             let d = (i * stride + j + 1) as u32;
-            idx.extend_from_slice(&[a, b, d, b, c, d]);
+            idx.extend_from_slice(&[a, d, b, b, d, c]);
         }
     }
     (verts, idx)
@@ -3960,5 +3960,21 @@ mod tests {
         let vp = s.camera.view_proj(800.0, 600.0);
         let vis = s.visible_meshes(&vp);
         assert_eq!(vis, vec![0]);
+    }
+
+    #[test]
+    fn torus_knot_triangles_wind_ccw_outward() {
+        let (verts, idx) = build_torus_knot(2.0, 3.0, 1.0, 0.25, 48, 12);
+        assert!(!idx.is_empty());
+        for tri in idx.chunks_exact(3) {
+            let a = Vec3::from(verts[tri[0] as usize].pos);
+            let b = Vec3::from(verts[tri[1] as usize].pos);
+            let c = Vec3::from(verts[tri[2] as usize].pos);
+            let face_n = (b - a).cross(c - a);
+            let avg_v_n = Vec3::from(verts[tri[0] as usize].normal)
+                + Vec3::from(verts[tri[1] as usize].normal)
+                + Vec3::from(verts[tri[2] as usize].normal);
+            assert!(face_n.dot(avg_v_n) > 0.0, "torus knot triangle must face outward (CCW)");
+        }
     }
 }

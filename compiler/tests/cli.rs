@@ -133,29 +133,53 @@ fn run_passes_arguments() {
 }
 
 #[test]
-fn app_new_scaffolds_a_backend_and_a_rendrix_front_end() {
+fn app_new_scaffolds_a_native_keel_application() {
     let d = scratch("app-new");
     let app = d.join("todo-app");
     let (code, out, err) = run(keel().args(["app", "new"]).arg(&app).env("KEEL_HOME", d.join("home")).env_remove("KEEL_RENDRIX"));
     assert_eq!(code, 0, "{}{}", out, err);
-    for f in ["src/main.kl", "src/main.test.kl", ".gitignore", "ui/rendrix.json", "ui/index.html", "ui/styles.css", "ui/tsconfig.json", "ui/src/main.tsx", "ui/src/keel.ts"] {
+    for f in ["src/main.kl", "src/main.test.kl", ".gitignore", "keel-app.json"] {
         assert!(app.join(f).is_file(), "missing {}", f);
     }
-    let cfg = std::fs::read_to_string(app.join("ui/rendrix.json")).unwrap();
-    assert!(cfg.contains("\"name\": \"todo-app\"") && cfg.contains("\"network\": true") && cfg.contains("\"env_read\": [\"KEEL_BACKEND\"]"), "{}", cfg);
+    let cfg = std::fs::read_to_string(app.join("keel-app.json")).unwrap();
+    assert!(cfg.contains("\"name\": \"todo-app\""), "{}", cfg);
     assert!(!std::fs::read_to_string(app.join("src/main.kl")).unwrap().contains("{{"));
-    // the backend checks and its tests pass
-    let (code, out, err) = run(keel().arg("test").arg(&app));
+    assert!(!app.join("ui").exists());
+    let (code, out, err) = run(keel().args(["app", "test"]).arg(&app));
     assert_eq!(code, 0, "{}{}", out, err);
-    assert!(out.contains("2 passed, 0 failed"), "{}", out);
+    assert!(out.contains("3 passed, 0 failed"), "{}", out);
     // a second `new` into the same folder is refused
     let (code, _, err) = run(keel().args(["app", "new"]).arg(&app));
     assert_eq!(code, 1);
     assert!(err.contains("not empty"), "{}", err);
-    // without Rendrix, `keel run` on an app says how to get it
-    let (code, _, err) = run(keel().arg("run").arg(&app).env("KEEL_HOME", d.join("home")).env_remove("KEEL_RENDRIX").env("PATH", ""));
-    assert_eq!(code, 1);
-    assert!(err.contains("keel app setup"), "{}", err);
+    let (code, _, err) = run(keel().args(["app", "check"]).arg(&app));
+    assert_eq!(code, 0, "{}", err);
+}
+
+#[test]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn native_app_package_loads_its_own_library_after_a_move() {
+    // The native library requires the graphics toolchain, so the ordinary compiler suite does not
+    // build it. Enable this integration test in environments that have the engine prerequisites.
+    if std::env::var_os("KEEL_TEST_NATIVE_FRONTEND").is_none() { return; }
+    let dir = scratch("app-package");
+    let app = dir.join("demo");
+    let (code, out, err) = run(keel().args(["app", "new"]).arg(&app));
+    assert_eq!(code, 0, "{out}{err}");
+    // This checks the dynamic link without requiring a display server.
+    write(&app.join("src/main.kl"), "fn main() +unsafe { print(frontend.error()) }\n");
+    let (code, out, err) = run(keel().args(["app", "package"]).arg(&app));
+    assert_eq!(code, 0, "{out}{err}");
+    let moved = dir.join("moved");
+    std::fs::rename(app.join("dist/demo"), &moved).unwrap();
+    let mut command = Command::new(moved.join("demo"));
+    if cfg!(target_os = "macos") { command.env("DYLD_PRINT_LIBRARIES", "1"); }
+    else { command.env("LD_DEBUG", "libs"); }
+    let (code, _, err) = run(&mut command);
+    assert_eq!(code, 0, "{err}");
+    let library = if cfg!(target_os = "macos") { "libkeel_frontend.dylib" } else { "libkeel_frontend.so" };
+    let expected = std::fs::canonicalize(moved.join(library)).unwrap();
+    assert!(err.contains(&expected.display().to_string()), "{err}");
 }
 
 #[test]
@@ -514,5 +538,55 @@ fn language_server_answers_editor_requests() {
     assert_eq!(recv()["result"], Value::Null);
     send(json!({"method":"exit"}));
     assert!(server.wait().unwrap().success());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn backend_programs_do_not_require_frontend_library() {
+    let dir = scratch("backend-only");
+    let src = dir.join("main.kl");
+    let out = dir.join(format!("app{}", std::env::consts::EXE_SUFFIX));
+    write(&src, "print(\"backend ok\", 2 + 3)\n");
+    let (code, _, err) = run(
+        keel()
+            .args(["build"])
+            .arg(&src)
+            .arg("-o")
+            .arg(&out)
+            .env("KEEL_FRONTEND_LIB_DIR", dir.join("does-not-exist")),
+    );
+    assert_eq!(code, 0, "{err}");
+    let (code, text, err) = run(&mut Command::new(&out));
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(text, "backend ok 5\n");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn native_frontend_app_scaffolds_audits_cleanly_and_renders_offscreen() {
+    let dir = scratch("native-app-e2e");
+    let app = dir.join("demo");
+    let (code, _, err) = run(keel().args(["app", "new"]).arg(&app));
+    assert_eq!(code, 0, "{err}");
+    let (code, out, err) = run(keel().args(["app", "test"]).arg(&app));
+    assert_eq!(code, 0, "{out}{err}");
+    let (code, audit_out, err) = run(keel().args(["audit"]).arg(&app));
+    assert_eq!(code, 0, "{err}");
+    assert!(format!("{audit_out}{err}").contains("0 unsafe items"), "{audit_out}{err}");
+    let script = dir.join("script.json");
+    write(
+        &script,
+        r#"[
+            {"type":"wait","ms":80},
+            {"type":"expect_no_errors"},
+            {"type":"expect_text","selector":"button","contains":"Count: 0"},
+            {"type":"click","selector":"button"},
+            {"type":"wait","ms":80},
+            {"type":"expect_text","selector":"button","contains":"Count: 1"},
+            {"type":"expect_no_errors"}
+        ]"#,
+    );
+    let (code, out, err) = run(keel().args(["app", "render"]).arg(&app).arg("--script").arg(&script));
+    assert_eq!(code, 0, "{out}{err}");
     std::fs::remove_dir_all(dir).unwrap();
 }

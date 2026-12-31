@@ -1,0 +1,13 @@
+[
+  { "type": "wait", "ms": 120 },
+  { "type": "expect_no_errors" },
+  { "type": "expect_text", "selector": "#status", "contains": "2 notes loaded" },
+  { "type": "click", "selector": "#btn-add" },
+  { "type": "wait", "ms": 120 },
+  { "type": "expect_text", "selector": "#status", "contains": "Saved 3 notes" },
+  { "type": "expect_text", "selector": "#notes", "contains": "Ship unified Keel" },
+  { "type": "click", "selector": "#btn-clear" },
+  { "type": "wait", "ms": 120 },
+  { "type": "expect_text", "selector": "#status", "contains": "Cleared all notes" },
+  { "type": "expect_no_errors" }
+]

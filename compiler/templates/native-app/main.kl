@@ -1,0 +1,28 @@
+// A native Keel application powered by the Rendrix rendering engine.
+fn next_count(count i64) i64 { count + 1 }
+
+fn render(count i64) frontend.Node {
+  card := frontend.div()
+  card.class("card")
+  card.shader(frontend.liquid_glass())
+  card.child(frontend.h1("{{name}}"))
+  card.child(frontend.p("Native GPU-accelerated UI written in Keel."))
+  card.child(frontend.button("Count: {count}", u32(1)))
+  card
+}
+
+fn main() !Error {
+  css := "body \{ margin: 0; background: radial-gradient(circle at 50% 0%, #172554, #090d1a); color: #f8fafc; font-family: system-ui, sans-serif; display: flex; align-items: center; justify-content: center; height: 100vh; } .card \{ padding: 32px; border-radius: 22px; corner-shape: squircle; border: 1px solid rgba(255,255,255,0.18); display: flex; flex-direction: column; gap: 12px; } button \{ font-size: 16px; font-weight: 600; padding: 12px 20px; border-radius: 12px; border: 0; background: linear-gradient(135deg, #38bdf8, #6366f1); color: white; cursor: pointer; }"
+  win := frontend.window("{{name}}", css, 520, 320)?
+  count := 0
+  while true {
+    match win.step()? {
+      Quit => break
+      Draw => win.show(render(count))?
+      Event(ev) => {
+        if ev.handler == 1 { count = next_count(count) }
+      }
+    }
+  }
+  win.close()?
+}

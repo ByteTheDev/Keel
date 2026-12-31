@@ -632,13 +632,13 @@ impl Engine {
             .collect()
     }
 
-    /// Drain pending WAAPI `"finish"` / `"cancel"` events so JS can resolve promises and fire listeners.
+    /// Drain pending WAAPI `"finish"` / `"cancel"` events for whoever started the animations.
     pub fn take_web_anim_events(&mut self) -> Vec<(u64, &'static str)> {
         std::mem::take(&mut self.web_anim_events)
     }
 
-    /// Ids of nodes freed since the last call (so script-side state keyed by id can be dropped).
-    pub fn take_freed_for_js(&mut self) -> Vec<NodeId> {
+    /// Ids of nodes freed since the last call, so state keyed by them can be dropped.
+    pub fn take_freed_nodes(&mut self) -> Vec<NodeId> {
         self.retire_freed();
         std::mem::take(&mut self.freed_log)
     }

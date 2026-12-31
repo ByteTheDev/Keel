@@ -1406,7 +1406,7 @@ fn retiring_nodes_cancels_pending_video_and_canvas_uploads_before_id_reuse() {
     e.scenes_mut().upsert_json(canvas as u64, "{}").unwrap();
     e.set_video_frame(video, 2, 2, vec![255; 16]);
     e.doc.collect_garbage();
-    e.take_freed_for_js();
+    e.take_freed_nodes();
     assert!(e.canvases.pending_for().is_empty());
     assert!(e.canvases.take_uploads().is_empty());
     assert!(e.take_video_uploads().is_empty());

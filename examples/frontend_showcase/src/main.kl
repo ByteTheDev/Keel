@@ -1,0 +1,173 @@
+// Native Keel port of the Rendrix frontend showcase.
+// Rebuilds the view tree from Keel state and drives ACES PBR 3D, Liquid Glass,
+// Holographic, Spotlight, Aurora, Mesh Gradient, WAAPI spring physics, Canvas 2D,
+// SVG, Popover, and Modal Dialog without JavaScript or QuickJS.
+struct Studio { env i64, refract f64, dispersion f64, modal bool, forward bool, status Str, backend Str, pick Str, initial bool }
+
+fn attr(node Json, name Str) Str {
+  attrs := node.get("attrs").or(json.arr())
+  for i in 0..attrs.len() {
+    pair := attrs.at(i).unwrap()
+    if pair.at(0).unwrap().text().unwrap() == name { return pair.at(1).unwrap().text().unwrap() }
+  }
+  ""
+}
+
+fn put_attr(mut node Json, name Str, value Str) {
+  attrs := node.get("attrs").or(json.arr())
+  out := json.arr()
+  found := false
+  for i in 0..attrs.len() {
+    pair := attrs.at(i).unwrap()
+    if pair.at(0).unwrap().text().unwrap() == name {
+      replacement := json.arr()
+      replacement.push(Text(name.copy()))
+      replacement.push(Text(value.copy()))
+      out.push(own replacement)
+      found = true
+    } else { out.push(own pair) }
+  }
+  if !found {
+    pair := json.arr()
+    pair.push(Text(name.copy()))
+    pair.push(Text(value.copy()))
+    out.push(own pair)
+  }
+  node.set("attrs", own out)
+}
+
+fn replace_text(mut node Json, value Str) {
+  kids := json.arr()
+  t := json.obj()
+  t.set("text", Text(value.copy()))
+  kids.push(own t)
+  node.set("kids", own kids)
+}
+
+fn uniform(mut node Json, name Str, number f64) {
+  shaders := node.get("shaders").unwrap()
+  shader := shaders.at(0).unwrap()
+  old := shader.get("uniforms").unwrap()
+  updated := json.arr()
+  for i in 0..old.len() {
+    pair := old.at(i).unwrap()
+    if pair.at(0).unwrap().text().unwrap() == name {
+      replacement := json.arr()
+      replacement.push(Text(name.copy()))
+      replacement.push(Num(number))
+      updated.push(own replacement)
+    } else { updated.push(own pair) }
+  }
+  shader.set("uniforms", own updated)
+  result := json.arr()
+  result.push(own shader)
+  node.set("shaders", own result)
+}
+
+fn scene(env i64) Json !Error {
+  data := match env {
+    1 => content.scene_cyber()
+    2 => content.scene_sunset()
+    3 => content.scene_night()
+    _ => content.scene_studio()
+  }
+  json.parse(data)
+}
+
+fn render(node Json, state Studio) Json !Error {
+  n := node.copy()
+  id := attr(n, "id")
+  if id == "hero-scene" { n.set("scene", scene(state.env)?) }
+  if id == "glass-left" || id == "glass-right" {
+    uniform(mut n, "refraction", state.refract)
+    uniform(mut n, "dispersion", state.dispersion)
+  }
+  if id == "glass-nav" || id == "glass-dock" {
+    uniform(mut n, "refraction", state.refract * 0.72)
+    uniform(mut n, "dispersion", state.dispersion * 0.72)
+  }
+  if id == "studio-dialog" { put_attr(mut n, "modal", if state.modal { "true" } else { "false" }) }
+  if id == "ctrl-refract" { put_attr(mut n, "value", "{state.refract}") }
+  if id == "ctrl-disp" { put_attr(mut n, "value", "{state.dispersion}") }
+  if id == "val-refract" { replace_text(mut n, "{fmt.fixed(state.refract, 0)}px") }
+  if id == "val-disp" { replace_text(mut n, "{fmt.fixed(state.dispersion, 1)}px") }
+  if id == "status" { replace_text(mut n, state.status) }
+  if id == "gpu-badge" { replace_text(mut n, state.backend) }
+  if id == "pick-readout" { replace_text(mut n, state.pick) }
+  env := attr(n, "data-env")
+  if env.len() > 0 {
+    active := (state.env == 0 && env == "studio") || (state.env == 1 && env == "cyber") || (state.env == 2 && env == "sunset") || (state.env == 3 && env == "night")
+    put_attr(mut n, "class", if active { "env-btn active" } else { "env-btn" })
+  }
+  kids := n.get("kids")
+  match kids {
+    Some(old) => {
+      updated := json.arr()
+      for i in 0..old.len() { updated.push(render(old.at(i).unwrap(), state)?) }
+      n.set("kids", own updated)
+    }
+    None => {}
+  }
+  if !state.initial && id == "" && attr(n, "class") == "" {
+    tag := n.get("tag").or(Text(""))
+    if tag.text().or("") == "body" { n.set("on", json.arr()) }
+  }
+  n
+}
+
+fn start_motion(win frontend.Window, forward bool) !Error +io {
+  x0 := if forward { "0px" } else { "220px" }
+  x1 := if forward { "220px" } else { "0px" }
+  win.animate("#orb-bouncy", "transform: translateX({x0}) scale(0.9)", "transform: translateX({x1}) scale(1.12)", 920.0, "spring(bouncy)")?
+  win.animate("#orb-snappy", "transform: translateX({x0})", "transform: translateX({x1})", 680.0, "spring(snappy)")?
+  win.animate("#orb-linear", "transform: translateX({x0})", "transform: translateX({x1})", 800.0, "linear(0, 0.35 20%, 1.12 65%, 0.97 85%, 1)")?
+}
+
+fn initial_motion(win frontend.Window) !Error +io {
+  win.animate("#orb-bouncy", "transform: translateX(0px)", "transform: translateX(198px)", 950.0, "spring(bouncy)")?
+  win.animate("#orb-snappy", "transform: translateX(0px)", "transform: translateX(156px)", 760.0, "spring(snappy)")?
+  win.animate("#orb-linear", "transform: translateX(0px)", "transform: translateX(218px)", 840.0, "linear(0, 0.38 22%, 1.12 66%, 1)")?
+}
+
+fn main() !Error {
+  tree := json.parse(content.initial_tree())?
+  state := Studio{env: 0, refract: 22.0, dispersion: 5.5, modal: false, forward: true, status: "Starting native renderer", backend: "GPU", pick: "Click 3D sculpture · Titanium TorusKnot", initial: true}
+  win := frontend.window("Keel Studio — Native Frontend Showcase", content.stylesheet(), 1440, 900)?
+  while true {
+    match win.step()? {
+      Quit => break
+      Draw => win.commit(json.encode(render(tree, state)?))?
+      Event(ev) => {
+        if ev.handler >= 1 && ev.handler <= 4 { state.env = ev.handler - 1 }
+        if ev.handler == 5 { state.refract = ev.value.float().or(state.refract) }
+        if ev.handler == 6 { state.dispersion = ev.value.float().or(state.dispersion) }
+        if ev.handler == 7 { state.modal = true }
+        if ev.handler == 8 || ev.handler == 12 { state.modal = false }
+        if ev.handler == 9 {
+          hits := win.pick("#hero-scene", ev.x, ev.y)?
+          if hits.len() > 0 {
+            hit := hits.at(0).unwrap()
+            name := hit.get("name").unwrap().text().or("mesh")
+            state.pick = "Hit: {name}"
+          } else { state.pick = "Missed — click any 3D mesh to raycast" }
+        }
+        if ev.handler == 10 {
+          start_motion(win, state.forward)?
+          state.forward = !state.forward
+        }
+        if ev.handler == 11 && state.initial {
+          errs := win.errors()?
+          adapter := win.gpu_adapter()?
+          state.backend = match adapter.get("backend") {
+            Some(v) => v.text().or("unavailable").upper()
+            None => "unavailable"
+          }
+          state.status = if errs.len() == 0 && state.backend != "unavailable" { "ready · {state.backend} · 0 errors" } else { "renderer: {errs.len()} errors · {state.backend}" }
+          state.initial = false
+          initial_motion(win)?
+        }
+      }
+    }
+  }
+  win.close()?
+}

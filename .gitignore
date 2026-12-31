@@ -16,3 +16,5 @@ target/
 /bench/tasks/30_levenshtein/perf.txt
 __pycache__/
 /dist/
+.DS_Store
+.claude/

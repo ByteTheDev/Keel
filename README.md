@@ -3,15 +3,38 @@
 </p>
 
 # Keel
-Keel compiles to native code through C. Its syntax is designed to keep programs short
-for AI agents. Use `keel fmt --compact` on a copy to reduce prompt size.
-Run `keel guide` for examples, `keel guide list` for modules and `keel guide fmt` for the formatting API.
-See the [token measurements and Blood comparison](bench/reports/blood/README.md).
+
+Keel is a unified native programming language for both **backend** and **GPU-accelerated frontend**
+applications. It compiles directly to native code through C—no garbage collector, no null, no data
+races—and powers native desktop UI through its internal **Rendrix** GPU rendering engine (wgpu,
+Metal/Vulkan/DX12, ACES Filmic PBR 3D, Liquid Glass & element shaders, CSS layout, Canvas 2D, SVG,
+and spring physics) with **zero JavaScript, zero QuickJS, zero Node.js, and zero Chromium**.
+
+Its syntax is designed to stay concise for both humans and AI agents. Use `keel fmt --compact` on a
+copy to reduce prompt size. Run `keel guide` for examples, `keel guide list` for modules, and
+`keel guide frontend` for the native frontend API. See the
+[token measurements and Blood comparison](bench/reports/blood/README.md) and the
+[frontend unification report](bench/reports/frontend-unification/README.md).
 
 ```keel
+// Backend or CLI: zero graphics dependencies
 seen := {}
 for w in input.words { seen[w.lower] += 1 }
 for w, n in seen { if n > 1 { print(w, n) } }
+```
+
+```keel
+// Native GPU frontend: typed views, shaders, and events (+io, zero unsafe)
+win := frontend.window("Counter", css, 480, 300)?
+count := 0
+while true {
+  match win.step()? {
+    Quit => break
+    Draw => win.show(render(count))?
+    Event(ev) => if ev.handler == 1 { count += 1 }
+  }
+}
+win.close()?
 ```
 
 ## Install
@@ -33,41 +56,43 @@ curl -fsSL https://raw.githubusercontent.com/ByteTheDev/Keel/main/installer/inst
 curl -fsSL https://raw.githubusercontent.com/ByteTheDev/Keel/main/installer/install.sh | sh -s -- --uninstall
 ```
 
-Then `keel run hello.kl`.
+Then `keel run hello.kl` or `keel app new my-app && keel app run my-app`.
 
 **Releasing:** push a tag `vX.Y.Z` that matches `compiler/Cargo.toml`. To build the Windows setup
 program locally: `pwsh installer/windows/build.ps1` (writes `dist/`).
 
-## Apps with a front end
+## Native frontend and full-stack applications
 
-Keel draws user interfaces with [Rendrix](https://github.com/ByteTheDev/Rendrix): the Keel
-program is the native backend, and a TypeScript/TSX front end runs on Rendrix's own DOM, CSS
-engine and GPU renderer (no browser, no Electron). An app is a Keel project with a Rendrix
-project in `ui/`.
+Rendrix is permanently integrated into Keel as its internal rendering engine. Standalone TypeScript,
+QuickJS, and npm distribution have been discontinued: **Keel is the exclusively supported language**.
+
+Create, check, test, run, render offscreen, build, and package native applications with `keel app`:
 
 ```sh
-keel app setup                 # once: download Rendrix and build it (~/.keel/rendrix)
-keel app new my-app && cd my-app
-keel app dev                   # opens the window; edits to src/*.kl or ui/ reload
-keel app package               # dist/my-app/: one launcher, the backend and the front end
+keel app new my-app
+keel app check my-app
+keel app test my-app
+keel app run my-app
+keel app render examples/frontend_showcase --script examples/frontend_showcase/e2e.json
+keel app build my-app
+keel app package my-app    # bundles executable + libkeel_frontend in dist/<name>/
 ```
 
-```keel
-fn handle(req Req, n i64) Resp +io {
-  match req.path {
-    "/api/hello" => ui.ok(Text("hello from Keel #{n}"))
-    _ => ui.error(404, "no route")
-  }
-}
-ui.serve(1, handle)?
-```
+Backend-only and CLI programs never build, link, or load the rendering engine—they incur zero
+graphics compilation cost, binary size, or runtime overhead.
 
-```tsx
-import { keel } from "./keel";
-const msg = await keel.get<string>("/api/hello");
-```
+Included native frontend examples:
 
-See [docs/apps.md](docs/apps.md).
+* [examples/native_counter.kl](examples/native_counter.kl): minimal Liquid Glass native counter.
+* [examples/fullstack_notes/](examples/fullstack_notes/): native frontend + concurrent Keel backend worker (`spawn` + channels).
+* [examples/frontend_showcase/](examples/frontend_showcase/): full Keel Studio showcase (ACES PBR 3D,
+  3D raycast picking, Dual-Kawase Liquid Glass, Holographic, Spotlight, Aurora, Mesh Gradient,
+  superellipse `corner-shape`, WAAPI `spring()` physics, 4×4 SSAA SVG & Canvas 2D `Path2D`,
+  native top-layer `<dialog>` and `popover`).
+
+See [docs/apps.md](docs/apps.md) and [docs/native-frontend.md](docs/native-frontend.md) for the full
+API reference (including all 8 built-in shader presets, custom WGSL, Canvas 2D, 3D PBR, audio/video,
+and WebGPU-derived compute/buffer APIs).
 
 ## Build from source
 
@@ -86,6 +111,9 @@ cd compiler && cargo build --release
 ./target/release/keel iface ../examples/todo           # write .kli interface files
 cargo test                                             # all compiler tests
 KEEL_SANITIZE=1 cargo test --test run                  # run tests under ASan + UBSan
+
+# Engine workspace tests (rendering, CSS, layout, host, native runtime, FFI bridge)
+cd ../engine && cargo test --workspace
 ```
 
 ### Faster repeat runs and smaller builds
@@ -118,14 +146,16 @@ cargo build --release
 .\target\release\keel.exe test ..\examples\todo
 ```
 
-Keel uses the gcc on PATH; set `KEEL_CC` to choose another. Generated programs are linked
+Keel uses the gcc on PATH; set `KEEL_CC` to choose another. Backend programs are linked
 statically, so they run without UCRT64 on PATH. The C backend targets MinGW-w64 GCC on Windows.
 Rust itself can use the MSVC toolchain.
 
 ## Documents
 
 * [AGENT_GUIDE.md](AGENT_GUIDE.md): everything an agent needs to write Keel, in under 1,500 tokens.
-* [docs/apps.md](docs/apps.md): apps with a Rendrix front end (`keel app`).
+* [docs/apps.md](docs/apps.md): native frontend and full-stack applications (`keel app`).
+* [docs/native-frontend.md](docs/native-frontend.md): native `frontend` module API, shaders, 3D PBR, Canvas 2D, and GPU operations.
+* [bench/reports/frontend-unification/README.md](bench/reports/frontend-unification/README.md): benchmarks and visual comparison against the original TypeScript/QuickJS baseline.
 * [SPEC.md](SPEC.md): the language specification, error-code catalog and standard library API.
 * [BENCHMARK.md](BENCHMARK.md): 30 tasks in Keel, Rust and Go (correctness, tokens, speed) and
   10 bug classes (where each language stops them). Run with `python3 bench/run.py` and

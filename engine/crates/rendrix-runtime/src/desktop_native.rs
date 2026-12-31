@@ -10,9 +10,9 @@
 //!
 //! Everything here is created and used on the thread that runs the window event loop.
 
-use rendrix_js::desktop::{Accelerator, DesktopBackend, DesktopEvent, NotificationEventKind, NotificationRequest, TraySpec};
+use rendrix_host::desktop::{Accelerator, DesktopBackend, DesktopEvent, NotificationEventKind, NotificationRequest, TraySpec};
 #[cfg(any(target_os = "macos", target_os = "ios"))]
-use rendrix_js::desktop::NotificationPermission;
+use rendrix_host::desktop::NotificationPermission;
 #[cfg(not(target_os = "ios"))]
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -415,7 +415,7 @@ mod notifications {
 mod tray {
     use super::*;
     use std::sync::atomic::{AtomicU32, Ordering};
-    use rendrix_js::desktop::TrayMenuItem;
+    use rendrix_host::desktop::TrayMenuItem;
     use tray_icon::menu::{CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
     use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 

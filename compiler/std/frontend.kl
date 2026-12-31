@@ -1,0 +1,751 @@
+// Native Keel frontend powered by the Rendrix rendering engine.
+// All window operations belong to the thread that opened the window and carry `+io`.
+// Resource safety, thread checks, and error propagation are handled by the runtime bridge.
+
+extern "c:keel_frontend" fn keel_ui_open(title Str, css Str, width i64, height i64) i64
+extern "c:keel_frontend" fn keel_ui_open_in(title Str, css Str, assets Str, width i64, height i64) i64
+extern "c:keel_frontend" fn keel_ui_pick(selector Str, x f64, y f64) i64
+extern "c:keel_frontend" fn keel_ui_animate(selector Str, from Str, to Str, duration f64, easing Str) i64
+extern "c:keel_frontend" fn keel_ui_next() i64
+extern "c:keel_frontend" fn keel_ui_commit(tree Str) i64
+extern "c:keel_frontend" fn keel_ui_event() Str
+extern "c:keel_frontend" fn keel_ui_error() Str
+extern "c:keel_frontend" fn keel_ui_close() i64
+extern "c:keel_frontend" fn keel_ui_call(op Str, args Str) i64
+extern "c:keel_frontend" fn keel_ui_result() Str
+extern "c:keel_frontend" fn keel_ui_errors() i64
+extern "c:keel_frontend" fn keel_ui_stats() i64
+
+// ---------- Typed events and lifecycle ----------
+
+struct Event {
+  handler i64,
+  kind Str,
+  value Str,
+  checked bool,
+  key Str,
+  code Str,
+  data Str,
+  name Str,
+  target Str,
+  x f64,
+  y f64,
+  dx f64,
+  dy f64,
+  width f64,
+  height f64,
+  button i64,
+  ctrl bool,
+  shift bool,
+  alt bool,
+  meta bool,
+  repeat bool,
+  time f64,
+  dt f64,
+  raw Json,
+}
+
+enum Step { Quit, Draw, Event(Event) }
+
+struct Window { active bool }
+
+fn _str_field(obj Json, name Str) Str {
+  match obj.get(name) {
+    Some(v) => v.text().or("")
+    None => ""
+  }
+}
+
+fn _num_field(obj Json, name Str) f64 {
+  match obj.get(name) {
+    Some(v) => v.num().or(0.0)
+    None => 0.0
+  }
+}
+
+fn _int_field(obj Json, name Str) i64 {
+  match obj.get(name) {
+    Some(v) => v.int().or(0)
+    None => 0
+  }
+}
+
+fn _bool_field(obj Json, name Str) bool {
+  match obj.get(name) {
+    Some(v) => match v {
+      Bool(b) => b
+      _ => false
+    }
+    None => false
+  }
+}
+
+fn parse_event(raw Str) Event !Error {
+  obj := json.parse(raw)?
+  Event{
+    handler: _int_field(obj, "handler"),
+    kind: _str_field(obj, "kind"),
+    value: _str_field(obj, "value"),
+    checked: _bool_field(obj, "checked"),
+    key: _str_field(obj, "key"),
+    code: _str_field(obj, "code"),
+    data: _str_field(obj, "data"),
+    name: _str_field(obj, "name"),
+    target: _str_field(obj, "target"),
+    x: _num_field(obj, "x"),
+    y: _num_field(obj, "y"),
+    dx: _num_field(obj, "dx"),
+    dy: _num_field(obj, "dy"),
+    width: _num_field(obj, "width"),
+    height: _num_field(obj, "height"),
+    button: _int_field(obj, "button"),
+    ctrl: _bool_field(obj, "ctrl"),
+    shift: _bool_field(obj, "shift"),
+    alt: _bool_field(obj, "alt"),
+    meta: _bool_field(obj, "meta"),
+    repeat: _bool_field(obj, "repeat"),
+    time: _num_field(obj, "time"),
+    dt: _num_field(obj, "dt"),
+    raw: obj,
+  }
+}
+
+fn Event.field(self, name Str) Str {
+  match self.raw.get("fields") {
+    Some(fields) => {
+      for i in 0..fields.len() {
+        pair := fields.at(i).unwrap()
+        if pair.at(0).unwrap().text().or("") == name {
+          return pair.at(1).unwrap().text().or("")
+        }
+      }
+      ""
+    }
+    None => ""
+  }
+}
+
+// ---------- Built-in and custom shaders ----------
+
+struct Shader { data Json }
+
+fn preset(name Str) Shader {
+  data := json.obj()
+  data.set("preset", Text(name.copy()))
+  data.set("uniforms", json.arr())
+  data.set("textures", json.arr())
+  Shader{data: data}
+}
+
+fn wgsl(code Str) Shader {
+  data := json.obj()
+  data.set("code", Text(code.copy()))
+  data.set("uniforms", json.arr())
+  data.set("textures", json.arr())
+  Shader{data: data}
+}
+
+fn liquid_glass() Shader { preset("liquidGlass") }
+fn holographic() Shader { preset("holographic") }
+fn spotlight() Shader { preset("spotlight") }
+fn aurora() Shader { preset("aurora") }
+fn mesh_gradient() Shader { preset("meshGradient") }
+fn chromatic_ripple() Shader { preset("chromaticRipple") }
+fn neon_bloom() Shader { preset("neonBloom") }
+fn crt() Shader { preset("crt") }
+
+fn Shader.num(mut self, name Str, value f64) {
+  pair := json.arr()
+  pair.push(Text(name.copy()))
+  pair.push(Num(value))
+  u := self.data.get("uniforms").unwrap()
+  u.push(own pair)
+  self.data.set("uniforms", own u)
+}
+
+fn Shader.vec(mut self, name Str, values []f64) {
+  arr := json.arr()
+  for v in values { arr.push(Num(v)) }
+  pair := json.arr()
+  pair.push(Text(name.copy()))
+  pair.push(own arr)
+  u := self.data.get("uniforms").unwrap()
+  u.push(own pair)
+  self.data.set("uniforms", own u)
+}
+
+fn Shader.color(mut self, name Str, css Str) {
+  pair := json.arr()
+  pair.push(Text(name.copy()))
+  pair.push(Text(css.copy()))
+  u := self.data.get("uniforms").unwrap()
+  u.push(own pair)
+  self.data.set("uniforms", own u)
+}
+
+fn Shader.blur(mut self, radius f64) { self.data.set("backdrop_blur", Num(radius)) }
+fn Shader.margin(mut self, px f64) { self.data.set("margin", Num(px)) }
+fn Shader.animate(mut self, on bool) { self.data.set("animate", Bool(on)) }
+
+// ---------- Canvas 2D drawing stream ----------
+
+struct Canvas2d { words Json, strings Json, keep bool }
+
+fn canvas2d() Canvas2d {
+  Canvas2d{words: json.arr(), strings: json.arr(), keep: false}
+}
+
+fn Canvas2d._str(mut self, s Str) f64 {
+  idx := self.strings.len()
+  self.strings.push(Text(s.copy()))
+  f64(idx)
+}
+
+fn Canvas2d._op(mut self, code f64) { self.words.push(Num(code)) }
+fn Canvas2d._w(mut self, v f64) { self.words.push(Num(v)) }
+
+fn Canvas2d.save(mut self) { self._op(1.0) }
+fn Canvas2d.restore(mut self) { self._op(2.0) }
+fn Canvas2d.begin_path(mut self) { self._op(3.0) }
+fn Canvas2d.close_path(mut self) { self._op(4.0) }
+
+fn Canvas2d.move_to(mut self, x f64, y f64) {
+  self._op(5.0)
+  self._w(x)
+  self._w(y)
+}
+
+fn Canvas2d.line_to(mut self, x f64, y f64) {
+  self._op(6.0)
+  self._w(x)
+  self._w(y)
+}
+
+fn Canvas2d.arc(mut self, x f64, y f64, r f64, a0 f64, a1 f64) {
+  self._op(8.0)
+  self._w(x)
+  self._w(y)
+  self._w(r)
+  self._w(a0)
+  self._w(a1)
+  self._w(0.0)
+}
+
+fn Canvas2d.fill_color(mut self, r f64, g f64, b f64, a f64) {
+  self._op(14.0)
+  self._w(r)
+  self._w(g)
+  self._w(b)
+  self._w(a)
+}
+
+fn Canvas2d.stroke_color(mut self, r f64, g f64, b f64, a f64) {
+  self._op(15.0)
+  self._w(r)
+  self._w(g)
+  self._w(b)
+  self._w(a)
+}
+
+fn Canvas2d.fill_gradient(mut self, spec Str) {
+  idx := self._str(spec)
+  self._op(16.0)
+  self._w(idx)
+}
+
+fn Canvas2d.line_width(mut self, w f64) {
+  self._op(18.0)
+  self._w(w)
+}
+
+fn Canvas2d.line_cap(mut self, cap i64) {
+  self._op(19.0)
+  self._w(f64(cap))
+}
+
+fn Canvas2d.shadow(mut self, r f64, g f64, b f64, a f64, blur f64) {
+  self._op(23.0)
+  self._w(r)
+  self._w(g)
+  self._w(b)
+  self._w(a)
+  self._op(24.0)
+  self._w(blur)
+}
+
+fn Canvas2d.fill(mut self) {
+  self._op(29.0)
+  self._w(0.0)
+  self._w(0.0)
+}
+
+fn Canvas2d.stroke(mut self) {
+  self._op(30.0)
+  self._w(0.0)
+}
+
+fn Canvas2d.fill_rect(mut self, x f64, y f64, w f64, h f64) {
+  self._op(32.0)
+  self._w(x)
+  self._w(y)
+  self._w(w)
+  self._w(h)
+}
+
+fn Canvas2d.stroke_rect(mut self, x f64, y f64, w f64, h f64) {
+  self._op(33.0)
+  self._w(x)
+  self._w(y)
+  self._w(w)
+  self._w(h)
+}
+
+fn Canvas2d.clear_rect(mut self, x f64, y f64, w f64, h f64) {
+  self._op(34.0)
+  self._w(x)
+  self._w(y)
+  self._w(w)
+  self._w(h)
+}
+
+fn Canvas2d.line_dash(mut self, pattern Str, offset f64) {
+  idx := self._str(pattern)
+  self._op(40.0)
+  self._w(idx)
+  self._op(41.0)
+  self._w(offset)
+}
+
+fn Canvas2d.path_svg(mut self, d Str) {
+  idx := self._str(d)
+  self._op(42.0)
+  self._w(idx)
+}
+
+fn Canvas2d.to_json(self) Json {
+  obj := json.obj()
+  obj.set("words", self.words.copy())
+  obj.set("strings", self.strings.copy())
+  obj.set("keep", Bool(self.keep))
+  obj
+}
+
+// ---------- 3D PBR scenes ----------
+
+struct Material { data Json }
+
+fn material(r f64, g f64, b f64, a f64) Material {
+  col := json.arr()
+  col.push(Num(r))
+  col.push(Num(g))
+  col.push(Num(b))
+  col.push(Num(a))
+  data := json.obj()
+  data.set("color", own col)
+  Material{data: data}
+}
+
+fn Material.pbr(mut self, metal f64, rough f64) {
+  self.data.set("metal", Num(metal))
+  self.data.set("rough", Num(rough))
+}
+
+fn Material.clearcoat(mut self, coat f64, rough f64) {
+  self.data.set("clearcoat", Num(coat))
+  self.data.set("clearcoatRoughness", Num(rough))
+}
+
+fn Material.rim(mut self, r f64, g f64, b f64, power f64) {
+  col := json.arr()
+  col.push(Num(r))
+  col.push(Num(g))
+  col.push(Num(b))
+  self.data.set("rimColor", own col)
+  self.data.set("rimPower", Num(power))
+}
+
+struct Scene { data Json }
+
+fn scene() Scene {
+  data := json.obj()
+  data.set("lights", json.arr())
+  data.set("meshes", json.arr())
+  Scene{data: data}
+}
+
+fn _vec3(x f64, y f64, z f64) Json {
+  v := json.arr()
+  v.push(Num(x))
+  v.push(Num(y))
+  v.push(Num(z))
+  v
+}
+
+fn Scene.camera(mut self, fov f64, px f64, py f64, pz f64, lx f64, ly f64, lz f64) {
+  cam := json.obj()
+  cam.set("fovY", Num(fov))
+  cam.set("near", Num(0.1))
+  cam.set("far", Num(100.0))
+  cam.set("position", _vec3(px, py, pz))
+  cam.set("lookAt", _vec3(lx, ly, lz))
+  self.data.set("camera", own cam)
+}
+
+fn Scene.background(mut self, color Str) { self.data.set("background", Text(color.copy())) }
+fn Scene.tonemap(mut self, mode Str) { self.data.set("tonemap", Text(mode.copy())) }
+
+fn Scene.environment(mut self, preset Str, intensity f64, skybox bool) {
+  env := json.obj()
+  env.set("preset", Text(preset.copy()))
+  env.set("intensity", Num(intensity))
+  env.set("skybox", Bool(skybox))
+  self.data.set("environment", own env)
+}
+
+fn Scene.dir_light(mut self, dx f64, dy f64, dz f64, r f64, g f64, b f64, intensity f64) {
+  l := json.obj()
+  l.set("kind", Text("dir"))
+  l.set("dir", _vec3(dx, dy, dz))
+  l.set("color", _vec3(r, g, b))
+  l.set("intensity", Num(intensity))
+  lights := self.data.get("lights").unwrap()
+  lights.push(own l)
+  self.data.set("lights", own lights)
+}
+
+fn Scene.mesh(mut self, name Str, kind Str, mat Material, px f64, py f64, pz f64, rx f64, ry f64, rz f64, scale f64) {
+  geo := json.obj()
+  geo.set("kind", Text(kind.copy()))
+  xf := json.obj()
+  xf.set("pos", _vec3(px, py, pz))
+  xf.set("rotEulerDeg", _vec3(rx, ry, rz))
+  xf.set("scale", Num(scale))
+  m := json.obj()
+  m.set("name", Text(name.copy()))
+  m.set("geo", own geo)
+  m.set("material", mat.data.copy())
+  m.set("transform", own xf)
+  meshes := self.data.get("meshes").unwrap()
+  meshes.push(own m)
+  self.data.set("meshes", own meshes)
+}
+
+// ---------- Declarative UI views ----------
+
+// A native view value. Rebuild it when application state changes; the engine diffs it.
+struct Node { data Json }
+
+fn element(tag Str) Node {
+  data := json.obj()
+  data.set("tag", Text(tag.copy()))
+  data.set("attrs", json.arr())
+  data.set("on", json.arr())
+  data.set("kids", json.arr())
+  Node{data: data}
+}
+
+fn text(value Str) Node {
+  data := json.obj()
+  data.set("text", Text(value.copy()))
+  Node{data: data}
+}
+
+fn div() Node { element("div") }
+fn span(value Str) Node {
+  n := element("span")
+  n.child(text(value))
+  n
+}
+
+fn h1(value Str) Node {
+  n := element("h1")
+  n.child(text(value))
+  n
+}
+
+fn h2(value Str) Node {
+  n := element("h2")
+  n.child(text(value))
+  n
+}
+
+fn p(value Str) Node {
+  n := element("p")
+  n.child(text(value))
+  n
+}
+
+fn button(label Str, handler u32) Node {
+  n := element("button")
+  n.on("click", handler)
+  n.child(text(label))
+  n
+}
+
+fn input(kind Str, value Str) Node {
+  n := element("input")
+  n.attr("type", kind)
+  n.attr("value", value)
+  n
+}
+
+fn canvas(width i64, height i64) Node {
+  n := element("canvas")
+  n.attr("width", "{width}")
+  n.attr("height", "{height}")
+  n
+}
+
+fn dialog(modal bool) Node {
+  n := element("dialog")
+  n.attr("modal", if modal { "true" } else { "false" })
+  n
+}
+
+fn audio(src Str, playing bool) Node {
+  n := element("audio")
+  n.attr("src", src)
+  n.attr("playing", if playing { "true" } else { "false" })
+  n
+}
+
+fn video(src Str, playing bool) Node {
+  n := element("video")
+  n.attr("src", src)
+  n.attr("playing", if playing { "true" } else { "false" })
+  n
+}
+
+fn Node.key(mut self, value Str) { self.data.set("key", Text(value.copy())) }
+
+fn Node.attr(mut self, name Str, value Str) {
+  pair := json.arr()
+  pair.push(Text(name.copy()))
+  pair.push(Text(value.copy()))
+  attrs := self.data.get("attrs").unwrap()
+  attrs.push(own pair)
+  self.data.set("attrs", own attrs)
+}
+
+fn Node.id(mut self, value Str) { self.attr("id", value) }
+fn Node.class(mut self, value Str) { self.attr("class", value) }
+fn Node.style(mut self, css Str) { self.attr("style", css) }
+
+fn Node.html(mut self, markup Str) { self.data.set("html", Text(markup.copy())) }
+
+fn Node.on(mut self, kind Str, handler u32) {
+  item := json.obj()
+  item.set("kind", Text(kind.copy()))
+  item.set("handler", Num(f64(handler)))
+  listeners := self.data.get("on").unwrap()
+  listeners.push(own item)
+  self.data.set("on", own listeners)
+}
+
+fn Node.on_flags(mut self, kind Str, handler u32, flags u32) {
+  item := json.obj()
+  item.set("kind", Text(kind.copy()))
+  item.set("handler", Num(f64(handler)))
+  item.set("flags", Num(f64(flags)))
+  listeners := self.data.get("on").unwrap()
+  listeners.push(own item)
+  self.data.set("on", own listeners)
+}
+
+fn Node.child(mut self, child Node) {
+  kids := self.data.get("kids").unwrap()
+  kids.push(child.data.copy())
+  self.data.set("kids", own kids)
+}
+
+fn Node.text_child(mut self, value Str) { self.child(text(value)) }
+
+fn Node.shader(mut self, s Shader) {
+  shaders := self.data.get("shaders").or(json.arr())
+  shaders.push(s.data.copy())
+  self.data.set("shaders", own shaders)
+}
+
+fn Node.drawing(mut self, c Canvas2d) { self.data.set("drawing", c.to_json()) }
+fn Node.scene(mut self, s Scene) { self.data.set("scene", s.data.copy()) }
+fn Node.scene_json(mut self, raw Json) { self.data.set("scene", raw.copy()) }
+
+// ---------- Safe runtime bridge (+io) ----------
+
+fn error() Str +io {
+  unsafe { keel_ui_error() } reason "the returned string is copied before another frontend call"
+}
+
+fn open(title Str, css Str, width i64, height i64) !Error +io {
+  n := unsafe { keel_ui_open(title, css, width, height) } reason "strings are borrowed for the call; this thread owns the window"
+  if n < 0 { return Err(Other(error())) }
+}
+
+fn open_in(title Str, css Str, assets Str, width i64, height i64) !Error +io {
+  n := unsafe { keel_ui_open_in(title, css, assets, width, height) } reason "strings are copied, and this thread owns the window"
+  if n < 0 { return Err(Other(error())) }
+}
+
+fn window(title Str, css Str, width i64, height i64) Window !Error +io {
+  open(title, css, width, height)?
+  Window{active: true}
+}
+
+fn window_in(title Str, css Str, assets Str, width i64, height i64) Window !Error +io {
+  open_in(title, css, assets, width, height)?
+  Window{active: true}
+}
+
+fn next() i64 !Error +io {
+  n := unsafe { keel_ui_next() } reason "called on the window's owning thread"
+  if n < 0 { return Err(Other(error())) }
+  n
+}
+
+fn event() Str +io {
+  unsafe { keel_ui_event() } reason "the returned string is copied before another frontend call"
+}
+
+fn read_event() Event !Error +io { parse_event(event()) }
+
+fn step() Step !Error +io {
+  code := next()?
+  if code == 0 { return Quit }
+  if code == 2 { return Draw }
+  Event(parse_event(event())?)
+}
+
+fn commit(tree Str) !Error +io {
+  n := unsafe { keel_ui_commit(tree) } reason "the view is copied during the call, on the owning thread"
+  if n < 0 { return Err(Other(error())) }
+}
+
+fn show(tree Node) !Error +io { commit(json.encode(tree.data)) }
+
+fn pick(selector Str, x f64, y f64) Str !Error +io {
+  n := unsafe { keel_ui_pick(selector, x, y) } reason "the selector is copied, on the window's owning thread"
+  if n < 0 { return Err(Other(error())) }
+  unsafe { keel_ui_result() } reason "the result is copied before another frontend call"
+}
+
+fn animate(selector Str, from Str, to Str, duration f64, easing Str) !Error +io {
+  n := unsafe { keel_ui_animate(selector, from, to, duration, easing) } reason "strings are copied, on the window's owning thread"
+  if n < 0 { return Err(Other(error())) }
+}
+
+fn errors() Str !Error +io {
+  n := unsafe { keel_ui_errors() } reason "called on the window's owning thread"
+  if n < 0 { return Err(Other(error())) }
+  unsafe { keel_ui_result() } reason "the result is copied before another frontend call"
+}
+
+fn stats() Str !Error +io {
+  n := unsafe { keel_ui_stats() } reason "called on the window's owning thread"
+  if n < 0 { return Err(Other(error())) }
+  unsafe { keel_ui_result() } reason "the result is copied before another frontend call"
+}
+
+fn close() !Error +io {
+  n := unsafe { keel_ui_close() } reason "called on the window's owning thread"
+  if n < 0 { return Err(Other(error())) }
+}
+
+// Invoke a native engine operation. Arguments are a JSON array; the result is JSON.
+fn call(op Str, args Str) Str !Error +io {
+  n := unsafe { keel_ui_call(op, args) } reason "arguments are copied during the call, on the owning thread"
+  if n < 0 { return Err(Other(error())) }
+  unsafe { keel_ui_result() } reason "the result is copied before another frontend call"
+}
+
+fn set_title(title Str) !Error +io {
+  args := json.arr()
+  args.push(Text(title.copy()))
+  res := call("window_title", json.encode(args))?
+  if res.len() < 0 { return Err(Other("window_title failed")) }
+}
+
+fn clipboard_read() Str !Error +io {
+  raw := call("clipboard_read", "[]")?
+  json.parse(raw)?.text().or("")
+}
+
+fn clipboard_write(value Str) !Error +io {
+  args := json.arr()
+  args.push(Text(value.copy()))
+  res := call("clipboard_write", json.encode(args))?
+  if res.len() < 0 { return Err(Other("clipboard_write failed")) }
+}
+
+fn gpu_adapter() Json !Error +io {
+  raw := call("gpu_adapter", "[]")?
+  match json.parse(raw)? {
+    Text(s) => json.parse(s)
+    other => other
+  }
+}
+
+fn gpu_device() i64 !Error +io {
+  args := json.arr()
+  args.push(Text(json.encode(json.obj())))
+  raw := call("gpu_device", json.encode(args))?
+  json.parse(raw)?.int().ok_or(Other("invalid GPU device handle"))
+}
+
+fn gpu_buffer(device i64, size i64, usage i64) i64 !Error +io {
+  desc := json.obj()
+  desc.set("size", Num(f64(size)))
+  desc.set("usage", Num(f64(usage)))
+  args := json.arr()
+  args.push(Num(f64(device)))
+  args.push(Text(json.encode(desc)))
+  raw := call("gpu_buffer", json.encode(args))?
+  res := json.parse(raw)?
+  h := res.at(0).ok_or(Other("invalid GPU buffer response"))?.int().ok_or(Other("invalid GPU buffer handle"))?
+  if h == 0 {
+    msg := match res.at(2) {
+      Some(v) => v.text().or("GPU buffer allocation failed")
+      None => "GPU buffer allocation failed"
+    }
+    return Err(Other(msg))
+  }
+  h
+}
+
+fn gpu_device_destroy(device i64) !Error +io {
+  args := json.arr()
+  args.push(Num(f64(device)))
+  res := call("gpu_device_destroy", json.encode(args))?
+  if res.len() < 0 { return Err(Other("gpu_device_destroy failed")) }
+}
+
+fn gpu_stats() Json !Error +io {
+  raw := call("gpu_stats", "[]")?
+  match json.parse(raw)? {
+    Text(s) => json.parse(s)
+    other => other
+  }
+}
+
+// ---------- Window methods ----------
+
+fn Window.step(self) Step !Error +io {
+  if !self.active { return Quit }
+  step()
+}
+
+fn Window.show(self, tree Node) !Error +io { show(tree) }
+fn Window.commit(self, tree Str) !Error +io { commit(tree) }
+fn Window.title(self, title Str) !Error +io { set_title(title) }
+fn Window.animate(self, selector Str, from Str, to Str, duration f64, easing Str) !Error +io {
+  animate(selector, from, to, duration, easing)
+}
+fn Window.pick(self, selector Str, x f64, y f64) Json !Error +io { json.parse(pick(selector, x, y)?) }
+fn Window.errors(self) Json !Error +io { json.parse(errors()?) }
+fn Window.stats(self) Json !Error +io { json.parse(stats()?) }
+fn Window.gpu_adapter(self) Json !Error +io { gpu_adapter() }
+fn Window.close(mut self) !Error +io {
+  if self.active {
+    self.active = false
+    close()?
+  }
+}

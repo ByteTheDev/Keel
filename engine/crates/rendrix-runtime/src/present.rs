@@ -19,7 +19,7 @@ use rendrix_core::Motion;
 use rendrix_gfx::renderer::FrameStats;
 use rendrix_gfx::text::{FontSeed, ShapedText};
 use rendrix_gfx::{DisplayList, Renderer, TextSystem};
-use rendrix_js::canvas_ops::{flush_uploads, take_uploads, Uploads};
+use rendrix_host::canvas_ops::{flush_uploads, take_uploads, Uploads};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};

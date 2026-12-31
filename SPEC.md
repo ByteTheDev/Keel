@@ -1157,7 +1157,7 @@ fn Row.get(self, col Str) ?Val
 fn Row.int(self, col Str) i64      // panics if the column is missing or not an integer
 fn Row.real(self, col Str) f64
 fn Row.text(self, col Str) Str
-// ui (the backend of a Rendrix front end; see docs/apps.md)
+// ui (local HTTP JSON API helpers; see docs/apps.md)
 fn port() i64 +io                           // KEEL_PORT, else 7070
 fn url() Str +io                            // "http://127.0.0.1:<port>"
 fn serve<S>(own st S, h fn(Req, S) Resp +io +fs +net +db +time) !Error +io +fs +net +db +time
@@ -1165,4 +1165,23 @@ fn serve<S>(own st S, h fn(Req, S) Resp +io +fs +net +db +time) !Error +io +fs +
 fn ok(j Json) Resp                          // 200 with j as JSON
 fn error(status i64, msg Str) Resp          // {"error": msg}
 fn body(req Req) Json !Error                // the request body parsed as JSON
+// frontend (native GPU frontend powered by Rendrix; see docs/native-frontend.md)
+struct Window { active bool }
+struct Event { handler i64, kind Str, value Str, checked bool, key Str, code Str, ... }
+enum Step { Quit, Draw, Event(Event) }
+struct Node { data Json }
+struct Shader { data Json }
+struct Canvas2d { words Json, strings Json, keep bool }
+struct Scene { data Json }
+struct Material { data Json }
+fn window(title Str, css Str, width i64, height i64) Window !Error +io
+fn window_in(title Str, css Str, assets Str, width i64, height i64) Window !Error +io
+fn Window.step(self) Step !Error +io
+fn Window.show(self, tree Node) !Error +io
+fn Window.animate(self, selector Str, from Str, to Str, duration f64, easing Str) !Error +io
+fn Window.pick(self, selector Str, x f64, y f64) Json !Error +io
+fn Window.close(mut self) !Error +io
+fn liquid_glass() Shader                    // + holographic, spotlight, aurora, mesh_gradient,
+                                            //   chromatic_ripple, neon_bloom, crt, preset, wgsl
+fn gpu_adapter() Json !Error +io            // + gpu_device, gpu_buffer, gpu_device_destroy, gpu_stats
 ```

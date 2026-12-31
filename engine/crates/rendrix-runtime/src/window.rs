@@ -1,62 +1,60 @@
 //! The native window driver: winit event loop → per-window `Session` → `Presenter` → wgpu surface.
+//!
+//! The application asks for events ([`Shell::next`]), so the event loop is pumped rather than run.
+//! When a frame is due and something wants to be handled first (a `frame` listener, a timer), the
+//! frame waits until the application has committed its new view, then it is drawn at once.
 
-use crate::bundle::AppBundle;
 use crate::present::{Miss, Presenter, WindowScreen, THREADED};
 use crate::session::{KeyInput, Mods, Session, SystemClipboard};
+use crate::shell::{take_windows, ChildWindow, Next, Shell};
+use crate::spec::AppSpec;
 use accesskit_winit::Adapter;
 use rendrix_css::Cursor;
 use rendrix_gfx::{GpuContext, Renderer};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::platform::pump_events::{EventLoopExtPumpEvents, PumpStatus};
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::{CursorIcon, Theme, Window, WindowAttributes, WindowId};
 
-/// Phone/tablet shell: one full-screen window, touch input, on-demand soft keyboard.
-const MOBILE: bool = cfg!(any(target_os = "android", target_os = "ios"));
-
-/// Everything the driver needs to present and interact with one native window. Each window owns
-/// an independent `Session` (engine + JS context), so script state is isolated per window and an
-/// idle window costs no work. Per-window application state is intentionally *not* shared: shared
-/// documents/clipboard beyond the OS clipboard are follow-up work (see the A1 notes in
-/// `docs/COMPATIBILITY.md`).
+/// Everything the driver needs to present and interact with one native window. Each window has a
+/// document and an engine of its own, so an idle window costs no work.
 struct WindowState {
     window: Arc<Window>,
-    /// Renderer and swapchain. Has no screen while Android has the app suspended (the native window
-    /// is gone); it gets one back on resume.
+    /// Renderer and swapchain.
     presenter: Presenter,
     instance: wgpu::Instance,
     config: wgpu::SurfaceConfiguration,
     alpha_modes: Vec<wgpu::CompositeAlphaMode>,
     session: Session,
     pace: Pace,
-    /// When the monitor list and window placement were last handed to scripts, unless stale.
+    /// When the monitor list and window placement were last written down, unless stale.
     placement: Option<Instant>,
     mods: ModifiersState,
-    devtools: Option<crate::devtools::Devtools>,
-    // OS window ids may be reused while children are still open.
-    owner: u64,
     frame_wake: Option<Instant>,
     cursor_pos: PhysicalPosition<f64>,
-    /// Script-facing id from `window.open` (`None` for the primary window).
-    script_id: Option<(u64, u32)>,
+    /// What the view calls this window (`None` for the first one).
+    key: Option<String>,
+    /// A frame waits for the application's new view.
+    pending: bool,
+    /// The size changed since the last frame. macOS resizes in a loop of its own, during which the
+    /// application cannot run, so such a frame does not wait for it.
+    resized: bool,
+    visible: bool,
     /// Screen-reader bridge. `Some` once the adapter is attached; updates are pushed only when
     /// assistive technology is active (`update_if_active`) and only on repainted frames.
     a11y: Option<Adapter>,
     /// The tree handed to the adapter last, so a repaint only sends what changed.
-    a11y_cache: Option<rendrix_js::host::a11y::TreeCache>,
+    a11y_cache: Option<rendrix_host::a11y::TreeCache>,
     /// A file drag is hovering this window (for `dragenter` vs `dragover` synthesis).
     hovered_file: bool,
     /// Whether the OS pointer is currently shown (`cursor: none` hides it).
     cursor_visible: bool,
-    /// Soft keyboard / IME currently requested (mobile toggles it with the focused control).
-    /// Desktop-only builds never read this (the IME stays enabled); it exists on mobile only.
-    #[cfg(any(target_os = "android", target_os = "ios"))]
-    ime_on: bool,
 }
 
 /// When a window may start its frames.
@@ -75,10 +73,10 @@ struct Pace {
     blank: bool,
 }
 
-/// Frames of a hidden window: enough for `requestAnimationFrame` code to notice, as in browsers.
+/// Frames of a hidden window: enough for animations to notice the time.
 const HIDDEN_INTERVAL: Duration = Duration::from_secs(1);
 
-/// How old the monitor list and window placement scripts see may get while the page repaints.
+/// How old the monitor list and window placement may get while the window repaints.
 const PLACEMENT_REFRESH: Duration = Duration::from_millis(500);
 
 /// Bytes of decoded images handed to the GPU in one frame.
@@ -92,7 +90,7 @@ impl Pace {
 
     /// Decide when the next frame may start. A frame that presented something is followed at the
     /// presenter's pace, which is the display's. One that did not only paces at `refresh` when
-    /// continuous work (rAF/animations) is active — an idle no-op redraw must not arm a 16 ms
+    /// continuous work (animations) is active — an idle no-op redraw must not arm a 16 ms
     /// lockout that delays the next user input.
     fn after_frame(&mut self, presented: bool, continuous: bool) {
         let gap = if self.hidden {
@@ -104,9 +102,9 @@ impl Pace {
     }
 }
 
-/// Tell the page about the system's light or dark appearance. `RENDRIX_THEME` overrides it.
+/// Follow the system's light or dark appearance. `KEEL_UI_THEME` overrides it.
 fn apply_theme(session: &mut Session, system: Option<Theme>) {
-    let dark = match std::env::var("RENDRIX_THEME").map(|v| v.to_ascii_lowercase()).as_deref() {
+    let dark = match std::env::var("KEEL_UI_THEME").map(|v| v.to_ascii_lowercase()).as_deref() {
         Ok("dark") => true,
         Ok("light") => false,
         _ => match system {
@@ -136,31 +134,29 @@ fn screen(window: &Arc<Window>, surface: wgpu::Surface<'static>, config: &wgpu::
     Box::new(WindowScreen::new(surface, config.clone(), alpha_modes, Box::new(notify)))
 }
 
-struct App {
-    bundle: AppBundle,
+struct Windows {
+    spec: AppSpec,
     windows: HashMap<WindowId, WindowState>,
-    next_owner: u64,
+    main: Option<WindowId>,
+    /// Windows the view asks for that the event loop has yet to open.
+    opening: Vec<ChildWindow>,
+    /// Windows the user closed although the view still has them.
+    dismissed: HashSet<String>,
+    /// The window the event being handled came from.
+    current: Option<WindowId>,
     error: Option<String>,
-    start: Instant,
-    /// Delivers AccessKit action requests to the main loop thread (AT callbacks may fire on any
-    /// thread, but `Session` is main-thread only).
-    a11y_proxy: Option<EventLoopProxy<UserEvent>>,
-    /// `RENDRIX_DUMP_FRAME=<file.png>` writes every presented frame (throttled) to that file.
+    quit: bool,
+    /// Delivers wake-ups and AccessKit action requests to the main thread.
+    proxy: EventLoopProxy<UserEvent>,
+    /// `KEEL_UI_DUMP_FRAME=<file.png>` writes every presented frame (throttled) to that file.
     dump: Option<(std::path::PathBuf, Instant)>,
-    /// `RENDRIX_TRACE_EVENTS=1` prints every window event (debugging input).
+    /// `KEEL_UI_TRACE_EVENTS=1` prints every window event (debugging input).
     trace: bool,
-    /// Install an independent overlay inspector in each new window when requested.
-    devtools: bool,
-    /// `--devtools-port`: attachable CDP-subset WebSocket server, or `None` when disabled.
-    #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
-    devtools_server: Option<crate::devtools_protocol::DevtoolsServer>,
-    /// D2 hot reload: mtime of the CLI sidecar file last consumed.
-    hot_mtime: Option<std::time::SystemTime>,
-    /// Desktop gamepads (`gilrs`); `None` when the OS backend is unavailable.
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    /// Desktop gamepads; `None` when the system has no support for them.
     pads: Option<crate::gamepad::Pads>,
     /// Whether any gamepad was connected at the last poll (keeps the loop polling at ~60 Hz).
     pads_active: bool,
+    styles: u64,
 }
 
 /// What other threads tell the event loop.
@@ -170,8 +166,10 @@ pub enum UserEvent {
     Access(accesskit_winit::Event),
     /// The window's render thread is ready for another frame.
     Redraw(WindowId),
-    /// Background watcher wake-up (e.g. hot-reload file change while the loop is idle).
+    /// A message was posted.
     Wake,
+    /// Files the application reads changed on disk.
+    Files,
 }
 
 impl From<accesskit_winit::Event> for UserEvent {
@@ -180,87 +178,122 @@ impl From<accesskit_winit::Event> for UserEvent {
     }
 }
 
-pub fn run(bundle: AppBundle, devtools: bool) -> Result<(), String> {
-    #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
-    {
-        return run_with_devtools_port(bundle, devtools, None);
-    }
-    #[cfg(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))]
-    {
-        #[cfg(target_os = "ios")]
-        prepare_ios_environment();
-        let event_loop = EventLoop::<UserEvent>::with_user_event().build().map_err(|e| format!("event loop: {e}"))?;
-        run_event_loop(bundle, event_loop, devtools)
-    }
-}
-
-/// Start a desktop window with optional overlay inspector and optional attachable CDP-subset
-/// devtools server bound to `127.0.0.1:<port>`.
-#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
-pub fn run_with_devtools_port(bundle: AppBundle, devtools: bool, devtools_port: Option<u16>) -> Result<(), String> {
-    let server = match devtools_port {
-        Some(port) => {
-            let s = crate::devtools_protocol::DevtoolsServer::start(port, &bundle.name, &bundle.window_title())?;
-            eprintln!("[devtools] listening on http://127.0.0.1:{} ({})", s.port(), s.ws_url());
-            Some(s)
-        }
-        None => None,
-    };
-    let event_loop = EventLoop::<UserEvent>::with_user_event().build().map_err(|e| format!("event loop: {e}"))?;
-    run_event_loop_inner(bundle, event_loop, devtools, server)
-}
-
-/// The container root is read-only on iOS, so the default `~/.local/share` cannot hold
-/// `localStorage`.
-#[cfg(target_os = "ios")]
-fn prepare_ios_environment() {
-    if let Some(home) = std::env::var_os("HOME") {
-        std::env::set_var("XDG_DATA_HOME", std::path::Path::new(&home).join("Library/Application Support"));
-    }
-}
-
-/// Drive an already-built event loop (Android builds it around its `AndroidApp` handle).
-pub fn run_event_loop(bundle: AppBundle, event_loop: EventLoop<UserEvent>, devtools: bool) -> Result<(), String> {
-    run_event_loop_inner(
-        bundle,
-        event_loop,
-        devtools,
-        #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
-        None,
-    )
-}
-
-fn run_event_loop_inner(
-    bundle: AppBundle,
+/// The application's windows and the event loop they live in.
+pub struct WindowShell {
     event_loop: EventLoop<UserEvent>,
-    devtools: bool,
-    #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
-    devtools_server: Option<crate::devtools_protocol::DevtoolsServer>,
-) -> Result<(), String> {
-    event_loop.set_control_flow(ControlFlow::Wait);
-    let hot_path = std::env::var_os("RENDRIX_HOT_FILE").map(std::path::PathBuf::from);
-    let hot_mtime = hot_path.as_ref().and_then(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok());
-    let mut app = App { bundle, windows: HashMap::new(), next_owner: 0, error: None, start: Instant::now(), a11y_proxy: None, trace: std::env::var_os("RENDRIX_TRACE_EVENTS").is_some(), devtools, #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))] devtools_server, dump: std::env::var_os("RENDRIX_DUMP_FRAME").map(|p| (std::path::PathBuf::from(p), Instant::now() - Duration::from_secs(1))), hot_mtime, #[cfg(not(any(target_os = "android", target_os = "ios")))] pads: crate::gamepad::Pads::new(), pads_active: false };
-    let proxy = event_loop.create_proxy();
-    if let Some(path) = hot_path {
-        let wake_proxy = proxy.clone();
-        let mut last = hot_mtime;
-        let _ = std::thread::Builder::new().name("rendrix-hot-watch".into()).spawn(move || loop {
-            std::thread::sleep(Duration::from_millis(150));
-            let cur = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-            if cur != last {
-                last = cur;
-                if wake_proxy.send_event(UserEvent::Wake).is_err() {
-                    break;
+    state: Windows,
+    /// The application changed something since the last commit.
+    dirty: bool,
+}
+
+/// Newest modification time of the files below `dir`.
+fn newest(dir: &std::path::Path) -> Option<std::time::SystemTime> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    entries.flatten().filter(|e| !e.file_name().to_string_lossy().starts_with('.')).filter_map(|e| {
+        let m = e.metadata().ok()?;
+        if m.is_dir() { newest(&e.path()) } else { m.modified().ok() }
+    }).max()
+}
+
+impl WindowShell {
+    /// Create the first window. It appears with the first view.
+    pub fn open(spec: AppSpec) -> Result<WindowShell, String> {
+        let event_loop = EventLoop::<UserEvent>::with_user_event().build().map_err(|e| format!("event loop: {e}"))?;
+        event_loop.set_control_flow(ControlFlow::Wait);
+        let proxy = event_loop.create_proxy();
+        if let Some(dir) = spec.assets.dir.clone() {
+            let proxy = proxy.clone();
+            let mut last = newest(&dir);
+            let _ = std::thread::Builder::new().name("keel-ui-files".into()).spawn(move || loop {
+                std::thread::sleep(Duration::from_millis(200));
+                let now = newest(&dir);
+                if now != last {
+                    last = now;
+                    if proxy.send_event(UserEvent::Files).is_err() {
+                        break;
+                    }
                 }
+            });
+        }
+        let state = Windows {
+            spec,
+            windows: HashMap::new(),
+            main: None,
+            opening: Vec::new(),
+            dismissed: HashSet::new(),
+            current: None,
+            error: None,
+            quit: false,
+            proxy,
+            dump: std::env::var_os("KEEL_UI_DUMP_FRAME").map(|p| (p.into(), Instant::now() - Duration::from_secs(1))),
+            trace: std::env::var_os("KEEL_UI_TRACE_EVENTS").is_some(),
+            pads: None,
+            pads_active: false,
+            styles: 0,
+        };
+        let mut shell = WindowShell { event_loop, state, dirty: true };
+        let end = Instant::now() + Duration::from_secs(10);
+        while shell.state.main.is_none() {
+            shell.pump(Some(Duration::from_millis(5)));
+            if let Some(e) = shell.state.error.take() {
+                return Err(e);
             }
-        });
+            if Instant::now() > end {
+                return Err("the system did not start the application".into());
+            }
+        }
+        shell.state.pads = crate::gamepad::Pads::new();
+        Ok(shell)
     }
-    app.a11y_proxy = Some(proxy);
-    event_loop.run_app(&mut app).map_err(|e| format!("event loop: {e}"))?;
-    match app.error.take() {
-        Some(e) => Err(e),
-        None => Ok(()),
+
+    fn pump(&mut self, timeout: Option<Duration>) {
+        if let PumpStatus::Exit(_) = self.event_loop.pump_app_events(timeout, &mut self.state) {
+            self.state.quit = true;
+        }
+    }
+}
+
+impl Shell for WindowShell {
+    fn next(&mut self) -> Result<Next, String> {
+        loop {
+            if let Some(e) = self.state.error.take() {
+                return Err(e);
+            }
+            if self.state.quit {
+                return Ok(Next::Quit);
+            }
+            if let Some(d) = self.state.next_event() {
+                self.dirty = true;
+                return Ok(Next::Event(d));
+            }
+            if std::mem::take(&mut self.dirty) {
+                return Ok(Next::Commit);
+            }
+            let waiting: Vec<WindowId> = self.state.windows.iter().filter(|(_, w)| w.pending).map(|(id, _)| *id).collect();
+            if !waiting.is_empty() {
+                for id in waiting {
+                    self.state.draw(id);
+                }
+                continue;
+            }
+            // Elsewhere than on a Mac a wait uses the deadline from before the last commit.
+            let timeout = self.state.schedule().map(|at| at.saturating_duration_since(Instant::now()));
+            if !cfg!(target_os = "macos") {
+                self.state.show_dialogs();
+            }
+            self.pump(timeout);
+        }
+    }
+
+    fn commit(&mut self, mut view: rendrix_host::VNode) {
+        let children = take_windows(&mut view);
+        self.state.commit(view, children);
+    }
+
+    fn session(&mut self) -> Option<&mut Session> {
+        let s = &mut self.state;
+        let id = s.current.filter(|id| s.windows.contains_key(id)).or(s.main)?;
+        s.windows.get_mut(&id).map(|w| &mut w.session)
     }
 }
 
@@ -273,10 +306,8 @@ fn mods_of(m: ModifiersState) -> Mods {
     Mods { ctrl: m.control_key(), shift: m.shift_key(), alt: m.alt_key(), meta: m.super_key() }
 }
 
-fn dom_key(key: &Key) -> String {
+fn key_name(key: &Key) -> String {
     match key {
-        // The iOS soft keyboard delivers Return as a newline character.
-        Key::Character(s) if s.as_str() == "\n" => "Enter".into(),
         Key::Character(s) => s.to_string(),
         Key::Named(n) => match n {
             NamedKey::Space => " ".into(),
@@ -289,9 +320,9 @@ fn dom_key(key: &Key) -> String {
     }
 }
 
-/// `KeyboardEvent.code`. winit names the specification's `MetaLeft`/`MetaRight` (the Windows key,
+/// The name of a physical key, as in the W3C specification. winit names the specification's `MetaLeft`/`MetaRight` (the Windows key,
 /// Command on macOS) `SuperLeft`/`SuperRight`; every other `KeyCode` variant already matches.
-fn dom_code(key: PhysicalKey) -> String {
+fn code_name(key: PhysicalKey) -> String {
     match key {
         PhysicalKey::Code(KeyCode::SuperLeft) => "MetaLeft".into(),
         PhysicalKey::Code(KeyCode::SuperRight) => "MetaRight".into(),
@@ -301,8 +332,8 @@ fn dom_code(key: PhysicalKey) -> String {
 }
 
 fn translate_key(ev: &KeyEvent, mods: ModifiersState) -> KeyInput {
-    let code = dom_code(ev.physical_key);
-    KeyInput { key: dom_key(&ev.logical_key), code, text: ev.text.as_ref().map(|t| t.to_string()), repeat: ev.repeat, mods: mods_of(mods) }
+    let code = code_name(ev.physical_key);
+    KeyInput { key: key_name(&ev.logical_key), code, text: ev.text.as_ref().map(|t| t.to_string()), repeat: ev.repeat, mods: mods_of(mods) }
 }
 
 #[cfg(test)]
@@ -321,11 +352,11 @@ mod key_tests {
     }
 
     #[test]
-    fn command_and_windows_keys_use_the_dom_meta_names() {
-        assert_eq!(dom_code(PhysicalKey::Code(KeyCode::SuperLeft)), "MetaLeft");
-        assert_eq!(dom_code(PhysicalKey::Code(KeyCode::SuperRight)), "MetaRight");
-        assert_eq!(dom_code(PhysicalKey::Code(KeyCode::KeyA)), "KeyA");
-        assert_eq!(dom_code(PhysicalKey::Code(KeyCode::ControlLeft)), "ControlLeft");
+    fn command_and_windows_keys_are_called_meta() {
+        assert_eq!(code_name(PhysicalKey::Code(KeyCode::SuperLeft)), "MetaLeft");
+        assert_eq!(code_name(PhysicalKey::Code(KeyCode::SuperRight)), "MetaRight");
+        assert_eq!(code_name(PhysicalKey::Code(KeyCode::KeyA)), "KeyA");
+        assert_eq!(code_name(PhysicalKey::Code(KeyCode::ControlLeft)), "ControlLeft");
     }
 }
 
@@ -333,11 +364,11 @@ mod key_tests {
 /// Compositors match it to a `.desktop` file to pick the icon, name and taskbar grouping; winit
 /// sets no `app_id` at all unless asked, which leaves every Wayland window anonymous. Restricted to
 /// the characters a desktop-file id allows.
-#[cfg_attr(not(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")))), allow(dead_code))]
+#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
 fn desktop_app_id(name: &str) -> String {
     let id: String = name.trim().chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '-' }).collect();
     let id = id.trim_matches('-');
-    if id.is_empty() { "rendrix-app".into() } else { id.to_string() }
+    if id.is_empty() { "keel-app".into() } else { id.to_string() }
 }
 
 #[cfg(test)]
@@ -349,8 +380,8 @@ mod app_id_tests {
         assert_eq!(desktop_app_id("My App"), "My-App");
         assert_eq!(desktop_app_id("  notes.v2  "), "notes.v2");
         assert_eq!(desktop_app_id("café ☕"), "caf");
-        assert_eq!(desktop_app_id("☕☕"), "rendrix-app");
-        assert_eq!(desktop_app_id(""), "rendrix-app");
+        assert_eq!(desktop_app_id("☕☕"), "keel-app");
+        assert_eq!(desktop_app_id(""), "keel-app");
     }
 }
 
@@ -403,72 +434,6 @@ fn cursor_icon(c: Cursor) -> CursorIcon {
     }
 }
 
-/// `width`/`height` feature parsing for `window.open(url, target, features)` (`"width=800,height=600"`).
-fn parse_window_features(features: &str, fallback: (u32, u32)) -> (u32, u32) {
-    let mut w = fallback.0;
-    let mut h = fallback.1;
-    for part in features.split([',', ';']) {
-        let mut kv = part.splitn(2, '=');
-        match (kv.next().map(str::trim), kv.next().map(str::trim)) {
-            (Some("width"), Some(v)) => {
-                if let Ok(n) = v.parse::<u32>() {
-                    w = n.clamp(120, 7680);
-                }
-            }
-            (Some("height"), Some(v)) => {
-                if let Ok(n) = v.parse::<u32>() {
-                    h = n.clamp(80, 4320);
-                }
-            }
-            _ => {}
-        }
-    }
-    (w, h)
-}
-
-fn file_name_of(path: &std::path::Path) -> String {
-    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string_lossy().into_owned())
-}
-
-/// The drawable size in physical pixels. On iOS winit's `inner_size` is only the safe area while
-/// the view (and so the Metal layer) covers the whole window.
-fn surface_size(window: &Window) -> PhysicalSize<u32> {
-    #[cfg(target_os = "ios")]
-    {
-        window.outer_size()
-    }
-    #[cfg(not(target_os = "ios"))]
-    {
-        window.inner_size()
-    }
-}
-
-/// OS insets as (top, right, bottom, left) physical pixels.
-#[cfg(target_os = "ios")]
-fn window_insets(window: &Window) -> [f64; 4] {
-    let (Ok(inner), Ok(outer)) = (window.inner_position(), window.outer_position()) else { return [0.0; 4] };
-    let (safe, full) = (window.inner_size(), window.outer_size());
-    let (top, left) = ((inner.y - outer.y) as f64, (inner.x - outer.x) as f64);
-    [top, full.width as f64 - left - safe.width as f64, full.height as f64 - top - safe.height as f64, left]
-}
-
-#[cfg(target_os = "android")]
-fn window_insets(window: &Window) -> [f64; 4] {
-    use winit::platform::android::WindowExtAndroid;
-    let r = window.content_rect();
-    // An empty rect means the activity has not reported its content area yet.
-    if r.right <= r.left || r.bottom <= r.top {
-        return [0.0; 4];
-    }
-    let full = window.inner_size();
-    [r.top as f64, full.width as f64 - r.right as f64, full.height as f64 - r.bottom as f64, r.left as f64]
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn window_insets(_window: &Window) -> [f64; 4] {
-    [0.0; 4]
-}
-
 /// Set or clear the macOS Dock icon badge label (empty string clears it).
 #[cfg(target_os = "macos")]
 fn set_macos_dock_badge(label: &str) {
@@ -491,16 +456,8 @@ fn set_macos_dock_badge(label: &str) {
     }
 }
 
-/// Push the OS window insets into CSS `env(safe-area-inset-*)`. winit does not forward inset
-/// changes on Android, so this also runs every frame; `set_safe_area` no-ops when unchanged.
-fn refresh_safe_area(state: &mut WindowState) {
-    let s = state.window.scale_factor();
-    let [t, r, b, l] = window_insets(&state.window).map(|v| (v / s) as f32);
-    state.session.set_safe_area(t, r, b, l);
-}
-
 /// Move the window to a new device when the driver lost the current one (a driver update or
-/// reset, a removed GPU). Its surface stays; script is told what went with the old device.
+/// reset, a removed GPU). Its surface stays; what the application drew is drawn again.
 fn recover_gpu(state: &mut WindowState) -> Result<(), String> {
     let lost = state.session.engine.borrow().gpu.as_ref().and_then(|g| g.health.lost());
     let Some(reason) = lost else { return Ok(()) };
@@ -509,14 +466,14 @@ fn recover_gpu(state: &mut WindowState) -> Result<(), String> {
         let ctx = GpuContext::new(surface, Some(instance)).map_err(|e| format!("GPU device lost ({reason}) and not replaced: {e}"))?;
         Ok((Renderer::new(ctx.device.clone(), ctx.queue.clone(), format), ctx))
     })?;
-    eprintln!("[rendrix] GPU device lost ({reason}); continuing on {}", ctx.adapter_name());
+    eprintln!("[keel-ui] GPU device lost ({reason}); continuing on {}", ctx.adapter_name());
     state.session.replace_gpu(ctx);
     Ok(())
 }
 
 /// Match the surface and session to the window's current size.
 fn resize_window_state(state: &mut WindowState) {
-    let size = surface_size(&state.window);
+    let size = state.window.inner_size();
     let empty = size.width == 0 || size.height == 0;
     // The last frame has the old size (or was cleared on minimize): nothing but a new one may be shown.
     state.presenter.pause(true);
@@ -529,28 +486,92 @@ fn resize_window_state(state: &mut WindowState) {
     (state.config.width, state.config.height) = (size.width, size.height);
     let s = state.window.scale_factor();
     state.session.resize((size.width as f64 / s) as f32, (size.height as f64 / s) as f32, s as f32);
-    refresh_safe_area(state);
+    state.resized = true;
 }
 
 impl WindowState {
     /// Ask for a frame as soon as the window may have one.
     fn want_frame(&mut self) {
+        if self.pending || !self.visible {
+            return;
+        }
         match self.pace.hold(Instant::now()) {
             Some(at) => self.frame_wake = Some(self.frame_wake.map_or(at, |w| w.min(at))),
             None => self.window.request_redraw(),
         }
     }
+
+    /// Show a new view, and with the first one the window itself.
+    fn show(&mut self, view: rendrix_host::VNode) {
+        self.session.app.commit(view);
+        if !self.visible {
+            self.visible = true;
+            self.window.set_visible(true);
+            self.window.request_redraw();
+        } else if self.session.engine.borrow().needs_update() {
+            self.want_frame();
+        }
+    }
 }
 
-impl App {
-    /// Build one native window and boot a fresh `Session` (full app instance) in it.
-    fn create_window_state(&mut self, event_loop: &ActiveEventLoop, width: u32, height: u32, title: &str, script_id: Option<(u64, u32)>) -> Result<WindowId, String> {
+impl Windows {
+    fn next_event(&mut self) -> Option<rendrix_host::Delivery> {
+        let mut ids: Vec<WindowId> = self.windows.keys().copied().collect();
+        ids.sort_by_key(|id| Some(*id) != self.main);
+        for id in ids {
+            if let Some(d) = self.windows.get_mut(&id).and_then(|w| w.session.app.next_event()) {
+                self.current = Some(id);
+                return Some(d);
+            }
+        }
+        None
+    }
+
+    fn show_dialogs(&mut self) {
+        for w in self.windows.values() {
+            let host = w.session.app.host.clone();
+            host.borrow_mut().show_dialogs();
+        }
+    }
+
+    fn commit(&mut self, view: rendrix_host::VNode, children: Vec<ChildWindow>) {
+        self.opening.clear();
+        self.dismissed.retain(|k| children.iter().any(|c| c.key == *k));
+        let gone: Vec<WindowId> = self.windows.iter().filter(|(_, w)| w.key.as_ref().is_some_and(|k| !children.iter().any(|c| c.key == *k))).map(|(id, _)| *id).collect();
+        for id in gone {
+            self.windows.remove(&id);
+        }
+        for child in children {
+            if self.dismissed.contains(&child.key) {
+                continue;
+            }
+            match self.windows.values_mut().find(|w| w.key.as_deref() == Some(&child.key)) {
+                Some(w) => {
+                    if w.session.title() != child.title {
+                        w.session.set_title(&child.title);
+                        w.window.set_title(&child.title);
+                    }
+                    w.show(child.view);
+                }
+                None => self.opening.push(child),
+            }
+        }
+        if let Some(w) = self.main.and_then(|id| self.windows.get_mut(&id)) {
+            w.show(view);
+        }
+        if !self.opening.is_empty() {
+            let _ = self.proxy.send_event(UserEvent::Wake);
+        }
+    }
+
+    /// Build one native window with a document of its own.
+    fn create_window_state(&mut self, event_loop: &ActiveEventLoop, (width, height): (u32, u32), title: &str, key: Option<String>) -> Result<WindowId, String> {
         // AccessKit requires the adapter to exist before the window is shown for the first time.
         let attrs = WindowAttributes::default().with_visible(false).with_title(title).with_inner_size(LogicalSize::new(width as f64, height as f64));
-        #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
+        #[cfg(all(unix, not(target_os = "macos")))]
         let attrs = {
             use winit::platform::wayland::WindowAttributesExtWayland;
-            let id = desktop_app_id(&self.bundle.name);
+            let id = desktop_app_id(&self.spec.name);
             attrs.with_name(id.clone(), id)
         };
         let window = Arc::new(event_loop.create_window(attrs).map_err(|e| format!("create window: {e}"))?);
@@ -561,7 +582,7 @@ impl App {
         let caps = surface.get_capabilities(&ctx.adapter);
         // Blend in sRGB space like CSS does: use a non-sRGB surface format.
         let format = caps.formats.iter().find(|f| !f.is_srgb()).copied().unwrap_or(caps.formats[0]);
-        let size = surface_size(&window);
+        let size = window.inner_size();
         let alpha_modes = caps.alpha_modes.clone();
         let alpha_mode = alpha_modes.iter().copied().find(|m| *m == wgpu::CompositeAlphaMode::Opaque).unwrap_or(alpha_modes[0]);
         let config = wgpu::SurfaceConfiguration {
@@ -578,28 +599,34 @@ impl App {
         let renderer = Renderer::new(ctx.device.clone(), ctx.queue.clone(), format);
         let scale = window.scale_factor();
         let (lw, lh) = (size.width as f64 / scale, size.height as f64 / scale);
-        if script_id.is_none() {
-            eprintln!("[rendrix] adapter: {}  surface: {:?}  scale: {scale}", {
+        if self.trace {
+            eprintln!("[keel-ui] adapter: {}  surface: {:?}  scale: {scale}", {
                 let i = ctx.adapter.get_info();
                 format!("{} ({:?})", i.name, i.backend)
             }, format);
         }
-        #[cfg(not(target_os = "android"))]
-        let desktop: Option<Box<dyn rendrix_js::desktop::DesktopBackend>> = Some(Box::new(crate::desktop_native::NativeDesktop::new()));
-        // Android has no OS backend: the host refuses these APIs there.
-        #[cfg(target_os = "android")]
-        let desktop: Option<Box<dyn rendrix_js::desktop::DesktopBackend>> = None;
-        let rendering = self.bundle.rendering.resolve();
-        let mut session = Session::new_native(&self.bundle, Box::new(SystemClipboard::new()), (lw as f32, lh as f32, scale as f32), desktop, ctx)?;
+        let rendering = self.spec.rendering.resolve();
+        let mut session = Session::new(&self.spec, Box::new(SystemClipboard::new()), (lw as f32, lh as f32, scale as f32));
+        {
+            let mut host = session.app.host.borrow_mut();
+            host.set_desktop_backend(Box::new(crate::desktop_native::NativeDesktop::new()));
+            host.set_media_output(rendrix_host::MediaOutput::Device);
+            let proxy = std::sync::Mutex::new(self.proxy.clone());
+            host.signals.set_waker(Arc::new(move || {
+                let _ = proxy.lock().unwrap_or_else(|e| e.into_inner()).send_event(UserEvent::Wake);
+            }));
+        }
+        session.app.attach_gpu(ctx);
+        session.set_title(title);
         // `request_redraw` waits for the main thread on macOS, so ask through the event loop there.
-        let wake: Box<dyn Fn() + Send + Sync> = match self.a11y_proxy.clone().filter(|_| cfg!(target_os = "macos")) {
-            Some(proxy) => Box::new(move || {
+        let wake: Box<dyn Fn() + Send + Sync> = if cfg!(target_os = "macos") {
+            let proxy = self.proxy.clone();
+            Box::new(move || {
                 let _ = proxy.send_event(UserEvent::Redraw(id));
-            }),
-            None => {
-                let waker = window.clone();
-                Box::new(move || waker.request_redraw())
-            }
+            })
+        } else {
+            let waker = window.clone();
+            Box::new(move || waker.request_redraw())
         };
         apply_theme(&mut session, window.theme());
         let presenter = Presenter::new(renderer, screen(&window, surface, &config, alpha_modes.clone()), (config.width, config.height), THREADED && rendering.render_thread, wake);
@@ -616,56 +643,19 @@ impl App {
         let refresh = refresh_interval(&window);
         presenter.set_interval(refresh);
         let pace = Pace { last: Instant::now(), not_before: None, refresh, limit: rendering.frame_interval, hidden: false, blank: true };
-        // Mobile opens the soft keyboard only once a text control has focus.
-        window.set_ime_allowed(!MOBILE);
-        // Attach the screen-reader bridge before first show; a missing proxy (tests) skips it.
-        let a11y = self.a11y_proxy.clone().map(|proxy| Adapter::with_event_loop_proxy(event_loop, &window, proxy));
-        let mut devtools = self.devtools.then(crate::devtools::Devtools::new);
-        if let Some(d) = &mut devtools {
-            d.install(&mut session)?;
-        }
-        let owner = self.next_owner;
-        self.next_owner += 1;
-        window.set_visible(true);
-        window.request_redraw();
-        self.windows.insert(id, WindowState { owner, frame_wake: None, devtools, mods: ModifiersState::empty(), window, presenter, instance, config, alpha_modes, session, pace, placement: None, cursor_pos: PhysicalPosition::new(0.0, 0.0), script_id, hovered_file: false, cursor_visible: true, #[cfg(any(target_os = "android", target_os = "ios"))] ime_on: false, a11y, a11y_cache: None });
-        let state = self.windows.get_mut(&id).expect("just inserted");
-        if MOBILE {
-            state.session.set_max_touch_points(5);
-        }
-        refresh_safe_area(state);
+        window.set_ime_allowed(true);
+        // The screen-reader bridge has to exist before the window is first shown.
+        let a11y = Some(Adapter::with_event_loop_proxy(event_loop, &window, self.proxy.clone()));
+        self.windows.insert(id, WindowState { frame_wake: None, mods: ModifiersState::empty(), window, presenter, instance, config, alpha_modes, session, pace, placement: None, cursor_pos: PhysicalPosition::new(0.0, 0.0), key, pending: false, resized: false, visible: false, hovered_file: false, cursor_visible: true, a11y, a11y_cache: None });
         Ok(id)
     }
 
-    /// Secondary windows requested by script (`window.open`). Runs once per event-loop turn; each
-    /// new window boots its own app instance, so this never blocks the frame loop beyond one boot.
-    fn drain_window_requests(&mut self, event_loop: &ActiveEventLoop) {
-        let mut opens = Vec::new();
-        let mut closes = Vec::new();
-        for state in self.windows.values() {
-            let mut host = state.session.js.host.borrow_mut();
-            opens.extend(std::mem::take(&mut host.window_open_requests).into_iter().map(|r| (r, state.owner)));
-            closes.extend(host.window_close_requests.drain(..).map(|id| (state.owner, id)));
-        }
-        for (req, owner) in opens {
-            if MOBILE {
-                eprintln!("[rendrix] window.open is not supported on Android/iOS");
-                continue;
-            }
-            // New windows start at the bundle size unless `features` says otherwise.
-            let (w, h) = parse_window_features(&req.features, (self.bundle.width, self.bundle.height));
-            let title = if req.url.is_empty() { self.bundle.window_title() } else { format!("{} — {}", self.bundle.window_title(), req.url) };
-            if let Err(e) = self.create_window_state(event_loop, w, h, &title, Some((owner, req.id))) {
-                eprintln!("[rendrix] window.open failed: {e}");
-            }
-        }
-        if !closes.is_empty() {
-            let ids: Vec<WindowId> = self.windows.iter().filter(|(_, s)| s.script_id.is_some_and(|id| closes.contains(&id))).map(|(wid, _)| *wid).collect();
-            for wid in ids {
-                self.windows.remove(&wid);
-            }
-            if self.windows.is_empty() {
-                event_loop.exit();
+    /// Open the windows the last view added.
+    fn open_children(&mut self, event_loop: &ActiveEventLoop) {
+        for child in std::mem::take(&mut self.opening) {
+            match self.create_window_state(event_loop, child.size, &child.title, Some(child.key.clone())) {
+                Ok(id) => self.windows.get_mut(&id).expect("just inserted").show(child.view),
+                Err(e) => eprintln!("[keel-ui] could not open window '{}': {e}", child.key),
             }
         }
     }
@@ -675,49 +665,38 @@ impl App {
         ((p.x / s) as f32, (p.y / s) as f32)
     }
 
-    /// Synthesize a drag-and-drop DOM event from an OS file event. Routed through the public
-    /// `JsRuntime::dispatch` entry point, so no session-pump changes are needed.
-    fn dispatch_files(&mut self, id: WindowId, kind: &str) {
+    fn drag_files(&mut self, id: WindowId, kind: &str, paths: &[String]) {
         let Some(state) = self.windows.get_mut(&id) else { return };
-        let (x, y) = {
-            let s = state.window.scale_factor();
-            ((state.cursor_pos.x / s) as f32, (state.cursor_pos.y / s) as f32)
-        };
-        let target = state.session.engine.borrow().hit_test(x, y);
-        let init = serde_json::json!({ "clientX": x, "clientY": y, "button": 0, "dataTransfer": { "files": [], "dropEffect": "copy" } });
-        state.session.js.dispatch(kind, target, &init);
+        let s = state.window.scale_factor();
+        state.session.files(kind, (state.cursor_pos.x / s) as f32, (state.cursor_pos.y / s) as f32, paths);
     }
 
-    fn dispatch_drop(&mut self, id: WindowId, paths: Vec<std::path::PathBuf>) {
-        let Some(state) = self.windows.get_mut(&id) else { return };
-        state.hovered_file = false;
-        let (x, y) = {
-            let s = state.window.scale_factor();
-            ((state.cursor_pos.x / s) as f32, (state.cursor_pos.y / s) as f32)
-        };
-        let target = state.session.engine.borrow().hit_test(x, y);
-        let files: Vec<serde_json::Value> = paths.iter().map(|p| serde_json::json!({ "name": file_name_of(p), "path": p.to_string_lossy() })).collect();
-        let init = serde_json::json!({ "clientX": x, "clientY": y, "button": 0, "dataTransfer": { "files": files, "dropEffect": "copy" } });
-        state.session.js.dispatch("drop", target, &init);
-        state.window.request_redraw();
-    }
-
-    fn close_window(&mut self, event_loop: &ActiveEventLoop, id: WindowId) {
-        let Some(window) = self.windows.remove(&id) else { return };
-        // A protocol session belongs to the primary window for its entire life.
-        #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
-        if window.script_id.is_none() {
-            self.devtools_server = None;
-        }
-        drop(window);
-        if self.windows.is_empty() {
-            event_loop.exit();
+    /// Close a window. The first one takes the application with it.
+    fn close_window(&mut self, id: WindowId) {
+        let Some(mut w) = self.windows.remove(&id) else { return };
+        match w.key.take() {
+            None => self.quit = true,
+            Some(key) => {
+                self.dismissed.insert(key);
+                // The listener is in the view the first window was built from.
+                let body = w.session.engine.borrow().doc.body();
+                if let Some(body) = body {
+                    w.session.app.emit("close", body, Default::default());
+                }
+                if let Some(main) = self.main.and_then(|id| self.windows.get_mut(&id)) {
+                    while let Some(d) = w.session.app.next_event() {
+                        main.session.app.deliver(d);
+                    }
+                }
+            }
         }
     }
 
-    fn redraw(&mut self, event_loop: &ActiveEventLoop, id: WindowId) {
+    /// A frame is due: collect what the application has to handle first, or draw it.
+    fn redraw(&mut self, id: WindowId) {
         let Some(state) = self.windows.get_mut(&id) else { return };
-        if !state.presenter.has_screen() {
+        if state.pending {
+            self.draw(id);
             return;
         }
         if let Some(at) = state.pace.hold(Instant::now()) {
@@ -729,27 +708,29 @@ impl App {
             return;
         }
         state.pace.last = Instant::now();
-        if MOBILE {
-            refresh_safe_area(state);
-        }
         if let Err(e) = recover_gpu(state) {
             self.error = Some(e);
-            event_loop.exit();
             return;
         }
-        // The overlay ticks before the frame so its DOM changes are laid out and painted in
-        // this same frame. It only pulls a snapshot while the panel is open.
-        let repaint = state.devtools.as_mut().is_some_and(|d| d.tick(&mut state.session));
-        let info = state.session.frame();
-        if repaint {
-            state.window.request_redraw();
+        let live = std::mem::take(&mut state.resized);
+        if state.session.begin_frame() && !live {
+            state.pending = true;
+            return;
         }
+        self.draw(id);
+    }
+
+    /// Style, lay out and present a window's document as it is now.
+    fn draw(&mut self, id: WindowId) {
+        let Some(state) = self.windows.get_mut(&id) else { return };
+        state.pending = false;
+        let info = state.session.finish_frame();
         if info.quit {
-            if state.session.js.quit_requested() {
-                event_loop.exit();
-            } else {
-                self.close_window(event_loop, id);
-            }
+            self.quit = true;
+            return;
+        }
+        if info.close {
+            self.close_window(id);
             return;
         }
         if let Some(t) = &info.title {
@@ -759,7 +740,7 @@ impl App {
             let _ = state.window.request_inner_size(LogicalSize::new(w as f64, h as f64));
         }
         for cmd in &info.window_commands {
-            use rendrix_js::WindowCommand as WC;
+            use rendrix_host::WindowCommand as WC;
             match cmd {
                 WC::SetMinSize(w, h) => state.window.set_min_inner_size(Some(LogicalSize::new(*w as f64, *h as f64))),
                 WC::SetMaxSize(w, h) => state.window.set_max_inner_size(Some(LogicalSize::new(*w as f64, *h as f64))),
@@ -769,12 +750,11 @@ impl App {
                 }
                 WC::SetDecorations(on) => state.window.set_decorations(*on),
                 WC::SetResizable(on) => state.window.set_resizable(*on),
-                WC::SetClickThrough(on) => { let _ = state.window.set_cursor_hittest(!*on); }
                 WC::SetTransparent(on) => {
                     state.window.set_transparent(*on);
                     state.presenter.set_transparent(*on);
-                    state.pace.blank = true;
                 }
+                WC::SetClickThrough(on) => { let _ = state.window.set_cursor_hittest(!*on); }
                 WC::SetFullscreen(on) => {
                     state.window.set_fullscreen(if *on { Some(winit::window::Fullscreen::Borderless(None)) } else { None });
                 }
@@ -798,12 +778,6 @@ impl App {
                         state.window.set_outer_position(PhysicalPosition::new(x, y));
                     }
                 }
-                WC::Relaunch => {
-                    if let Ok(exe) = std::env::current_exe() {
-                        let _ = std::process::Command::new(exe).args(std::env::args().skip(1)).spawn();
-                        event_loop.exit();
-                    }
-                }
                 WC::SetBadge(label) => {
                     #[cfg(target_os = "macos")]
                     set_macos_dock_badge(label);
@@ -813,7 +787,7 @@ impl App {
                 WC::SetTaskbarProgress(_, _) | WC::SetTitle(_) | WC::Close | WC::Resize(_, _) | WC::Quit => {}
             }
         }
-        // Keep sys.monitors() and window.saveState() fresh. Asking the system takes longer than many
+        // Keep the monitor list and window placement fresh. Asking the system takes longer than many
         // frames do, so only when something may have changed, or it has been a while.
         if !info.window_commands.is_empty() {
             state.placement = None;
@@ -833,8 +807,8 @@ impl App {
                         "name": m.name(),
                         "width": sz.width,
                         "height": sz.height,
-                        "scaleFactor": m.scale_factor(),
-                        "refreshRateMillihertz": m.refresh_rate_millihertz(),
+                        "scale": m.scale_factor(),
+                        "refresh": m.refresh_rate_millihertz().map(|r| r as f64 / 1000.0),
                         "x": pos.x,
                         "y": pos.y,
                         "primary": idx == 0,
@@ -852,10 +826,10 @@ impl App {
                 "maximized": state.window.is_maximized(),
                 "minimized": state.window.is_minimized().unwrap_or(false),
                 "fullscreen": state.window.fullscreen().is_some(),
+                "scale": sf,
+                "monitors": monitors,
             });
-            let mut host = state.session.js.host.borrow_mut();
-            host.sys_state.monitors_json = serde_json::Value::Array(monitors).to_string();
-            host.window_state_json = wstate.to_string();
+            state.session.app.host.borrow_mut().window_state_json = wstate.to_string();
         }
         if let Some(c) = info.cursor {
             let visible = c != Cursor::None;
@@ -867,24 +841,16 @@ impl App {
                 state.window.set_cursor(cursor_icon(c));
             }
         }
-        // Mobile: show the soft keyboard exactly while a text control has focus. Desktop keeps the
-        // IME enabled permanently (composition must work before the first keystroke).
-        #[cfg(any(target_os = "android", target_os = "ios"))]
-        if info.text_input != state.ime_on {
-            state.ime_on = info.text_input;
-            state.window.set_ime_allowed(info.text_input);
-        }
         if let Some(r) = state.session.caret_rect() {
             state.window.set_ime_cursor_area(LogicalPosition::new(r[0] as f64, r[1] as f64), LogicalSize::new(r[2] as f64, r[3] as f64));
         }
-        let size = surface_size(&state.window);
+        let size = state.window.inner_size();
         if size.width == 0 || size.height == 0 {
             return;
         }
         let missed = state.presenter.missed();
         if let Some(Miss::Fatal(e)) = missed {
             self.error = Some(e);
-            event_loop.exit();
             return;
         }
         let present = info.repainted || state.pace.blank || missed.is_some();
@@ -907,7 +873,7 @@ impl App {
         // only the nodes whose semantics changed since the last push.
         if info.repainted {
             if let Some(adapter) = state.a11y.as_mut() {
-                if let Some(update) = rendrix_js::host::a11y::update(&state.session.js.host.borrow(), &mut state.a11y_cache) {
+                if let Some(update) = rendrix_host::a11y::update(&state.session.app.host.borrow(), &mut state.a11y_cache) {
                     adapter.update_if_active(|| update);
                 }
             }
@@ -919,67 +885,10 @@ impl App {
     }
 }
 
-impl ApplicationHandler<UserEvent> for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if !self.windows.is_empty() {
-            // Back from suspension: the app state survived, only the native surface did not.
-            for state in self.windows.values_mut() {
-                if !state.presenter.has_screen() {
-                    match state.instance.create_surface(state.window.clone()) {
-                        Ok(surface) => state.presenter.set_screen(Some(screen(&state.window, surface, &state.config, state.alpha_modes.clone()))),
-                        Err(e) => {
-                            self.error = Some(format!("recreate surface: {e}"));
-                            event_loop.exit();
-                            return;
-                        }
-                    }
-                    resize_window_state(state);
-                    // The new surface holds nothing yet: present even if the page is unchanged.
-                    state.pace.blank = true;
-                    state.window.request_redraw();
-                }
-            }
-            return;
-        }
-        let (w, h) = (self.bundle.width, self.bundle.height);
-        let title = self.bundle.window_title();
-        if let Err(e) = self.create_window_state(event_loop, w, h, &title, None) {
-            self.error = Some(e);
-            event_loop.exit();
-        }
-    }
-
-    fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
-        // Android destroys the native window here; the surface must not outlive it.
-        if cfg!(target_os = "android") {
-            for state in self.windows.values_mut() {
-                state.presenter.set_screen(None);
-            }
-        }
-    }
-
-    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        // D2 hot reload: consume the CLI sidecar (mtime-polled, never blocks the loop).
-        if let Some(path) = std::env::var_os("RENDRIX_HOT_FILE") {
-            let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-            if mtime != self.hot_mtime {
-                self.hot_mtime = mtime;
-                if let Ok(text) = std::fs::read_to_string(&path) {
-                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
-                        let modules: std::collections::BTreeMap<String, String> = v["modules"].as_object().map(|o| o.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string())).collect()).unwrap_or_default();
-                        for state in self.windows.values_mut() {
-                            match crate::hot_reload::apply_module_update(&mut state.session, modules.clone()) {
-                                Ok(ran) => eprintln!("[hot] applied: {}", ran.join(", ")),
-                                Err(e) => eprintln!("[hot] rejected: {e}"),
-                            }
-                            state.window.request_redraw();
-                        }
-                    }
-                }
-            }
-        }
-        // Gamepads have no OS wake-up here: poll them each loop turn and keep the loop ticking while one is connected.
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+impl Windows {
+    /// Run timers, ask for the frames that are due, and say when to look again.
+    fn schedule(&mut self) -> Option<Instant> {
+        // The system does not wake us for gamepads: poll, and keep going while one is connected.
         if let Some(pads) = self.pads.as_mut() {
             let snapshot = pads.poll();
             self.pads_active = snapshot.iter().any(|(_, s)| s.is_some());
@@ -989,70 +898,63 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
         }
-        let mut earliest: Option<Instant> = None;
-        let mut need_wait = false;
-        #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
-        if let Some(server) = self.devtools_server.as_mut() {
-            need_wait = true;
-            let target_id = self
-                .windows
-                .iter()
-                .find(|(_, s)| s.script_id.is_none())
-                .map(|(wid, _)| *wid);
-            if let Some(wid) = target_id {
-                if let Some(state) = self.windows.get_mut(&wid) {
-                    let presenter = &mut state.presenter;
-                    let window = &state.window;
-                    let outcome = server.poll(&mut state.session, &mut |session| {
-                        let size = surface_size(window);
-                        if size.width == 0 || size.height == 0 {
-                            return Err("window has zero drawable size".into());
-                        }
-                        session.engine.borrow_mut().ensure_layout();
-                        let rgba = presenter.capture(session, (size.width, size.height), window.scale_factor() as f32);
-                        crate::devtools_protocol::encode_png(&rgba, size.width, size.height)
-                    });
-                    if outcome.handled {
-                        window.request_redraw();
-                    }
-                    if outcome.close_requested {
-                        event_loop.exit();
-                        return;
-                    }
-                }
-            }
+        let now = Instant::now();
+        let mut earliest = self.pads_active.then(|| now + Duration::from_millis(16));
+        let mut at_latest = |at: Instant| earliest = Some(earliest.map_or(at, |e: Instant| e.min(at)));
+        if self.quit || self.error.is_some() || !self.opening.is_empty() {
+            at_latest(now);
         }
         for state in self.windows.values_mut() {
             let next = state.session.pump();
-            let tick = state.session.js.tick_info();
-            let wanted = state.session.engine.borrow().needs_update() || tick.wants_frame;
-            if wanted {
+            let tick = state.session.app.tick_info();
+            if state.session.app.has_events() {
+                at_latest(now);
+                continue;
+            }
+            if state.session.engine.borrow().needs_update() || tick.wants_frame {
                 state.want_frame();
             }
-            need_wait |= tick.pending_io;
+            if tick.pending_io {
+                at_latest(now + Duration::from_millis(16));
+            }
             // Session clocks start at different instants. Convert each deadline
             // before comparing it with another window's or the I/O poll interval.
             if let Some(at) = next.and_then(|t| wake_at(t, state.session.now_s())) {
-                earliest = Some(earliest.map_or(at, |e| e.min(at)));
+                at_latest(at);
             }
             if let Some(at) = state.frame_wake {
-                if at <= Instant::now() {
+                if at <= now {
                     state.frame_wake = None;
                     state.window.request_redraw();
                 } else {
-                    earliest = Some(earliest.map_or(at, |e| e.min(at)));
+                    at_latest(at);
                 }
             }
         }
-        self.drain_window_requests(event_loop);
-        if need_wait || self.pads_active {
-            let poll = Instant::now() + Duration::from_millis(16);
-            earliest = Some(earliest.map_or(poll, |e| e.min(poll)));
+        earliest
+    }
+}
+
+impl ApplicationHandler<UserEvent> for Windows {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.main.is_some() {
+            return;
         }
-        event_loop.set_control_flow(earliest.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+        let (size, title) = ((self.spec.width, self.spec.height), self.spec.window_title());
+        match self.create_window_state(event_loop, size, &title, None) {
+            Ok(id) => self.main = Some(id),
+            Err(e) => self.error = Some(e),
+        }
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.show_dialogs();
+        self.open_children(event_loop);
+        let next = self.schedule();
+        event_loop.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+    }
+
+    fn window_event(&mut self, _event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         if self.trace && !matches!(event, WindowEvent::RedrawRequested) {
             eprintln!("[event] {event:?}");
         }
@@ -1067,22 +969,18 @@ impl ApplicationHandler<UserEvent> for App {
         }
         match event {
             WindowEvent::CloseRequested => {
-                // `rendrix.app.onBeforeQuit`: the page may veto closing the primary window. A page
-                // that throws or has no hook never traps the user in the window.
-                if let Some(state) = self.windows.get_mut(&id).filter(|s| s.script_id.is_none()) {
-                    if matches!(state.session.js.eval("__rendrix_beforeQuit()"), Ok(rendrix_js::Val::Bool(false))) {
-                        state.window.request_redraw();
-                        return;
-                    }
+                // An application that listens decides itself whether the window closes.
+                if let Some(state) = self.windows.get_mut(&id).filter(|s| s.key.is_none() && s.session.app.hears("closerequest")) {
+                    state.session.app.announce("closerequest", Default::default());
+                    return;
                 }
-                self.close_window(event_loop, id);
+                self.close_window(id);
                 return;
             }
             WindowEvent::RedrawRequested => {
-                self.redraw(event_loop, id);
+                self.redraw(id);
                 return;
             }
-            // The event's size is ignored: on iOS it is the safe area, not the drawable.
             WindowEvent::Resized(_) => {
                 if let Some(state) = self.windows.get_mut(&id) {
                     resize_window_state(state);
@@ -1177,7 +1075,7 @@ impl ApplicationHandler<UserEvent> for App {
                 // winit touch ids are 64-bit; DOM touch identifiers are small ints.
                 let tid = (touch.id & 0xffff) as u32;
                 if let Some(st) = self.windows.get_mut(&id) {
-                    if st.session.js.host.borrow().max_touch_points == 0 {
+                    if st.session.app.host.borrow().max_touch_points == 0 {
                         st.session.set_max_touch_points(5);
                     }
                     match touch.phase {
@@ -1189,15 +1087,6 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
-                // Android Back: the page may cancel it (`keydown` "GoBack"); otherwise leave the app.
-                if cfg!(target_os = "android") && event.logical_key == Key::Named(NamedKey::BrowserBack) {
-                    if event.state == ElementState::Pressed && !event.repeat {
-                        if self.windows.get_mut(&id).is_some_and(|s| s.session.back_requested()) {
-                            event_loop.exit();
-                        }
-                    }
-                    return;
-                }
                 if let Some(s) = self.windows.get_mut(&id) {
                     let k = translate_key(&event, s.mods);
                     if event.state == ElementState::Released {
@@ -1207,7 +1096,7 @@ impl ApplicationHandler<UserEvent> for App {
                         if s.session.key_down(k) && !event.repeat {
                             match shortcut {
                                 Some(MacShortcut::Close) => {
-                                    self.close_window(event_loop, id);
+                                    self.close_window(id);
                                     return;
                                 }
                                 Some(MacShortcut::Minimize) => s.window.set_minimized(true),
@@ -1231,17 +1120,19 @@ impl ApplicationHandler<UserEvent> for App {
                 if let Some(s) = self.windows.get_mut(&id) {
                     s.hovered_file = true;
                 }
-                self.dispatch_files(id, if first { "dragenter" } else { "dragover" });
-                let _ = path;
+                self.drag_files(id, if first { "dragenter" } else { "dragover" }, &[path.to_string_lossy().into_owned()]);
             }
             WindowEvent::HoveredFileCancelled => {
                 if let Some(s) = self.windows.get_mut(&id) {
                     s.hovered_file = false;
                 }
-                self.dispatch_files(id, "dragleave");
+                self.drag_files(id, "dragleave", &[]);
             }
             WindowEvent::DroppedFile(path) => {
-                self.dispatch_drop(id, vec![path]);
+                if let Some(s) = self.windows.get_mut(&id) {
+                    s.hovered_file = false;
+                }
+                self.drag_files(id, "drop", &[path.to_string_lossy().into_owned()]);
             }
             _ => return,
         }
@@ -1260,6 +1151,14 @@ impl ApplicationHandler<UserEvent> for App {
                 return;
             }
             UserEvent::Wake => return,
+            UserEvent::Files => {
+                self.styles += 1;
+                for state in self.windows.values_mut() {
+                    state.session.reload_styles(self.styles);
+                    state.want_frame();
+                }
+                return;
+            }
         };
         match event.window_event {
             accesskit_winit::WindowEvent::ActionRequested(req) => self.a11y_action(event.window_id, req),
@@ -1268,7 +1167,7 @@ impl ApplicationHandler<UserEvent> for App {
                 if let Some(state) = self.windows.get_mut(&event.window_id) {
                     state.a11y_cache = None;
                     if let Some(a) = state.a11y.as_mut() {
-                        if let Some(update) = rendrix_js::host::a11y::update(&state.session.js.host.borrow(), &mut state.a11y_cache) {
+                        if let Some(update) = rendrix_host::a11y::update(&state.session.app.host.borrow(), &mut state.a11y_cache) {
                             a.update_if_active(|| update);
                         }
                     }
@@ -1278,15 +1177,11 @@ impl ApplicationHandler<UserEvent> for App {
         }
     }
 
-    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
-        let _ = self.start;
-    }
 }
 
-impl App {
+impl Windows {
     /// Route a screen-reader action into the same `Session` entry points real input uses.
-    /// Unmapped actions are ignored (the tree simply does not advertise them in v1, except
-    /// where noted in `docs/COMPATIBILITY.md`).
+    /// Actions the tree does not advertise are ignored.
     fn a11y_action(&mut self, window_id: WindowId, req: accesskit::ActionRequest) {
         use accesskit::{Action, ActionData};
         // Window root carries no actions.
@@ -1305,9 +1200,9 @@ impl App {
             }
             Action::Focus => {
                 state.session.engine.borrow_mut().doc.focus_modality_keyboard = true;
-                state.session.js.set_focus(Some(dom));
+                state.session.app.set_focus(Some(dom));
             }
-            Action::Blur => state.session.js.set_focus(None),
+            Action::Blur => state.session.app.set_focus(None),
             Action::Increment => state.session.nudge_range(dom, 1.0),
             Action::Decrement => state.session.nudge_range(dom, -1.0),
             Action::SetValue => {
@@ -1325,7 +1220,7 @@ impl App {
                     let v = v.to_string();
                     state.session.engine.borrow_mut().doc.set_form_value(dom, &v);
                     state.session.engine.borrow_mut().reset_caret();
-                    state.session.js.fire_input(dom, "insertReplacementText", Some(&v));
+                    state.session.app.fire_input(dom, Some(&v));
                 }
             }
             Action::ReplaceSelectedText => {
@@ -1341,7 +1236,7 @@ impl App {
                     next.replace_range(a.min(next.len())..b.min(next.len()), &v);
                     state.session.engine.borrow_mut().doc.set_form_value(dom, &next);
                     state.session.engine.borrow_mut().reset_caret();
-                    state.session.js.fire_input(dom, "insertReplacementText", Some(&v));
+                    state.session.app.fire_input(dom, Some(&v));
                 }
             }
             _ => {

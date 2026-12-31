@@ -2,7 +2,7 @@
 //!
 //! Android and iOS have no gilrs backend; the web driver reads the browser Gamepad API instead.
 
-use crate::session::GamepadState;
+use rendrix_host::GamepadState;
 use gilrs::{Axis, Button, Gilrs};
 
 pub struct Pads {
