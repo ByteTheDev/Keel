@@ -956,3 +956,51 @@ fn image_float_wrap_scales_alpha_rows_and_reacts_to_threshold_changes() {
     e.update(2.0);
     assert_eq!(inset(&e, 0.0), 100.0);
 }
+
+#[test]
+fn corner_shape_starting_style_spring_and_dialog_backdrop_work() {
+    let css = "
+        #sq { width: 80px; height: 80px; border-radius: 20px; corner-shape: squircle; background: blue; }
+        #panel {
+            display: none;
+            width: 100px; height: 60px; background: teal;
+            opacity: 1;
+            transition: opacity 1s linear(0, 0.25 50%, 1), transform 1s spring(bouncy);
+            transform: translateX(100px);
+        }
+        #panel.open { display: block; }
+        @starting-style {
+            #panel.open { opacity: 0; transform: translateX(0px); }
+        }
+        dialog::backdrop { background-color: rgba(10, 20, 30, 0.6); backdrop-filter: blur(12px); }
+    ";
+    let mut e = engine(r#"<div id="sq"></div><div id="panel"></div><dialog id="dlg">Hi</dialog>"#, css, 300.0, 200.0);
+    let sq = by_id(&e, "sq");
+    assert_eq!(e.computed_value(sq, "corner-shape"), "squircle");
+    assert!(
+        (e.style_of(sq).unwrap().corner_shape.0 - 2.0).abs() < 1e-4,
+        "squircle corner-shape resolves to exponent 2.0"
+    );
+
+    // `@starting-style` triggers transitions when `#panel` transitions from display:none -> display:block.
+    let panel = by_id(&e, "panel");
+    e.doc.set_attr(panel, "class", "open");
+    e.update(1.0);
+    assert_eq!(e.computed_value(panel, "opacity"), "0", "at t=0 of @starting-style transition, opacity starts at 0");
+    e.update(1.5);
+    let mid_op: f32 = e.computed_value(panel, "opacity").parse().unwrap();
+    assert!((mid_op - 0.25).abs() < 0.03, "linear(0, 0.25 50%, 1) at t=0.5 should be ~0.25, got {mid_op}");
+    e.update(2.1);
+    assert_eq!(e.computed_value(panel, "opacity"), "1", "finishes at opacity 1");
+
+    // Modal `<dialog>` computes `::backdrop` and paints a full-viewport backdrop layer.
+    let dlg = by_id(&e, "dlg");
+    e.doc.set_attr(dlg, "open", "");
+    e.doc.set_modal(dlg, true);
+    e.update(3.0);
+    assert!(e.backdrop_style_of(dlg).is_some(), "modal dialog has computed ::backdrop style");
+    assert!(
+        e.display_list().items.iter().any(|i| matches!(i, rendrix_gfx::Item::PushLayer(l) if l.rect == [0.0, 0.0, 300.0, 200.0] && !l.backdrop.is_empty())),
+        "modal dialog paints full-viewport ::backdrop layer with backdrop-filter"
+    );
+}

@@ -1,0 +1,6 @@
+[
+  { "type": "wait", "ms": 700 },
+  { "type": "expect", "js": "document.getElementById('status').textContent.startsWith('ready')", "equals": "true" },
+  { "type": "expect", "js": "rendrix.gfx.stats().errors.length", "equals": "0" },
+  { "type": "screenshot", "path": "showcase-hero.png" }
+]

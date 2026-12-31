@@ -65,6 +65,8 @@ pub struct ElementFlags {
     pub focus: bool,
     pub focus_visible: bool,
     pub focus_within: bool,
+    pub popover_open: bool,
+    pub modal: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -994,6 +996,35 @@ impl Document {
     pub fn set_active_chain(&mut self, target: Option<NodeId>) {
         let old = std::mem::take(&mut self.active_path);
         self.active_path = self.update_state_path(old, target, |flags, _, on| flags.active = on);
+    }
+
+    pub fn is_popover_open(&self, id: NodeId) -> bool {
+        self.element(id).is_some_and(|e| e.flags.popover_open)
+    }
+
+    pub fn set_popover_open(&mut self, id: NodeId, open: bool) {
+        let Some(e) = self.element_mut(id) else { return };
+        if e.flags.popover_open != open {
+            e.flags.popover_open = open;
+            self.mark_state_dirty(id);
+            self.touch(id, false);
+        }
+    }
+
+    pub fn is_modal(&self, id: NodeId) -> bool {
+        self.element(id).is_some_and(|e| e.flags.modal)
+    }
+
+    pub fn set_modal(&mut self, id: NodeId, modal: bool) {
+        let Some(e) = self.element_mut(id) else { return };
+        if e.flags.modal != modal {
+            e.flags.modal = modal;
+            if modal {
+                self.has_aria_modal = true;
+            }
+            self.mark_state_dirty(id);
+            self.touch(id, false);
+        }
     }
 
     pub fn set_focus(&mut self, target: Option<NodeId>) {
