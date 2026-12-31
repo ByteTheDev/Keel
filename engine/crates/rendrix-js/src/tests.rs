@@ -1624,7 +1624,9 @@ fn canvas_2d_remainder_text_path2d_clip_gradients_shadows() {
          const e = new Path2D(); e.rect(0, 0, 20, 20); e.rect(5, 5, 10, 10);
          x.fillStyle = 'magenta'; x.fill(e, 'evenodd');
          globalThis.evenodd = [px(2, 2), px(10, 10)];
-         globalThis.pathStrErr = (() => { try { new Path2D('M0 0h10v10H0z'); } catch (err) { return err.name; } return 'no-throw'; })();
+         const svgP = new Path2D('M30 40h10v10H30z');
+         x.fillStyle = 'cyan'; x.fill(svgP);
+         globalThis.pathStrFill = px(35, 45);
          x.restore();",
     );
     assert_eq!(s(&mut r, "pathFill"), "255,0,0,255");
@@ -1635,7 +1637,7 @@ fn canvas_2d_remainder_text_path2d_clip_gradients_shadows() {
         r#"["255,0,255,255","0,0,0,0"]"#,
         "evenodd leaves the inner rect unpainted"
     );
-    assert_eq!(s(&mut r, "pathStrErr"), "NotSupportedError");
+    assert_eq!(s(&mut r, "pathStrFill"), "0,255,255,255");
     assert_eq!(s(&mut r, "typeof Path2D"), "function");
     // clip(): intersect, restore-on-save, Path2D form.
     run(
@@ -1820,7 +1822,7 @@ fn scene3d_validation_errors_and_unsupported_gl_calls() {
     run(
         &mut r,
         "globalThis.errs = [];
-         try { RendrixScene.createScene('c', { meshes: [{ geo: { kind: 'torus' } }] }); } catch (e) { errs.push(e.name); }
+         try { RendrixScene.createScene('c', { meshes: [{ geo: { kind: 'teapot' } }] }); } catch (e) { errs.push(e.name); }
          try { RendrixScene.createScene('c', { meshes: [{ geo: { kind: 'tris', verts: [0, 1] } }] }); } catch (e) { errs.push(e.name); }
          try { RendrixScene.createScene(document.body, {}); } catch (e) { errs.push(e.name); }
          try { RendrixScene.createScene('no-such-id', {}); } catch (e) { errs.push(e.constructor.name); }
@@ -2872,4 +2874,128 @@ fn dropping_runtime_interrupts_an_unanswered_handshake() {
             Err(e) => panic!("waiting for disconnect: {e}"),
         }
     }
+}
+
+#[test]
+fn waapi_animate_spring_linear_controls_and_events() {
+    let mut r = rt(r#"<style>#box { width: 40px; height: 40px; opacity: 1; }</style><div id="box"></div>"#);
+    r.engine.borrow_mut().update(0.0);
+    run(
+        &mut r,
+        "globalThis.el = document.getElementById('box');
+         globalThis.events = [];
+         globalThis.anim = el.animate(
+           [{ opacity: 0, transform: 'translateX(0px)' }, { opacity: 1, transform: 'translateX(100px)' }],
+           { duration: 1000, easing: 'spring(bouncy)', fill: 'forwards', id: 'slide-in' }
+         );
+         anim.addEventListener('finish', () => events.push('finish'));
+         globalThis.countActive = el.getAnimations().length;
+         globalThis.docActive = document.getAnimations().length;
+         globalThis.state0 = anim.playState;
+         anim.pause();
+         globalThis.statePaused = anim.playState;
+         anim.currentTime = 500;",
+    );
+    assert_eq!(s(&mut r, "countActive"), "1");
+    assert_eq!(s(&mut r, "docActive"), "1");
+    assert_eq!(s(&mut r, "state0"), "running");
+    assert_eq!(s(&mut r, "statePaused"), "paused");
+    r.engine.borrow_mut().update(0.1);
+    let mid_op: f32 = s(&mut r, "parseFloat(getComputedStyle(el).opacity)").parse().unwrap();
+    assert!(mid_op > 0.5, "spring at t=500ms should have progressed past 0.5, got {mid_op}");
+    run(&mut r, "anim.finish(); globalThis.stateEnd = anim.playState;");
+    assert_eq!(s(&mut r, "stateEnd"), "finished");
+    assert_eq!(s(&mut r, "events"), r#"["finish"]"#);
+    r.engine.borrow_mut().update(0.2);
+    assert_eq!(s(&mut r, "getComputedStyle(el).opacity"), "1");
+    run(&mut r, "anim.cancel(); globalThis.afterCancel = el.getAnimations().length;");
+    assert_eq!(s(&mut r, "afterCancel"), "0");
+}
+
+#[test]
+fn native_dialog_popover_and_details_accordion_work() {
+    let mut r = rt(r#"
+        <button id="openPop" popovertarget="pop">Open</button>
+        <div id="pop" popover="auto">Hello Popover</div>
+        <dialog id="dlg"><form method="dialog"><button id="ok" value="saved">OK</button></form></dialog>
+        <details id="d1" name="grp" open><summary id="s1">One</summary><p>A</p></details>
+        <details id="d2" name="grp"><summary id="s2">Two</summary><p>B</p></details>
+        <div id="outside">Outside</div>
+    "#);
+    r.engine.borrow_mut().update(0.0);
+    run(
+        &mut r,
+        "globalThis.log = [];
+         const dlg = document.getElementById('dlg');
+         dlg.addEventListener('close', () => log.push('close:' + dlg.returnValue));
+         dlg.showModal();
+         globalThis.dlgOpen = [dlg.open, dlg.matches(':modal'), dlg.matches(':open')];
+         document.getElementById('ok').click();
+         globalThis.dlgClosed = [dlg.open, dlg.matches(':modal'), dlg.returnValue];",
+    );
+    assert_eq!(s(&mut r, "dlgOpen"), "[true,true,true]");
+    assert_eq!(s(&mut r, "dlgClosed"), r#"[false,false,"saved"]"#);
+    assert_eq!(s(&mut r, "log"), r#"["close:saved"]"#);
+
+    run(
+        &mut r,
+        "globalThis.popLog = [];
+         const pop = document.getElementById('pop');
+         pop.addEventListener('toggle', e => popLog.push(e.oldState + '->' + e.newState));
+         document.getElementById('openPop').click();
+         globalThis.popOpen = pop.matches(':popover-open');
+         document.getElementById('outside').click();
+         globalThis.popAfterOutside = pop.matches(':popover-open');",
+    );
+    assert_eq!(s(&mut r, "popOpen"), "true");
+    assert_eq!(s(&mut r, "popAfterOutside"), "false");
+    assert_eq!(s(&mut r, "popLog"), r#"["closed->open","open->closed"]"#);
+
+    run(
+        &mut r,
+        "document.getElementById('s2').click();
+         globalThis.detState = [document.getElementById('d1').open, document.getElementById('d2').open];",
+    );
+    assert_eq!(s(&mut r, "detState"), "[false,true]");
+}
+
+#[test]
+fn canvas_dashed_lines_path2d_add_path_and_scene3d_pick() {
+    let mut r = rt(r#"<canvas id="c" width="64" height="64"></canvas><rendrix-scene id="s" style="width:100px;height:100px;display:block"></rendrix-scene>"#);
+    r.engine.borrow_mut().update(0.0);
+    run(
+        &mut r,
+        "const c = document.getElementById('c');
+         const ctx = c.getContext('2d');
+         ctx.setLineDash([8, 8]);
+         globalThis.dash = ctx.getLineDash();
+         ctx.lineDashOffset = 2;
+         globalThis.dashOff = ctx.lineDashOffset;
+         ctx.strokeStyle = 'white'; ctx.lineWidth = 4;
+         ctx.beginPath(); ctx.moveTo(0, 16); ctx.lineTo(64, 16); ctx.stroke();
+         const d = ctx.getImageData(0, 16, 64, 1).data;
+         globalThis.dashPx = [d[2 * 4 + 3] > 200, d[10 * 4 + 3] === 0];
+         const p1 = new Path2D('M4 32h12v12H4z');
+         const p2 = new Path2D('M24 32h12v12H24z');
+         p1.addPath(p2);
+         ctx.fillStyle = 'lime'; ctx.fill(p1);
+         const px = (x, y) => Array.from(ctx.getImageData(x, y, 1, 1).data).join(',');
+         globalThis.addPx = [px(10, 38), px(30, 38)];
+
+         const sc = RendrixScene.createScene('s', {
+           camera: { fovY: 45, position: [0, 0, 4], lookAt: [0, 0, 0] },
+           environment: 'studio',
+           tonemap: 'aces',
+           meshes: [{ name: 'ring', geo: { kind: 'torus', radius: 0.8, tube: 0.25 }, transform: { pos: [0, 0, 0] } }]
+         });
+         const sr = document.getElementById('s').getBoundingClientRect();
+         globalThis.hitMiss = sc.pick(sr.left + 2, sr.top + 2);
+         globalThis.hitBox = sc.pick(sr.left + sr.width * 0.72, sr.top + sr.height * 0.5);",
+    );
+    assert_eq!(s(&mut r, "dash"), "[8,8]");
+    assert_eq!(s(&mut r, "dashOff"), "2");
+    assert_eq!(s(&mut r, "dashPx"), "[true,true]");
+    assert_eq!(s(&mut r, "addPx"), r#"["0,255,0,255","0,255,0,255"]"#);
+    assert_eq!(s(&mut r, "hitMiss"), "null");
+    assert_eq!(s(&mut r, "hitBox && hitBox.name"), "ring");
 }

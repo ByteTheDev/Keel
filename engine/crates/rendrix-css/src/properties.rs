@@ -417,6 +417,7 @@ fn copy_property(dst: &mut ComputedStyle, src: &ComputedStyle, name: &str) -> bo
         "border-color" => cp!(border_color),
         "border" => cp!(border_width, border_style, border_color),
         "border-radius" => cp!(border_radius),
+        "corner-shape" => cp!(corner_shape),
         "flex-direction" => cp!(flex_direction),
         "flex-wrap" => cp!(flex_wrap),
         "flex-grow" => cp!(flex_grow),
@@ -937,6 +938,9 @@ fn apply_inner(
                 _ => 3,
             };
             st.border_radius[i] = non_negative(parse_length(split_ws(v).first()?, cx)?)?;
+        }
+        "corner-shape" => {
+            st.corner_shape = CornerShape::parse(v)?;
         }
         "outline" => {
             let (mut w, mut c) = (None, None);
@@ -3225,12 +3229,110 @@ pub fn parse_timing(v: &str) -> Option<TimingFunction> {
                 let p = split_commas(inner);
                 let n: u32 = p.first()?.parse().ok().filter(|n| *n > 0)?;
                 TimingKind::Steps(n, p.get(1).map(|s| s.eq_ignore_ascii_case("start") || s == "jump-start").unwrap_or(false))
+            } else if let Some(inner) = strip_func(v, "linear") {
+                TimingKind::LinearStops(parse_linear_stops(inner)?)
+            } else if let Some(inner) = strip_func(v, "spring") {
+                parse_spring_timing(inner)?
             } else {
                 return None;
             }
         }
     };
     Some(TimingFunction { kind })
+}
+
+/// CSS Easing Level 2 `linear(y0 [p0 [p1]], ...)` parser with automatic stop distribution.
+fn parse_linear_stops(inner: &str) -> Option<Vec<(f32, f32)>> {
+    let items = split_commas(inner);
+    if items.len() < 2 {
+        return None;
+    }
+    let mut raw: Vec<(Option<f32>, f32)> = Vec::new();
+    for item in items {
+        let toks = split_ws(&item);
+        if toks.is_empty() || toks.len() > 3 {
+            return None;
+        }
+        let y: f32 = toks[0].parse().ok().filter(|v: &f32| v.is_finite())?;
+        if toks.len() == 1 {
+            raw.push((None, y));
+        } else {
+            for ptok in &toks[1..] {
+                let p = ptok.strip_suffix('%')?.parse::<f32>().ok().filter(|v| v.is_finite())? / 100.0;
+                raw.push((Some(p), y));
+            }
+        }
+    }
+    if raw.len() < 2 {
+        return None;
+    }
+    if raw[0].0.is_none() {
+        raw[0].0 = Some(0.0);
+    }
+    let last = raw.len() - 1;
+    if raw[last].0.is_none() {
+        raw[last].0 = Some(1.0);
+    }
+    // Enforce largest-so-far monotonicity on explicit positions.
+    let mut max_pos = f32::NEG_INFINITY;
+    for (pos, _) in &mut raw {
+        if let Some(p) = pos {
+            if *p < max_pos {
+                *p = max_pos;
+            } else {
+                max_pos = *p;
+            }
+        }
+    }
+    // Evenly distribute any runs of unspecified stop positions.
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i].0.is_none() {
+            let start = i;
+            while i < raw.len() && raw[i].0.is_none() {
+                i += 1;
+            }
+            let a = raw[start - 1].0.unwrap_or(0.0);
+            let b = raw[i].0.unwrap_or(1.0);
+            let count = (i - start) as f32;
+            for k in 0..(i - start) {
+                raw[start + k].0 = Some(a + (b - a) * ((k + 1) as f32 / (count + 1.0)));
+            }
+        } else {
+            i += 1;
+        }
+    }
+    Some(raw.into_iter().map(|(x, y)| (x.unwrap_or(0.0), y)).collect())
+}
+
+/// Physics `spring()` / `spring(stiffness, damping[, mass[, velocity]])` or named presets
+/// (`bouncy`, `snappy`, `gentle`, `wobbly`, `stiff`).
+fn parse_spring_timing(inner: &str) -> Option<TimingKind> {
+    let s = inner.trim();
+    if s.is_empty() {
+        return Some(TimingKind::Spring { stiffness: 260.0, damping: 20.0, mass: 1.0, velocity: 0.0 });
+    }
+    match s.to_ascii_lowercase().as_str() {
+        "bouncy" => return Some(TimingKind::Spring { stiffness: 300.0, damping: 14.0, mass: 1.0, velocity: 0.0 }),
+        "snappy" => return Some(TimingKind::Spring { stiffness: 420.0, damping: 28.0, mass: 1.0, velocity: 0.0 }),
+        "gentle" => return Some(TimingKind::Spring { stiffness: 140.0, damping: 18.0, mass: 1.0, velocity: 0.0 }),
+        "wobbly" => return Some(TimingKind::Spring { stiffness: 220.0, damping: 9.0, mass: 1.0, velocity: 0.0 }),
+        "stiff" => return Some(TimingKind::Spring { stiffness: 600.0, damping: 38.0, mass: 1.0, velocity: 0.0 }),
+        _ => {}
+    }
+    let parts = if s.contains(',') { split_commas(s) } else { split_ws(s) };
+    if parts.is_empty() || parts.len() > 4 {
+        return None;
+    }
+    let nums: Vec<f32> = parts.iter().map(|p| p.parse::<f32>().ok().filter(|v| v.is_finite())).collect::<Option<_>>()?;
+    let stiffness = nums[0];
+    let damping = nums.get(1).copied().unwrap_or(20.0);
+    let mass = nums.get(2).copied().unwrap_or(1.0);
+    let velocity = nums.get(3).copied().unwrap_or(0.0);
+    if stiffness <= 0.0 || damping <= 0.0 || mass <= 0.0 {
+        return None;
+    }
+    Some(TimingKind::Spring { stiffness, damping, mass, velocity })
 }
 
 fn parse_direction(s: &str) -> Option<AnimationDirection> {

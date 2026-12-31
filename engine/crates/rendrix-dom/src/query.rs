@@ -80,6 +80,12 @@ impl SelectorElement for ElRef<'_> {
             ElementState::Checked => {
                 d.form.checked || (d.tag == "option" && self.doc.has_attr(self.id, "selected"))
             }
+            ElementState::Open => {
+                d.flags.popover_open
+                    || (matches!(d.tag.as_str(), "dialog" | "details") && self.doc.has_attr(self.id, "open"))
+            }
+            ElementState::PopoverOpen => d.flags.popover_open,
+            ElementState::Modal => d.flags.modal,
         }
     }
     fn is_root(&self) -> bool {

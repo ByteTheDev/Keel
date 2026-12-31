@@ -99,6 +99,35 @@ fn fs_blit(v: VOut) -> @location(0) vec4<f32> {
     return textureSampleLevel(layer_tex, samp, v.uv, 0.0);
 }
 
+// Dual-Kawase 5-tap downsample pass for large, creamy, banding-free blurs (backdrop-filter,
+// filter: blur, drop-shadow, Liquid Glass frosted backdrop). `viewport.z` = offset scale,
+// `layer_texel.xy` = source half-texel.
+@fragment
+fn fs_kawase_down(v: VOut) -> @location(0) vec4<f32> {
+    let o = u.layer_texel.xy * u.viewport.z;
+    var sum = textureSampleLevel(layer_tex, samp, v.uv, 0.0) * 4.0;
+    sum += textureSampleLevel(layer_tex, samp, v.uv - o, 0.0);
+    sum += textureSampleLevel(layer_tex, samp, v.uv + o, 0.0);
+    sum += textureSampleLevel(layer_tex, samp, v.uv + vec2<f32>(o.x, -o.y), 0.0);
+    sum += textureSampleLevel(layer_tex, samp, v.uv - vec2<f32>(o.x, -o.y), 0.0);
+    return sum * 0.125;
+}
+
+// Dual-Kawase 8-tap upsample pass (weighted tent filter, zero ringing/striping).
+@fragment
+fn fs_kawase_up(v: VOut) -> @location(0) vec4<f32> {
+    let o = u.layer_texel.xy * u.viewport.z;
+    var sum = textureSampleLevel(layer_tex, samp, v.uv + vec2<f32>(-o.x * 2.0, 0.0), 0.0);
+    sum += textureSampleLevel(layer_tex, samp, v.uv + vec2<f32>(-o.x, o.y), 0.0) * 2.0;
+    sum += textureSampleLevel(layer_tex, samp, v.uv + vec2<f32>(0.0, o.y * 2.0), 0.0);
+    sum += textureSampleLevel(layer_tex, samp, v.uv + vec2<f32>(o.x, o.y), 0.0) * 2.0;
+    sum += textureSampleLevel(layer_tex, samp, v.uv + vec2<f32>(o.x * 2.0, 0.0), 0.0);
+    sum += textureSampleLevel(layer_tex, samp, v.uv + vec2<f32>(o.x, -o.y), 0.0) * 2.0;
+    sum += textureSampleLevel(layer_tex, samp, v.uv + vec2<f32>(0.0, -o.y * 2.0), 0.0);
+    sum += textureSampleLevel(layer_tex, samp, v.uv + vec2<f32>(-o.x, -o.y), 0.0) * 2.0;
+    return sum / 12.0;
+}
+
 // Horizontal half of the separable Gaussian. `viewport.z` = sigma in source texels,
 // `viewport.w` = 0 to sample layer_tex, 1 to sample backdrop_tex. `layer_texel.xy`
 // carries the source texture's texel size. Explicit LOD keeps the discard-safe contract.
@@ -239,7 +268,35 @@ fn coverage(v: VOut) -> f32 {
     let center = u.rect.xy + half;
     let r = min(u.params.w, min(half.x, half.y));
     let q = abs(v.pos.xy - center) - half + vec2<f32>(r);
-    let d = min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0))) - r;
+    let k_off = u.fx2.w;
+    if (r <= 1e-4 || abs(k_off) < 1e-3 || q.x <= 0.0 || q.y <= 0.0) {
+        let d = min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0))) - r;
+        return clamp(0.5 - d, 0.0, 1.0);
+    }
+    let k = 1.0 + k_off;
+    var d: f32;
+    if (k >= 50.0) {
+        d = max(q.x, q.y) - r;
+    } else if (k <= -50.0) {
+        d = min(q.x, q.y);
+    } else if (k >= 0.0) {
+        let uq = q / r;
+        let exp_p = pow(2.0, clamp(k, 0.0, 6.0));
+        let lp = pow(pow(uq.x, exp_p) + pow(uq.y, exp_p), 1.0 / exp_p);
+        let gx = pow(max(uq.x, 1e-5), exp_p - 1.0);
+        let gy = pow(max(uq.y, 1e-5), exp_p - 1.0);
+        let grad = max(length(vec2<f32>(gx, gy)) * pow(max(lp, 1e-5), 1.0 - exp_p), 0.5);
+        d = (lp - 1.0) * r / grad;
+    } else {
+        let uq = q / r;
+        let exp_p = pow(2.0, clamp(-k, 0.0, 6.0));
+        let w = max(vec2<f32>(1.0) - uq, vec2<f32>(0.0));
+        let lp = pow(pow(w.x, exp_p) + pow(w.y, exp_p), 1.0 / exp_p);
+        let gx = pow(max(w.x, 1e-5), exp_p - 1.0);
+        let gy = pow(max(w.y, 1e-5), exp_p - 1.0);
+        let grad = max(length(vec2<f32>(gx, gy)) * pow(max(lp, 1e-5), 1.0 - exp_p), 0.5);
+        d = (1.0 - lp) * r / grad;
+    }
     return clamp(0.5 - d, 0.0, 1.0);
 }
 

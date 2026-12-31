@@ -64,7 +64,13 @@ impl Default for Camera {
 enum Geo {
     Box([f32; 3]),
     Plane([f32; 2]),
-    Sphere(f32),
+    Sphere { radius: f32, segments: Option<usize> },
+    Torus { radius: f32, tube: f32, segments: Option<usize> },
+    TorusKnot { p: f32, q: f32, radius: f32, tube: f32, segments: Option<usize> },
+    Cylinder { radius: f32, height: f32, segments: Option<usize> },
+    Cone { radius: f32, height: f32, segments: Option<usize> },
+    Capsule { radius: f32, height: f32, segments: Option<usize> },
+    Icosahedron,
     Tris(Vec<[f32; 3]>, Option<Vec<[u32; 3]>>),
 }
 
@@ -72,7 +78,13 @@ enum Geo {
 struct Material {
     texture_id: Option<u32>,
     color: [f32; 4],
-    emissive: f32,
+    metallic: f32,
+    roughness: f32,
+    emissive: [f32; 3],
+    clearcoat: f32,
+    clearcoat_roughness: f32,
+    rim_color: [f32; 3],
+    rim_power: f32,
     /// GPU face-cull mode: none | back | front.
     cull: String,
 }
@@ -107,9 +119,11 @@ struct Transform {
 
 #[derive(Clone, Debug)]
 struct Mesh {
+    name: Option<String>,
     geo: Geo,
     mat: Material,
     xf: Transform,
+    instances: Vec<Transform>,
 }
 
 #[derive(Clone, Debug)]
@@ -119,6 +133,10 @@ struct SceneFile {
     light_dir: [f32; 3],
     lights: Vec<JLight>,
     background: [f32; 4],
+    shadows: Option<serde_json::Value>,
+    environment: Option<String>,
+    env_intensity: f32,
+    tonemap: Option<String>,
 }
 
 fn num(v: &serde_json::Value) -> Option<f32> {
@@ -250,10 +268,39 @@ fn parse_geo(v: &serde_json::Value) -> Result<Geo, String> {
         .to_ascii_lowercase();
     let size = geo_size(o.get("size"));
     let at = |i: usize, def: f32| size.get(i).copied().filter(|v| *v > 0.0).unwrap_or(def);
+    let segments = o.get("segments").and_then(|v| v.as_u64()).map(|n| n as usize);
     match kind.as_str() {
         "box" | "cube" => Ok(Geo::Box([at(0, 1.0), at(1, at(0, 1.0)), at(2, at(0, 1.0))])),
         "plane" | "quad" => Ok(Geo::Plane([at(0, 1.0), at(1, at(0, 1.0))])),
-        "sphere" | "ball" => Ok(Geo::Sphere(at(0, 0.5))),
+        "sphere" | "ball" => Ok(Geo::Sphere { radius: o.get("radius").and_then(num).unwrap_or_else(|| at(0, 0.5)), segments }),
+        "torus" => Ok(Geo::Torus {
+            radius: o.get("radius").and_then(num).unwrap_or(0.55),
+            tube: o.get("tube").and_then(num).unwrap_or(0.2),
+            segments,
+        }),
+        "torusknot" => Ok(Geo::TorusKnot {
+            p: o.get("p").and_then(num).unwrap_or(2.0),
+            q: o.get("q").and_then(num).unwrap_or(3.0),
+            radius: o.get("radius").and_then(num).unwrap_or(0.55),
+            tube: o.get("tube").and_then(num).unwrap_or(0.14),
+            segments,
+        }),
+        "cylinder" => Ok(Geo::Cylinder {
+            radius: o.get("radius").and_then(num).unwrap_or(0.5),
+            height: o.get("height").and_then(num).unwrap_or(1.0),
+            segments,
+        }),
+        "cone" => Ok(Geo::Cone {
+            radius: o.get("radius").and_then(num).unwrap_or(0.5),
+            height: o.get("height").and_then(num).unwrap_or(1.0),
+            segments,
+        }),
+        "capsule" => Ok(Geo::Capsule {
+            radius: o.get("radius").and_then(num).unwrap_or(0.32),
+            height: o.get("height").and_then(num).unwrap_or(0.6),
+            segments,
+        }),
+        "icosahedron" => Ok(Geo::Icosahedron),
         "tris" | "triangles" => {
             let flat: Vec<f32> = o
                 .get("verts")
@@ -314,24 +361,36 @@ fn parse_scene(json: &str) -> Result<SceneFile, String> {
             .as_object()
             .ok_or_else(|| "TypeError: mesh must be an object".to_string())?;
         let geo = parse_geo(mo.get("geo").unwrap_or(&serde_json::Value::Null))?;
+        let mat_val = mo.get("material");
+        let emissive = match mat_val.and_then(|m| m.get("emissive")) {
+            Some(serde_json::Value::Number(_)) => {
+                let e = mat_val.and_then(|m| m.get("emissive")).and_then(num).unwrap_or(0.0).max(0.0);
+                [e, e, e]
+            }
+            Some(v) => {
+                let c = color_of(Some(v), [0.0, 0.0, 0.0, 1.0]);
+                [c[0], c[1], c[2]]
+            }
+            None => [0.0, 0.0, 0.0],
+        };
+        let rim_c = color_of(mat_val.and_then(|m| m.get("rimColor")), [0.0, 0.0, 0.0, 1.0]);
         let mat = Material {
-            texture_id: mo
-                .get("material")
+            texture_id: mat_val
                 .and_then(|m| m.get("textureId"))
                 .and_then(|v| v.as_u64())
                 .and_then(|id| id.try_into().ok()),
             color: color_of(
-                mo.get("material").and_then(|m| m.get("color")),
+                mat_val.and_then(|m| m.get("color")),
                 [1.0, 1.0, 1.0, 1.0],
             ),
-            emissive: mo
-                .get("material")
-                .and_then(|m| m.get("emissive"))
-                .and_then(num)
-                .unwrap_or(0.0)
-                .clamp(0.0, 1.0),
-            cull: match mo
-                .get("material")
+            metallic: mat_val.and_then(|m| m.get("metal")).and_then(num).unwrap_or(0.0).clamp(0.0, 1.0),
+            roughness: mat_val.and_then(|m| m.get("rough")).and_then(num).unwrap_or(0.8).clamp(0.0, 1.0),
+            emissive,
+            clearcoat: mat_val.and_then(|m| m.get("clearcoat")).and_then(num).unwrap_or(0.0).clamp(0.0, 1.0),
+            clearcoat_roughness: mat_val.and_then(|m| m.get("clearcoatRoughness")).and_then(num).unwrap_or(0.1).clamp(0.04, 1.0),
+            rim_color: [rim_c[0], rim_c[1], rim_c[2]],
+            rim_power: mat_val.and_then(|m| m.get("rimPower")).and_then(num).unwrap_or(0.0).max(0.0),
+            cull: match mat_val
                 .and_then(|m| m.get("cull"))
                 .and_then(|v| v.as_str())
             {
@@ -340,10 +399,17 @@ fn parse_scene(json: &str) -> Result<SceneFile, String> {
                 _ => "none".to_string(),
             },
         };
+        let instances = mo
+            .get("instances")
+            .and_then(|v| v.as_array())
+            .map(|arr| arr.iter().map(|it| parse_transform(Some(it))).collect())
+            .unwrap_or_default();
         out.push(Mesh {
+            name: mo.get("name").and_then(|v| v.as_str()).map(str::to_string),
             geo,
             mat,
             xf: parse_transform(mo.get("transform")),
+            instances,
         });
     }
     let mut dir = [0.4f32, 0.8, 0.6];
@@ -408,6 +474,10 @@ fn parse_scene(json: &str) -> Result<SceneFile, String> {
             o.get("background").or_else(|| o.get("clearColor")),
             [0.0, 0.0, 0.0, 0.0],
         ),
+        shadows: o.get("shadows").cloned(),
+        environment: o.get("environment").and_then(|v| v.as_str()).map(str::to_string),
+        env_intensity: o.get("envIntensity").and_then(num).unwrap_or(1.0).max(0.0),
+        tonemap: o.get("tonemap").and_then(|v| v.as_str()).map(str::to_string),
     })
 }
 
@@ -423,7 +493,13 @@ fn canonical_json(d: &SceneFile) -> String {
             let (kind, extra, size_scale) = match &m.geo {
                 Geo::Box(s) => ("box", serde_json::json!({}), *s),
                 Geo::Plane(s) => ("plane", serde_json::json!({}), [s[0], s[1], 1.0]),
-                Geo::Sphere(r) => ("sphere", serde_json::json!({}), [*r * 2.0, *r * 2.0, *r * 2.0]),
+                Geo::Sphere { radius, segments } => ("sphere", serde_json::json!({ "segments": segments }), [*radius * 2.0, *radius * 2.0, *radius * 2.0]),
+                Geo::Torus { radius, tube, segments } => ("torus", serde_json::json!({ "radius": radius, "tube": tube, "segments": segments }), [1.0, 1.0, 1.0]),
+                Geo::TorusKnot { p, q, radius, tube, segments } => ("torusKnot", serde_json::json!({ "p": p, "q": q, "radius": radius, "tube": tube, "segments": segments }), [1.0, 1.0, 1.0]),
+                Geo::Cylinder { radius, height, segments } => ("cylinder", serde_json::json!({ "radius": radius, "height": height, "segments": segments }), [1.0, 1.0, 1.0]),
+                Geo::Cone { radius, height, segments } => ("cone", serde_json::json!({ "radius": radius, "height": height, "segments": segments }), [1.0, 1.0, 1.0]),
+                Geo::Capsule { radius, height, segments } => ("capsule", serde_json::json!({ "radius": radius, "height": height, "segments": segments }), [1.0, 1.0, 1.0]),
+                Geo::Icosahedron => ("icosahedron", serde_json::json!({}), [1.0, 1.0, 1.0]),
                 Geo::Tris(pts, idx) => (
                     "tris",
                     serde_json::json!({
@@ -436,18 +512,39 @@ fn canonical_json(d: &SceneFile) -> String {
             let mut geo = serde_json::Map::new();
             geo.insert("kind".into(), kind.into());
             for (k, v) in extra.as_object().unwrap() {
-                geo.insert(k.clone(), v.clone());
+                if !v.is_null() {
+                    geo.insert(k.clone(), v.clone());
+                }
             }
             let scale: Vec<f32> =
                 m.xf.scale.iter().zip(size_scale).map(|(a, b)| a * b).collect();
-            // `emissive` must be a 3-vector: the GPU MatDesc deserializes Vec<f32>, and a
-            // JSON number here silently rejected every scene before this fix.
-            let emissive = [m.mat.emissive, m.mat.emissive, m.mat.emissive];
-            serde_json::json!({
+            let instances: Vec<serde_json::Value> = m.instances.iter().map(|it| {
+                let s: Vec<f32> = it.scale.iter().zip(size_scale).map(|(a, b)| a * b).collect();
+                serde_json::json!({ "pos": it.pos, "rotEulerDeg": it.rot_deg, "scale": s })
+            }).collect();
+            let mut obj = serde_json::json!({
                 "geo": geo,
-                "material": { "textureId": m.mat.texture_id, "color": m.mat.color, "emissive": emissive, "cull": m.mat.cull },
+                "material": {
+                    "textureId": m.mat.texture_id,
+                    "color": m.mat.color,
+                    "metal": m.mat.metallic,
+                    "rough": m.mat.roughness,
+                    "emissive": m.mat.emissive,
+                    "clearcoat": m.mat.clearcoat,
+                    "clearcoatRoughness": m.mat.clearcoat_roughness,
+                    "rimColor": m.mat.rim_color,
+                    "rimPower": m.mat.rim_power,
+                    "cull": m.mat.cull,
+                },
                 "transform": { "pos": m.xf.pos, "rotEulerDeg": m.xf.rot_deg, "scale": scale },
-            })
+            });
+            if let Some(name) = &m.name {
+                obj["name"] = serde_json::json!(name);
+            }
+            if !instances.is_empty() {
+                obj["instances"] = serde_json::Value::Array(instances);
+            }
+            obj
         })
         .collect();
     let lights: Vec<serde_json::Value> = d
@@ -474,7 +571,7 @@ fn canonical_json(d: &SceneFile) -> String {
             }),
         })
         .collect();
-    serde_json::json!({
+    let mut root = serde_json::json!({
         "camera": {
             "fovY": d.camera.fov_y, "near": d.camera.near, "far": d.camera.far,
             "position": d.camera.pos, "lookAt": d.camera.look_at,
@@ -482,8 +579,18 @@ fn canonical_json(d: &SceneFile) -> String {
         "meshes": meshes,
         "lights": lights,
         "background": d.background,
-    })
-    .to_string()
+    });
+    if let Some(sh) = &d.shadows {
+        root["shadows"] = sh.clone();
+    }
+    if let Some(env) = &d.environment {
+        root["environment"] = serde_json::json!(env);
+        root["envIntensity"] = serde_json::json!(d.env_intensity);
+    }
+    if let Some(tm) = &d.tonemap {
+        root["tonemap"] = serde_json::json!(tm);
+    }
+    root.to_string()
 }
 
 // ------------------------------------------------------------------------------------
@@ -703,11 +810,11 @@ fn face_normal(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> [f32; 3] {
 
 fn shade_color(mat: &Material, n: [f32; 3], light: [f32; 3]) -> [f32; 4] {
     let diff = dot(n, light).max(0.0);
-    let k = (0.35 + 0.65 * diff + mat.emissive).min(1.5);
+    let k = (0.35 + 0.65 * diff).min(1.5);
     [
-        (mat.color[0] * k).clamp(0.0, 1.0),
-        (mat.color[1] * k).clamp(0.0, 1.0),
-        (mat.color[2] * k).clamp(0.0, 1.0),
+        (mat.color[0] * k + mat.emissive[0]).clamp(0.0, 1.0),
+        (mat.color[1] * k + mat.emissive[1]).clamp(0.0, 1.0),
+        (mat.color[2] * k + mat.emissive[2]).clamp(0.0, 1.0),
         mat.color[3].clamp(0.0, 1.0),
     ]
 }
@@ -747,7 +854,7 @@ fn local_tris(geo: &Geo) -> Vec<[[f32; 3]; 3]> {
                 [[-x, -y, 0.0], [x, y, 0.0], [-x, y, 0.0]],
             ]
         }
-        Geo::Sphere(r) => {
+        Geo::Sphere { radius: r, .. } => {
             let (lat, lon) = (10usize, 14usize);
             let pt = |i: usize, j: usize| {
                 let theta = std::f32::consts::PI * i as f32 / lat as f32;
@@ -767,6 +874,30 @@ fn local_tris(geo: &Geo) -> Vec<[[f32; 3]; 3]> {
                 }
             }
             out
+        }
+        Geo::Torus { radius, tube, segments } => {
+            let (v, idx) = crate::scene3d::build_torus(*radius, *tube, segments.unwrap_or(24), 12);
+            idx.chunks_exact(3).map(|c| [v[c[0] as usize].pos, v[c[1] as usize].pos, v[c[2] as usize].pos]).collect()
+        }
+        Geo::TorusKnot { p, q, radius, tube, segments } => {
+            let (v, idx) = crate::scene3d::build_torus_knot(*p, *q, *radius, *tube, segments.unwrap_or(64), 10);
+            idx.chunks_exact(3).map(|c| [v[c[0] as usize].pos, v[c[1] as usize].pos, v[c[2] as usize].pos]).collect()
+        }
+        Geo::Cylinder { radius, height, segments } => {
+            let (v, idx) = crate::scene3d::build_cylinder(*radius, *radius, *height, segments.unwrap_or(18));
+            idx.chunks_exact(3).map(|c| [v[c[0] as usize].pos, v[c[1] as usize].pos, v[c[2] as usize].pos]).collect()
+        }
+        Geo::Cone { radius, height, segments } => {
+            let (v, idx) = crate::scene3d::build_cylinder(0.0, *radius, *height, segments.unwrap_or(18));
+            idx.chunks_exact(3).map(|c| [v[c[0] as usize].pos, v[c[1] as usize].pos, v[c[2] as usize].pos]).collect()
+        }
+        Geo::Capsule { radius, height, segments } => {
+            let (v, idx) = crate::scene3d::build_capsule(*radius, *height, segments.unwrap_or(16));
+            idx.chunks_exact(3).map(|c| [v[c[0] as usize].pos, v[c[1] as usize].pos, v[c[2] as usize].pos]).collect()
+        }
+        Geo::Icosahedron => {
+            let (v, idx) = crate::scene3d::build_icosahedron();
+            idx.chunks_exact(3).map(|c| [v[c[0] as usize].pos, v[c[1] as usize].pos, v[c[2] as usize].pos]).collect()
         }
         Geo::Tris(pts, idx) => match idx {
             Some(idx) => idx
@@ -802,7 +933,7 @@ mod tests {
 
     #[test]
     fn unknown_geo_kind_is_a_notsupported_error() {
-        let e = parse_scene(r#"{"meshes": [{"geo": {"kind": "torus"}}]}"#).unwrap_err();
+        let e = parse_scene(r#"{"meshes": [{"geo": {"kind": "teapot"}}]}"#).unwrap_err();
         assert!(e.starts_with("NotSupportedError"), "{e}");
     }
 

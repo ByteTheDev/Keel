@@ -33,11 +33,11 @@ impl Color {
         // Interpolate in premultiplied space like CSS Color 4 does for sRGB.
         let pa = self.a;
         let pb = other.a;
-        let a = pa + (pb - pa) * t;
+        let a = (pa + (pb - pa) * t).clamp(0.0, 1.0);
         if a <= 0.0 {
             return Color::TRANSPARENT;
         }
-        let mix = |x: f32, y: f32| (x * pa + (y * pb - x * pa) * t) / a;
+        let mix = |x: f32, y: f32| ((x * pa + (y * pb - x * pa) * t) / a).clamp(0.0, 1.0);
         Color { r: mix(self.r, other.r), g: mix(self.g, other.g), b: mix(self.b, other.b), a }
     }
 

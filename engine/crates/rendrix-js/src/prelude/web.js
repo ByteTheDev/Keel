@@ -948,7 +948,7 @@ function checkIntersections() {
     if (entries.length) { try { obs._cb.call(obs, entries, obs); } catch (e) { reportError(e); } }
   }
 }
-function checkObservers() { checkResize(); checkIntersections(); }
+function checkObservers() { checkResize(); checkIntersections(); pumpWaapiEvents(); }
 
 // ----- drag and drop -------------------------------------------------------------------------------
 
@@ -1532,8 +1532,35 @@ function dispatchClick(el, init) {
   if (isCheck || (isRadio && !prevChecked)) { fireInputEvents(el, 'insertReplacementText'); el.dispatchEvent(new Event('change', { bubbles: true })); }
   else if (el.localName === 'button' || (el.localName === 'input' && (type === 'submit' || type === 'reset' || type === 'button'))) {
     const form = el.closest('form'); const btnType = el.localName === 'button' ? el.type : type;
-    if (form && btnType === 'submit') form.requestSubmit(el); else if (form && btnType === 'reset') form.reset();
+    if (form && btnType === 'submit') {
+      if ((form.getAttribute('method') || '').toLowerCase() === 'dialog') {
+        const dlg = form.closest('dialog');
+        if (dlg && dlg.open) dlg.close(el.value || '');
+      } else {
+        form.requestSubmit(el);
+      }
+    } else if (form && btnType === 'reset') form.reset();
   }
+  // Popover invoker buttons (`<button popovertarget="id" popovertargetaction="toggle|show|hide">`).
+  const invoker = el.closest && el.closest('[popovertarget]');
+  if (invoker) {
+    const targetId = invoker.getAttribute('popovertarget');
+    const pop = targetId && document.getElementById(targetId);
+    if (pop && pop.popover !== null) {
+      const act = (invoker.getAttribute('popovertargetaction') || 'toggle').toLowerCase();
+      if (act === 'show') pop.showPopover();
+      else if (act === 'hide') pop.hidePopover();
+      else pop.togglePopover();
+      return true;
+    }
+  }
+  // `<details>` / `<summary>` toggle activation.
+  const summary = el.closest && el.closest('summary');
+  if (summary && summary.parentElement && summary.parentElement.localName === 'details') {
+    summary.parentElement.open = !summary.parentElement.open;
+  }
+  // Light-dismiss open `auto` popovers on outside click.
+  if (OPEN_POPOVERS.length) hideAutoPopovers(el);
   return true;
 }
 function radioGroup(r) {
@@ -1577,13 +1604,26 @@ function rendrixDispatch(type, targetId, initJson) {
   const ev = new Cls(type, { bubbles: BUBBLES.has(type), cancelable: !NON_CANCELABLE.has(type), composed: true, ...init });
   if (init.relatedId !== undefined && init.relatedId !== null) ev.relatedTarget = wrap(init.relatedId);
   ev.isTrusted = true;
-  return target.dispatchEvent(ev);
+  const ok = target.dispatchEvent(ev);
+  if (ok && type === 'keydown' && ev.key === 'Escape') {
+    // Escape dismisses topmost auto popover first, then topmost modal <dialog>.
+    let dismissed = false;
+    for (let i = OPEN_POPOVERS.length - 1; i >= 0; i--) {
+      if (OPEN_POPOVERS[i] && OPEN_POPOVERS[i].popover === 'auto') { OPEN_POPOVERS[i].hidePopover(); dismissed = true; break; }
+    }
+    if (!dismissed && OPEN_MODALS.length) {
+      const dlg = OPEN_MODALS[OPEN_MODALS.length - 1];
+      if (dlg && dlg.open && dlg.dispatchEvent(new Event('cancel', { cancelable: true }))) dlg.close();
+    }
+  }
+  return ok;
 }
 
 function afterTask() {
   upgradePending();
   let again = true, guard = 0;
   while (again && guard++ < 8) { again = deliverMutations(); }
+  pumpWaapiEvents();
   canvasFlush();
   reconcileStrong();
   nodesFreed();
@@ -1639,10 +1679,11 @@ function unhandledRejection(message) {
 
 const define = (name, value) => Object.defineProperty(global, name, { value, writable: true, configurable: true, enumerable: false });
 for (const [k, v] of Object.entries({
-  EventTarget, Event, CustomEvent, UIEvent, FocusEvent, MouseEvent, PointerEvent, WheelEvent, KeyboardEvent, InputEvent, SubmitEvent, ErrorEvent, MessageEvent, PromiseRejectionEvent, ProgressEvent, DOMException,
+  EventTarget, Event, CustomEvent, UIEvent, FocusEvent, MouseEvent, PointerEvent, WheelEvent, KeyboardEvent, InputEvent, SubmitEvent, ErrorEvent, MessageEvent, PromiseRejectionEvent, ProgressEvent, ToggleEvent, DOMException,
+  Animation, KeyframeEffect,
   Node, CharacterData, Text, Comment, DocumentFragment, Element, HTMLElement, Document, NodeList, HTMLCollection, DOMRect, DOMTokenList, CSSStyleDeclaration,
   Range, Selection, ShadowRoot,
-  HTMLInputElement, HTMLTextAreaElement, HTMLSelectElement, HTMLOptionElement, HTMLButtonElement, HTMLFormElement, HTMLAnchorElement, HTMLLabelElement, HTMLImageElement, HTMLCanvasElement, OffscreenCanvas, ImageBitmap, HTMLStyleElement, HTMLLinkElement, HTMLScriptElement,
+  HTMLInputElement, HTMLTextAreaElement, HTMLSelectElement, HTMLOptionElement, HTMLButtonElement, HTMLFormElement, HTMLAnchorElement, HTMLLabelElement, HTMLImageElement, HTMLCanvasElement, OffscreenCanvas, ImageBitmap, HTMLStyleElement, HTMLLinkElement, HTMLScriptElement, HTMLDialogElement, HTMLDetailsElement,
   WebGLRenderingContext, WebGL2RenderingContext, RendrixScene, Rendrix3D, RendrixSceneElement, RendrixSceneHandle,
   MutationObserver, ResizeObserver, IntersectionObserver, MediaQueryList,
   URL, URLSearchParams, TextEncoder, TextDecoder, AbortController, AbortSignal, Headers, Request, Response, Blob, File, FormData, Storage,
@@ -1722,6 +1763,7 @@ const gfxApi = Object.freeze({
   set memoryBudget(bytes) { gfxModule().memoryBudget = bytes; },
   createShader: desc => gfxModule().createShader(desc),
   createCompute: desc => gfxModule().createCompute(desc),
+  get presets() { return gfxModule().presets; },
 });
 const rendrixPublic = Object.freeze({
   version: '0.6.7', engine: 'rendrix',

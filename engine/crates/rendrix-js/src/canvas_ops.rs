@@ -82,6 +82,13 @@ fn run(host: &DomHost, op: &str, args: &[Val]) -> Result<Val, String> {
                 .map(|id| Val::Num(id as f64))
                 .ok_or_else(|| "InvalidStateError: unknown Path2D".to_string())
         }
+        "canvas_path_from_svg" => Ok(Val::Num(host.paths.borrow_mut().path_from_svg(str_of(args, 0)) as f64)),
+        "canvas_path_add" => {
+            let dst = args.first().and_then(|v| v.as_f64()).unwrap_or(0.0) as u64;
+            let src = args.get(1).and_then(|v| v.as_f64()).unwrap_or(0.0) as u64;
+            host.paths.borrow_mut().path_add(dst, src);
+            Ok(Val::Undefined)
+        }
         "canvas_get_data" => {
             let n = node(args, 0)?;
             let (x, y, w, h) = (num(args, 1) as i32, num(args, 2) as i32, num(args, 3), num(args, 4));
@@ -141,7 +148,7 @@ const ARGS: [usize; 41] = [
     2, 1, 2, // 29 fill, 30 stroke, 31 clip
     4, 4, 4, // 32 fill rect, 33 stroke rect, 34 clear rect
     5, 9, 9, // 35 text, 36 draw canvas, 37 draw image
-    0, 0, 0,
+    1, 1, 0, // 38 set line dash (json string), 39 line dash offset
 ];
 const PATH: usize = 100;
 
@@ -185,7 +192,7 @@ fn batch(host: &DomHost, words: &[f64], strings: &[Val]) {
                 let paths = host.paths.borrow();
                 let next = with(host, id, |c| {
                     let mut drawn = false;
-                    while let Some(op) = words.get(at).map(|v| *v as usize).filter(|op| *op != 0 && *op < 35) {
+                    while let Some(op) = words.get(at).map(|v| *v as usize).filter(|op| *op != 0 && (*op < 35 || *op == 38 || *op == 39)) {
                         let end = at + 1 + ARGS[op];
                         let Some(a) = words.get(at + 1..end) else { return (words.len(), drawn) };
                         drawn |= simple(c, &paths, op, a, &string);
@@ -293,6 +300,12 @@ fn simple<'a>(c: &mut Canvas2D, paths: &canvas::PathStore, op: usize, a: &[f64],
             }
             return true;
         }
+        38 => {
+            if let Ok(segs) = serde_json::from_str::<Vec<f32>>(string(a[0])) {
+                c.set_line_dash(&segs);
+            }
+        }
+        39 if finite => c.set_line_dash_offset(f(0)),
         _ => {}
     }
     false

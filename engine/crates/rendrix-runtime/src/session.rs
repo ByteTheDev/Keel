@@ -496,6 +496,7 @@ impl Session {
 
     fn pointer_move_inner(&mut self, x: f32, y: f32, emit_pointer: bool) {
         self.input.pos = (x, y);
+        self.engine.borrow_mut().set_pointer(Some((x, y)), self.input.buttons & 1 != 0);
         let target = self.engine.borrow().hit_test(x, y);
         self.set_hover(target);
         if let Some(t) = target {
@@ -603,6 +604,7 @@ impl Session {
             _ => 0,
         };
         self.input.buttons |= bit;
+        self.engine.borrow_mut().set_pointer(Some((x, y)), self.input.buttons & 1 != 0);
         let Some(t) = target else {
             self.move_focus(None);
             return;
@@ -672,6 +674,7 @@ impl Session {
             _ => 0,
         };
         self.input.buttons &= !bit;
+        self.engine.borrow_mut().set_pointer(Some((x, y)), self.input.buttons & 1 != 0);
         self.input.drag = None;
         if button == 0 {
             self.input.resize_drag = None;
@@ -1107,7 +1110,7 @@ impl Session {
     fn is_click_on_space(&self, n: NodeId) -> bool {
         let e = self.engine.borrow();
         match e.doc.tag(n) {
-            Some("button") => true,
+            Some("button" | "summary") => true,
             Some("input") => matches!(e.doc.get_attr(n, "type").map(|t| t.to_ascii_lowercase()).as_deref(), Some("checkbox" | "radio" | "button" | "submit" | "reset")),
             _ => aria_control_role(&e.doc, n),
         }
@@ -1137,18 +1140,21 @@ impl Session {
         positive.into_iter().map(|(_, n)| n).chain(zero).collect()
     }
 
-    /// The topmost modal container (`aria-modal="true"`) that is painted. While one is open the
-    /// Tab order stays inside it; the topmost wins when dialogs nest.
+    /// The topmost modal container (`<dialog>` opened with `showModal()` or `aria-modal="true"`)
+    /// that is painted. While one is open the Tab order stays inside it; the topmost wins when
+    /// dialogs nest.
     pub fn modal_scope(&self) -> Option<NodeId> {
         let e = self.engine.borrow();
         let doc = &e.doc;
-        // No element has ever carried `aria-modal`: skip the whole-tree walk.
-        if !doc.has_aria_modal {
+        // Fast path: neither `aria-modal` nor any modal top-layer backdrop exists.
+        if !doc.has_aria_modal && e.backdrop_styles.is_empty() {
             return None;
         }
         let mut scope = None;
         for n in doc.depth_first(doc.root()) {
-            if doc.get_attr(n, "aria-modal").is_some_and(|v| v.trim().eq_ignore_ascii_case("true")) && e.element_rect(n).is_some() {
+            let is_modal = doc.is_modal(n)
+                || (doc.has_aria_modal && doc.get_attr(n, "aria-modal").is_some_and(|v| v.trim().eq_ignore_ascii_case("true")));
+            if is_modal && e.element_rect(n).is_some() {
                 scope = Some(n);
             }
         }
@@ -1310,7 +1316,7 @@ impl Session {
         // only carry the role.
         let role_control = aria_control_role(&self.engine.borrow().doc, t);
         match (k.key.as_str(), tag.as_deref()) {
-            ("Enter", Some("button" | "a")) => {
+            ("Enter", Some("button" | "a" | "summary")) => {
                 self.dispatch("click", Some(t), json!({ "detail": 0 }));
             }
             ("Enter", Some("input")) => {
@@ -1440,7 +1446,9 @@ impl Session {
         if !focused {
             self.input.buttons = 0;
             self.input.drag = None;
-            self.engine.borrow_mut().doc.set_active_chain(None);
+            let mut e = self.engine.borrow_mut();
+            e.doc.set_active_chain(None);
+            e.set_pointer(None, false);
         }
         self.engine.borrow_mut().reset_caret();
     }

@@ -32,6 +32,41 @@ fn run(host: &DomHost, op: &str, args: &[Val]) -> Result<Val, String> {
                 None => Ok(Val::Null),
             }
         }
+        "scene3d_pick" => {
+            let n = node(args, 0)?;
+            let u = num_arg(args, 1)? as f32;
+            let v = num_arg(args, 2)? as f32;
+            let w = num_arg(args, 3)? as f32;
+            let h = num_arg(args, 4)? as f32;
+            let engine = host.engine.borrow();
+            let hit = engine
+                .display_list()
+                .scenes
+                .as_ref()
+                .and_then(|s| s.get(n as u64))
+                .and_then(|scene| scene.pick(u, v, w, h))
+                .or_else(|| {
+                    engine
+                        .canvas_scenes
+                        .get(&n)
+                        .and_then(|cs| rendrix_gfx::scene3d::Scene::from_json(&cs.canonical_json()).ok())
+                        .and_then(|scene| scene.pick(u, v, w, h))
+                });
+            match hit {
+                Some(hit) => Ok(Val::Str(
+                    serde_json::json!({
+                        "mesh": hit.mesh_index,
+                        "instance": hit.instance_index,
+                        "name": hit.name,
+                        "distance": hit.distance,
+                        "point": hit.point,
+                        "normal": hit.normal,
+                    })
+                    .to_string(),
+                )),
+                None => Ok(Val::Null),
+            }
+        }
         "scene3d_texture" => {
             let id = num_arg(args, 0)? as u32;
             let payload = base64_decode(&str_of(args, 1)).ok_or_else(|| {

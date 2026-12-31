@@ -138,6 +138,7 @@
   "container-type",
   "content",
   "content-visibility",
+  "corner-shape",
   "counter-increment",
   "counter-reset",
   "counter-set",

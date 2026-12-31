@@ -173,7 +173,13 @@ pub struct Engine {
     pub(crate) loaded_fonts: HashSet<String>,
     pub(crate) styles: Vec<Option<Arc<ComputedStyle>>>,
     pub(crate) pseudo: HashMap<(NodeId, bool), Arc<ComputedStyle>>,
+    pub backdrop_styles: HashMap<NodeId, Arc<ComputedStyle>>,
     pub(crate) anim: HashMap<NodeId, style::AnimState>,
+    pub(crate) web_anims: Vec<style::WebAnimation>,
+    next_web_anim_id: u64,
+    pub(crate) web_anim_events: Vec<(u64, &'static str)>,
+    pub pointer_pos: Option<(f32, f32)>,
+    pub pointer_down: bool,
     pub now: f64,
 
     /// P1: the previous frame's box tree persists across `update` calls so dirty regions can
@@ -297,7 +303,13 @@ impl Engine {
             loaded_fonts: HashSet::new(),
             styles: Vec::new(),
             pseudo: HashMap::new(),
+            backdrop_styles: HashMap::new(),
             anim: HashMap::new(),
+            web_anims: Vec::new(),
+            next_web_anim_id: 1,
+            web_anim_events: Vec::new(),
+            pointer_pos: None,
+            pointer_down: false,
             now: 0.0,
             layout_tree: None,
             layout_result: LayoutResult::default(),
@@ -413,16 +425,185 @@ impl Engine {
         self.images.borrow().decoding()
     }
 
-    /// Rasterized inline `<svg>` for `node` at `w`×`h` px (cached by markup + size).
-    pub fn inline_svg_entry(&self, node: NodeId, html: &str, w: u32, h: u32) -> Option<ImageEntry> {
+    /// Rasterized inline `<svg>` for `node` at `w`×`h` px with `current_color` (cached by markup + size + color).
+    pub fn inline_svg_entry(&self, node: NodeId, html: &str, w: u32, h: u32, color: Color) -> Option<ImageEntry> {
         let mut images = self.images.borrow_mut();
         let old = images.svg_id(node);
-        let image = images.svg(node, html, w, h)?;
+        let rgba = [
+            (color.r * 255.0).round().clamp(0.0, 255.0) as u8,
+            (color.g * 255.0).round().clamp(0.0, 255.0) as u8,
+            (color.b * 255.0).round().clamp(0.0, 255.0) as u8,
+            (color.a * 255.0).round().clamp(0.0, 255.0) as u8,
+        ];
+        let image = images.svg(node, html, w, h, rgba)?;
         if let Some(id) = old.filter(|id| *id != image.id) {
             images.pending_upload.retain(|up| up.id != id);
             self.retired_images.borrow_mut().push(id);
         }
         Some(image)
+    }
+
+    /// Update the live pointer coordinates & primary button state for pointer-reactive GPU element shaders.
+    pub fn set_pointer(&mut self, pos: Option<(f32, f32)>, down: bool) {
+        if self.pointer_pos != pos || self.pointer_down != down {
+            self.pointer_pos = pos;
+            self.pointer_down = down;
+            if self.effects.values().any(|e| e.reads_pointer()) {
+                self.force_repaint = true;
+            }
+        }
+    }
+
+    /// Create and start a Web Animations API (`element.animate(...)`) animation.
+    pub fn waapi_create(
+        &mut self,
+        node: NodeId,
+        frames: Vec<(f32, Vec<rendrix_css::Declaration>)>,
+        spec: rendrix_css::AnimationSpec,
+    ) -> u64 {
+        let id = self.next_web_anim_id;
+        self.next_web_anim_id += 1;
+        let keyframes = Arc::new(rendrix_css::parser::Keyframes {
+            name: format!("__waapi_{id}"),
+            frames,
+        });
+        let wa = style::WebAnimation {
+            id,
+            node,
+            keyframes,
+            spec,
+            current_time: 0.0,
+            last_tick: self.now,
+            playback_rate: 1.0,
+            state: style::WebAnimPlayState::Running,
+            finished_emitted: false,
+        };
+        if wa.has_layout_props() {
+            self.doc.dirty.layout = true;
+        }
+        self.web_anims.push(wa);
+        self.doc.mark_style_dirty(node);
+        self.force_repaint = true;
+        id
+    }
+
+    /// Control an active WAAPI animation: `"play"`, `"pause"`, `"cancel"`, `"finish"`, `"reverse"`.
+    pub fn waapi_control(&mut self, id: u64, cmd: &str) -> bool {
+        let now = self.now;
+        let Some(idx) = self.web_anims.iter().position(|w| w.id == id) else {
+            return false;
+        };
+        let node = self.web_anims[idx].node;
+        match cmd {
+            "play" => {
+                let wa = &mut self.web_anims[idx];
+                let total = wa.total_duration();
+                if wa.state == style::WebAnimPlayState::Finished {
+                    wa.current_time = if wa.playback_rate >= 0.0 { 0.0 } else if total.is_finite() { total } else { 0.0 };
+                    wa.finished_emitted = false;
+                } else {
+                    wa.current_time = wa.time_at(now);
+                }
+                wa.last_tick = now;
+                wa.state = style::WebAnimPlayState::Running;
+            }
+            "pause" => {
+                let wa = &mut self.web_anims[idx];
+                wa.current_time = wa.time_at(now);
+                wa.last_tick = now;
+                wa.state = style::WebAnimPlayState::Paused;
+            }
+            "reverse" => {
+                let wa = &mut self.web_anims[idx];
+                wa.current_time = wa.time_at(now);
+                wa.playback_rate = -wa.playback_rate;
+                let total = wa.total_duration();
+                if wa.playback_rate < 0.0 && wa.current_time <= 0.0 && total.is_finite() {
+                    wa.current_time = total;
+                } else if wa.playback_rate > 0.0 && total.is_finite() && wa.current_time >= total {
+                    wa.current_time = 0.0;
+                }
+                wa.last_tick = now;
+                wa.state = style::WebAnimPlayState::Running;
+                wa.finished_emitted = false;
+            }
+            "finish" => {
+                let wa = &mut self.web_anims[idx];
+                let total = wa.total_duration();
+                if !total.is_finite() && wa.playback_rate > 0.0 {
+                    return false;
+                }
+                wa.current_time = if wa.playback_rate >= 0.0 { total } else { 0.0 };
+                wa.last_tick = now;
+                wa.state = style::WebAnimPlayState::Finished;
+                if !wa.finished_emitted {
+                    wa.finished_emitted = true;
+                    self.web_anim_events.push((id, "finish"));
+                }
+                if !wa.holds_after_finish() {
+                    self.web_anims.remove(idx);
+                }
+            }
+            "cancel" => {
+                self.web_anims.remove(idx);
+                self.web_anim_events.push((id, "cancel"));
+            }
+            _ => return false,
+        }
+        self.doc.mark_style_dirty(node);
+        self.force_repaint = true;
+        true
+    }
+
+    pub fn waapi_set_current_time(&mut self, id: u64, time_ms: f64) -> bool {
+        let now = self.now;
+        let Some(wa) = self.web_anims.iter_mut().find(|w| w.id == id) else {
+            return false;
+        };
+        wa.current_time = time_ms / 1000.0;
+        wa.last_tick = now;
+        if wa.state == style::WebAnimPlayState::Finished {
+            wa.state = style::WebAnimPlayState::Running;
+            wa.finished_emitted = false;
+        }
+        let node = wa.node;
+        self.doc.mark_style_dirty(node);
+        self.force_repaint = true;
+        true
+    }
+
+    pub fn waapi_set_playback_rate(&mut self, id: u64, rate: f64) -> bool {
+        let now = self.now;
+        let Some(wa) = self.web_anims.iter_mut().find(|w| w.id == id) else {
+            return false;
+        };
+        wa.current_time = wa.time_at(now);
+        wa.last_tick = now;
+        wa.playback_rate = rate;
+        let node = wa.node;
+        self.doc.mark_style_dirty(node);
+        self.force_repaint = true;
+        true
+    }
+
+    /// Return `(current_time_ms, playback_rate, play_state)` for a WAAPI animation.
+    pub fn waapi_state(&self, id: u64) -> Option<(f64, f64, &'static str)> {
+        let wa = self.web_anims.iter().find(|w| w.id == id)?;
+        Some((wa.time_at(self.now) * 1000.0, wa.playback_rate, wa.state.as_str()))
+    }
+
+    /// Active WAAPI animation ids for `Some(node)` or across the whole document (`None`).
+    pub fn waapi_ids_for(&self, node: Option<NodeId>) -> Vec<u64> {
+        self.web_anims
+            .iter()
+            .filter(|w| w.state != style::WebAnimPlayState::Idle && node.is_none_or(|n| w.node == n))
+            .map(|w| w.id)
+            .collect()
+    }
+
+    /// Drain pending WAAPI `"finish"` / `"cancel"` events so JS can resolve promises and fire listeners.
+    pub fn take_web_anim_events(&mut self) -> Vec<(u64, &'static str)> {
+        std::mem::take(&mut self.web_anim_events)
     }
 
     /// Ids of nodes freed since the last call (so script-side state keyed by id can be dropped).
@@ -504,6 +685,8 @@ impl Engine {
                 }
             }
             self.anim.remove(&id);
+            self.web_anims.retain(|w| w.node != id);
+            self.backdrop_styles.remove(&id);
             if let Some(prev) = self.pseudo.remove(&(id, true)) {
                 self.retire_style_features(Some(&prev));
             }
@@ -763,6 +946,8 @@ impl Engine {
                     }
                 }
                 self.anim.remove(&n);
+                self.web_anims.retain(|w| w.node != n);
+                self.backdrop_styles.remove(&n);
                 if let Some(prev) = self.pseudo.remove(&(n, true)) {
                     self.retire_style_features(Some(&prev));
                 }
@@ -1125,6 +1310,7 @@ impl Engine {
         // Boxes culled from painting (outside a clip or the viewport) still have geometry.
         self.add_layout_rects(&tree, (0.0, 0.0), &mut rects, true);
         list.scenes = self.display.scenes.clone();
+        list.pointer = self.pointer_pos.map(|(x, y)| [x, y, if self.pointer_down { 1.0 } else { 0.0 }]);
         self.display = Arc::new(list);
         self.hits = hits;
         self.scrolls = scrolls;
@@ -1974,6 +2160,7 @@ impl Engine {
             "border-top-right-radius" => dim(s.border_radius[1]),
             "border-bottom-right-radius" => dim(s.border_radius[2]),
             "border-bottom-left-radius" => dim(s.border_radius[3]),
+            "corner-shape" => s.corner_shape.to_css(),
             "outline-width" => px(s.outline_width),
             "outline-style" => border_style(s.outline_style).into(),
             "outline-color" => color(s.outline_color),

@@ -12,18 +12,106 @@ use crate::values::Dim;
 // ---------------------------------------------------------------------------------------------
 
 impl TimingFunction {
-    /// Map linear progress `x` in 0..=1 to eased progress.
+    /// Map linear progress `x` in 0..=1 to eased progress (may overshoot `< 0` or `> 1` for
+    /// elastic/spring/linear curves).
     pub fn eval(&self, x: f32) -> f32 {
         let x = x.clamp(0.0, 1.0);
-        match self.kind {
+        match &self.kind {
             TimingKind::Linear => x,
             TimingKind::Steps(n, jump_start) => {
-                let n = n as f32;
-                let step = if jump_start { (x * n).ceil() } else { (x * n).floor() };
+                let n = *n as f32;
+                let step = if *jump_start { (x * n).ceil() } else { (x * n).floor() };
                 (step / n).clamp(0.0, 1.0)
             }
-            TimingKind::CubicBezier(x1, y1, x2, y2) => cubic_bezier(x1, y1, x2, y2, x),
+            TimingKind::CubicBezier(x1, y1, x2, y2) => cubic_bezier(*x1, *y1, *x2, *y2, x),
+            TimingKind::LinearStops(stops) => eval_linear_stops(stops, x),
+            TimingKind::Spring { stiffness, damping, mass, velocity } => {
+                eval_spring(x, *stiffness, *damping, *mass, *velocity)
+            }
         }
+    }
+}
+
+fn eval_linear_stops(stops: &[(f32, f32)], x: f32) -> f32 {
+    if stops.is_empty() {
+        return x;
+    }
+    if stops.len() == 1 {
+        return stops[0].1;
+    }
+    if x <= stops[0].0 {
+        let dx = stops[1].0 - stops[0].0;
+        if dx.abs() < 1e-6 {
+            return stops[0].1;
+        }
+        return stops[0].1 + (stops[1].1 - stops[0].1) * ((x - stops[0].0) / dx);
+    }
+    let last = stops.len() - 1;
+    if x >= stops[last].0 {
+        let dx = stops[last].0 - stops[last - 1].0;
+        if dx.abs() < 1e-6 {
+            return stops[last].1;
+        }
+        return stops[last].1 + (stops[last].1 - stops[last - 1].1) * ((x - stops[last].0) / dx);
+    }
+    // Find the last stop with input <= x.
+    let mut i = 0;
+    while i + 1 < stops.len() && stops[i + 1].0 <= x {
+        i += 1;
+    }
+    if i + 1 >= stops.len() {
+        return stops[last].1;
+    }
+    let (x0, y0) = stops[i];
+    let (x1, y1) = stops[i + 1];
+    let dx = x1 - x0;
+    if dx.abs() < 1e-6 {
+        return y1;
+    }
+    y0 + (y1 - y0) * ((x - x0) / dx)
+}
+
+/// Evaluate a damped harmonic oscillator from 0 to 1 over its natural settling horizon.
+fn eval_spring(x: f32, stiffness: f32, damping: f32, mass: f32, velocity: f32) -> f32 {
+    if x <= 0.0 {
+        return 0.0;
+    }
+    if x >= 1.0 {
+        return 1.0;
+    }
+    let k = stiffness.max(1.0);
+    let m = mass.max(0.01);
+    let c = damping.max(0.1);
+    let w0 = (k / m).sqrt();
+    let zeta = c / (2.0 * (k * m).sqrt());
+    // Choose settling horizon where envelope falls below ~0.002 so the full spring curve fits
+    // naturally inside the transition/animation duration.
+    let decay = if zeta < 1.0 {
+        (zeta * w0).max(0.5)
+    } else {
+        (w0 * (zeta - (zeta * zeta - 1.0).max(0.0).sqrt())).max(0.5)
+    };
+    let horizon = (6.2 / decay).clamp(0.3, 4.0);
+    let t = x * horizon;
+    if (zeta - 1.0).abs() < 1e-4 {
+        // Critically damped
+        let e = (-w0 * t).exp();
+        1.0 + e * (-1.0 + (velocity - w0) * t)
+    } else if zeta < 1.0 {
+        // Underdamped (oscillating / bouncy)
+        let wd = w0 * (1.0 - zeta * zeta).sqrt();
+        let alpha = zeta * w0;
+        let e = (-alpha * t).exp();
+        let b = (velocity - alpha) / wd;
+        1.0 + e * (-(wd * t).cos() + b * (wd * t).sin())
+    } else {
+        // Overdamped
+        let s = (zeta * zeta - 1.0).sqrt();
+        let r1 = -w0 * (zeta - s);
+        let r2 = -w0 * (zeta + s);
+        let c1 = (velocity + r2) / (r1 - r2);
+        let c2 = -1.0 - c1;
+        1.0 + c1 * (r1 * t).exp() + c2 * (r2 * t).exp()
     }
 }
 
@@ -356,6 +444,7 @@ pub const ANIMATABLE: &[&str] = &[
     "background-color",
     "border-color",
     "border-radius",
+    "corner-shape",
     "border-width",
     "outline-color",
     "width",
@@ -456,6 +545,7 @@ pub fn property_differs(prop: &str, a: &ComputedStyle, b: &ComputedStyle) -> boo
         "background-color" => a.background_color != b.background_color,
         "border-color" => a.border_color != b.border_color,
         "border-radius" => a.border_radius != b.border_radius,
+        "corner-shape" => a.corner_shape != b.corner_shape,
         "border-width" => a.border_width != b.border_width,
         "outline-color" => a.outline_color != b.outline_color,
         "width" => a.width != b.width,
@@ -499,7 +589,7 @@ pub fn interpolate_property(prop: &str, from: &ComputedStyle, to: &ComputedStyle
         }};
     }
     match prop {
-        "opacity" => out.opacity = lerp(from.opacity, to.opacity, t),
+        "opacity" => out.opacity = lerp(from.opacity, to.opacity, t).clamp(0.0, 1.0),
         "color" => out.color = from.color.lerp(to.color, t),
         "background-color" => out.background_color = from.background_color.lerp(to.background_color, t),
         "border-color" => {
@@ -508,9 +598,10 @@ pub fn interpolate_property(prop: &str, from: &ComputedStyle, to: &ComputedStyle
             }
         }
         "border-radius" => arr4_dim!(border_radius),
+        "corner-shape" => out.corner_shape = CornerShape(lerp(from.corner_shape.0, to.corner_shape.0, t).clamp(-100.0, 100.0)),
         "border-width" => {
             for i in 0..4 {
-                out.border_width[i] = lerp(from.border_width[i], to.border_width[i], t);
+                out.border_width[i] = lerp(from.border_width[i], to.border_width[i], t).max(0.0);
             }
         }
         "outline-color" => out.outline_color = from.outline_color.lerp(to.outline_color, t),
@@ -545,7 +636,7 @@ pub fn interpolate_property(prop: &str, from: &ComputedStyle, to: &ComputedStyle
         "translate" => out.translate = lerp_transform(&from.translate, &to.translate, t),
         "rotate" => out.rotate = lerp_transform(&from.rotate, &to.rotate, t),
         "scale" => out.scale = lerp_transform(&from.scale, &to.scale, t),
-        "font-size" => out.font_size = lerp(from.font_size, to.font_size, t),
+        "font-size" => out.font_size = lerp(from.font_size, to.font_size, t).max(0.0),
         "letter-spacing" => out.letter_spacing = lerp(from.letter_spacing, to.letter_spacing, t),
         "flex-grow" => out.flex_grow = lerp(from.flex_grow, to.flex_grow, t),
         "flex-shrink" => out.flex_shrink = lerp(from.flex_shrink, to.flex_shrink, t),
@@ -576,6 +667,7 @@ fn touched_properties(decls: &[Declaration]) -> Vec<&'static str> {
             "background-color" | "background" => &["background-color"],
             "border-color" | "border" => &["border-color", "border-width"],
             "border-radius" => &["border-radius"],
+            "corner-shape" => &["corner-shape"],
             "border-width" => &["border-width"],
             "outline-color" => &["outline-color"],
             "width" => &["width"],

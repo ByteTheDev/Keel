@@ -840,6 +840,75 @@ pub enum TimingKind {
     CubicBezier(f32, f32, f32, f32),
     Steps(u32, bool),
     Linear,
+    /// CSS Easing Level 2 `linear(...)`: piecewise linear `(input_progress, output_value)` stops.
+    LinearStops(Vec<(f32, f32)>),
+    /// Physics damped harmonic oscillator `spring(stiffness, damping, mass, velocity)`.
+    Spring { stiffness: f32, damping: f32, mass: f32, velocity: f32 },
+}
+
+/// CSS Borders & Box Decorations Level 4 `corner-shape`.
+/// Encodes the superellipse parameter `k` (`p = 2^k` for convex corners):
+/// `1.0` = `round` (circle), `2.0` = `squircle` (Apple continuous corner), `0.0` = `bevel`,
+/// `-1.0` = `scoop`, `-100.0` = `notch`, `100.0` = `square`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CornerShape(pub f32);
+
+impl Default for CornerShape {
+    fn default() -> Self {
+        CornerShape::ROUND
+    }
+}
+
+impl CornerShape {
+    pub const ROUND: CornerShape = CornerShape(1.0);
+    pub const SQUIRCLE: CornerShape = CornerShape(2.0);
+    pub const BEVEL: CornerShape = CornerShape(0.0);
+    pub const SCOOP: CornerShape = CornerShape(-1.0);
+    pub const NOTCH: CornerShape = CornerShape(-100.0);
+    pub const SQUARE: CornerShape = CornerShape(100.0);
+
+    pub fn parse(v: &str) -> Option<CornerShape> {
+        let s = v.trim();
+        let low = s.to_ascii_lowercase();
+        match low.as_str() {
+            "round" => Some(Self::ROUND),
+            "squircle" => Some(Self::SQUIRCLE),
+            "bevel" => Some(Self::BEVEL),
+            "scoop" => Some(Self::SCOOP),
+            "notch" => Some(Self::NOTCH),
+            "square" => Some(Self::SQUARE),
+            _ => {
+                let inner = low.strip_prefix("superellipse(")?.strip_suffix(')')?.trim();
+                if inner == "infinity" {
+                    return Some(Self::SQUARE);
+                }
+                if inner == "-infinity" {
+                    return Some(Self::NOTCH);
+                }
+                let k: f32 = inner.parse().ok()?;
+                k.is_finite().then_some(CornerShape(k.clamp(-100.0, 100.0)))
+            }
+        }
+    }
+
+    pub fn to_css(self) -> String {
+        let k = self.0;
+        if (k - 1.0).abs() < 1e-4 {
+            "round".into()
+        } else if (k - 2.0).abs() < 1e-4 {
+            "squircle".into()
+        } else if k.abs() < 1e-4 {
+            "bevel".into()
+        } else if (k + 1.0).abs() < 1e-4 {
+            "scoop".into()
+        } else if k <= -99.0 {
+            "notch".into()
+        } else if k >= 99.0 {
+            "square".into()
+        } else {
+            format!("superellipse({k})")
+        }
+    }
 }
 
 impl TimingFunction {
@@ -951,6 +1020,8 @@ pub struct ComputedStyle {
     pub border_color: [Color; 4],
     /// Corner radii (top-left, top-right, bottom-right, bottom-left).
     pub border_radius: [Dim; 4],
+    /// `corner-shape`: superellipse exponent parameter (`round`, `squircle`, `bevel`, `scoop`, `notch`, `superellipse(k)`).
+    pub corner_shape: CornerShape,
     pub outline_width: f32,
     pub outline_color: Color,
     pub outline_offset: f32,
@@ -1206,6 +1277,7 @@ impl Default for ComputedStyle {
             border_style: [BorderStyle::None; 4],
             border_color: [Color::BLACK; 4],
             border_radius: [Dim::Px(0.0); 4],
+            corner_shape: CornerShape::ROUND,
             outline_width: 0.0,
             outline_color: Color::BLACK,
             outline_offset: 0.0,
@@ -1558,7 +1630,7 @@ impl ComputedStyle {
             return true;
         }
         match n.as_str() {
-            "opacity" | "color" | "background-color" | "background" | "border-color" | "border-radius"
+            "opacity" | "color" | "background-color" | "background" | "border-color" | "border-radius" | "corner-shape"
             | "offset-distance" | "offset-path" | "offset-rotate" | "outline-color" | "transform" | "translate" | "rotate" | "scale" | "box-shadow" | "text-shadow" | "filter"
             | "backdrop-filter" | "clip-path" | "mask-image" | "mask" | "visibility"
             | "z-index" | "pointer-events" | "cursor" | "object-fit" => false,

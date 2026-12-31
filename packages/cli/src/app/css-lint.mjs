@@ -31,8 +31,8 @@ const NO_VISIBLE_EFFECT = new Set([
   '-webkit-text-size-adjust',
   'text-size-adjust', 'forced-color-adjust', 'page-break-inside', 'break-inside',
 ]);
-const SUPPORTED_AT_RULES = new Set(['media', 'supports', 'layer', 'container', 'keyframes', '-webkit-keyframes', 'font-face', 'import', 'charset', 'property']);
-const SUPPORTED_PSEUDO_ELEMENTS = new Set(['before', 'after', 'placeholder', 'selection']);
+const SUPPORTED_AT_RULES = new Set(['media', 'supports', 'layer', 'container', 'keyframes', '-webkit-keyframes', 'font-face', 'import', 'charset', 'property', 'starting-style']);
+const SUPPORTED_PSEUDO_ELEMENTS = new Set(['before', 'after', 'placeholder', 'selection', 'backdrop']);
 
 /** Blank out comments but keep newlines, so offsets still map to lines. */
 function stripComments(css) {

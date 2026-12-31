@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Rendrix Studio — Next-Gen GPU Frontend Showcase</title>
+    <link rel="stylesheet" href="styles.css" />
+    <script type="module" src="src/main.ts"></script>
+  </head>
+  <body>
+    <div class="app">
+      <!-- HERO: Full-bleed ACES Filmic PBR 3D stage + floating Apple Liquid Glass DOM HUD -->
+      <section class="hero" id="hero">
+        <rendrix-scene id="hero-scene" class="hero-scene"></rendrix-scene>
+
+        <!-- Floating Liquid Glass Top Navigation Bar -->
+        <header class="glass-nav" id="glass-nav">
+          <div class="brand">
+            <svg class="brand-logo" width="28" height="28" viewBox="0 0 32 32" aria-label="Rendrix">
+              <defs>
+                <linearGradient id="logoGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                  <stop offset="0%" stop-color="#38bdf8" />
+                  <stop offset="50%" stop-color="#818cf8" />
+                  <stop offset="100%" stop-color="#f472b6" />
+                </linearGradient>
+              </defs>
+              <path d="M16 3 A13 13 0 1 1 3 16 A13 13 0 0 1 16 3 Z" fill="none" stroke="url(#logoGrad)" stroke-width="2.5" stroke-dasharray="18 5" stroke-linecap="round" />
+              <path d="M16 8 A8 8 0 1 1 8 16 A8 8 0 0 1 16 8 Z" fill="url(#logoGrad)" opacity="0.28" />
+              <path d="M16 10 L21 16 L16 22 L11 16 Z" fill="url(#logoGrad)" />
+            </svg>
+            <span class="brand-name">Rendrix Studio</span>
+            <span class="pill-tag">GPU Native · Zero Chromium</span>
+          </div>
+
+          <div class="env-tabs" id="env-tabs">
+            <button class="env-btn active" data-env="studio">Studio</button>
+            <button class="env-btn" data-env="cyber">Cyber</button>
+            <button class="env-btn" data-env="sunset">Sunset</button>
+            <button class="env-btn" data-env="night">Night</button>
+          </div>
+
+          <div class="nav-actions">
+            <button class="glass-btn" id="btn-spring">Spring Burst</button>
+            <button class="glass-btn" id="btn-popover" popovertarget="inspector-pop">Inspector</button>
+            <button class="glass-btn primary" id="btn-modal">Open Modal</button>
+          </div>
+        </header>
+
+        <!-- Left Floating Liquid Glass Hero Card (refracts live 3D scene behind it!) -->
+        <aside class="glass-hero-card" id="glass-left">
+          <div class="eyebrow">OPTICAL LIQUID GLASS · ACES PBR 3D</div>
+          <h1 class="hero-title">Refractive UI.<br />Native Metal Speed.</h1>
+          <p class="hero-copy">
+            Live Snell's-law glass refraction, RGB chromatic dispersion, and Dual-Kawase frosted blur
+            rendered directly over an ACES Filmic PBR 3D scene — with superellipse
+            <code>corner-shape: squircle</code> and crisp DOM typography on top.
+          </p>
+          <div class="hero-metrics">
+            <div class="metric">
+              <span class="metric-val">120Hz</span>
+              <span class="metric-lbl">WGPU Pipeline</span>
+            </div>
+            <div class="metric">
+              <span class="metric-val">ACES</span>
+              <span class="metric-lbl">Clearcoat IBL</span>
+            </div>
+            <div class="metric">
+              <span class="metric-val">4×4 SSAA</span>
+              <span class="metric-lbl">Vector SVG</span>
+            </div>
+          </div>
+        </aside>
+
+        <!-- Right Floating Liquid Glass Telemetry & Controls Card -->
+        <aside class="glass-panel" id="glass-right">
+          <div class="panel-head">
+            <span class="eyebrow">LIVE OPTICAL TELEMETRY</span>
+            <span class="status-dot" id="gpu-badge">METAL</span>
+          </div>
+
+          <div class="gauge-row">
+            <svg class="ring-svg" width="54" height="54" viewBox="0 0 60 60">
+              <defs>
+                <linearGradient id="ringGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                  <stop offset="0%" stop-color="#38bdf8" />
+                  <stop offset="100%" stop-color="#c084fc" />
+                </linearGradient>
+              </defs>
+              <circle cx="30" cy="30" r="23" fill="none" stroke="rgba(255,255,255,0.14)" stroke-width="5" />
+              <circle cx="30" cy="30" r="23" fill="none" stroke="url(#ringGrad)" stroke-width="5" stroke-dasharray="116 32" stroke-linecap="round" />
+              <circle cx="30" cy="30" r="8" fill="currentColor" opacity="0.9" />
+            </svg>
+            <div class="gauge-info">
+              <div class="gauge-title">Dual-Kawase Glass</div>
+              <div class="gauge-sub">σ=18px pyramid · RGB split 5.5px</div>
+            </div>
+          </div>
+
+          <div class="control-stack">
+            <label class="slider-row">
+              <span>Refraction <strong id="val-refract">22px</strong></span>
+              <input id="ctrl-refract" type="range" min="0" max="42" value="22" />
+            </label>
+            <label class="slider-row">
+              <span>Dispersion <strong id="val-disp">5.5px</strong></span>
+              <input id="ctrl-disp" type="range" min="0" max="14" step="0.5" value="5.5" />
+            </label>
+          </div>
+
+          <div class="pick-box">
+            <span class="eyebrow">3D RAYCAST PICKING</span>
+            <div class="pick-value" id="pick-readout">Click 3D sculpture · Titanium TorusKnot</div>
+          </div>
+        </aside>
+
+        <!-- Bottom Center Floating Liquid Glass Status Dock -->
+        <div class="glass-dock" id="glass-dock">
+          <div class="dock-chip"><span class="chip-dot cyan"></span><span>Liquid Glass SDF</span></div>
+          <div class="dock-chip"><span class="chip-dot violet"></span><span>Holographic Foil</span></div>
+          <div class="dock-chip"><span class="chip-dot emerald"></span><span>WAAPI spring()</span></div>
+          <div class="dock-chip"><span class="chip-dot amber"></span><span>Top-Layer Dialog &amp; Popover</span></div>
+          <div class="dock-status" id="status">booting…</div>
+        </div>
+      </section>
+
+      <!-- LOWER BENTO SHOWCASE GRID -->
+      <main class="bento">
+        <!-- TILE 1: Holographic Foil + CSS Borders 4 corner-shape Gallery -->
+        <article class="bento-card holo-card" id="card-holo">
+          <div class="card-top">
+            <span class="eyebrow">PRESET · HOLOGRAPHIC + CORNER-SHAPE</span>
+            <span class="tag-pill">CSS Borders 4</span>
+          </div>
+          <h2 class="card-title">Superellipse Geometry</h2>
+          <p class="card-desc">Analytical gradient-normalized superellipse SDFs, true double borders, and cursor-reactive rainbow foil.</p>
+          <div class="shape-grid">
+            <div class="shape-tile shape-squircle">
+              <span class="shape-name">squircle</span>
+              <span class="shape-k">k = 2.0</span>
+            </div>
+            <div class="shape-tile shape-bevel">
+              <span class="shape-name">bevel</span>
+              <span class="shape-k">k = 0.0</span>
+            </div>
+            <div class="shape-tile shape-scoop">
+              <span class="shape-name">scoop</span>
+              <span class="shape-k">k = -1.0</span>
+            </div>
+            <div class="shape-tile shape-notch">
+              <span class="shape-name">notch</span>
+              <span class="shape-k">k = -∞</span>
+            </div>
+          </div>
+        </article>
+
+        <!-- TILE 2: GPU Spotlight + WAAPI & Physics spring() / linear() -->
+        <article class="bento-card spot-card" id="card-spot">
+          <div class="card-top">
+            <span class="eyebrow">PRESET · SPOTLIGHT + WAAPI PHYSICS</span>
+            <span class="tag-pill">el.animate()</span>
+          </div>
+          <h2 class="card-title">Spring &amp; Linear Easing</h2>
+          <p class="card-desc">Native Rust Web Animations API with damped harmonic oscillator physics and CSS Easing 2 <code>linear()</code>.</p>
+          <div class="motion-tracks">
+            <div class="track">
+              <div class="track-label"><span>spring(bouncy)</span><span class="mono">ζ=0.45</span></div>
+              <div class="rail"><div class="orb orb-cyan" id="orb-bouncy"></div></div>
+            </div>
+            <div class="track">
+              <div class="track-label"><span>spring(snappy)</span><span class="mono">ζ=0.72</span></div>
+              <div class="rail"><div class="orb orb-violet" id="orb-snappy"></div></div>
+            </div>
+            <div class="track">
+              <div class="track-label"><span>linear(0, 1.12 65%, 1)</span><span class="mono">CSS L2</span></div>
+              <div class="rail"><div class="orb orb-pink" id="orb-linear"></div></div>
+            </div>
+          </div>
+        </article>
+
+        <!-- TILE 3: Aurora + Antialiased SVG & Canvas 2D Vector Lab -->
+        <article class="bento-card aurora-card" id="card-aurora">
+          <div class="card-top">
+            <span class="eyebrow">PRESET · AURORA + VECTOR ENGINE</span>
+            <span class="tag-pill">SVG + Path2D</span>
+          </div>
+          <h2 class="card-title">4×4 SSAA Vector Lab</h2>
+          <p class="card-desc">Elliptical SVG <code>A</code> arcs, gradients, <code>&lt;use&gt;</code> &amp; Canvas 2D <code>Path2D(svg)</code> + <code>setLineDash</code>.</p>
+          <div class="vector-split">
+            <div class="vector-box">
+              <svg width="116" height="116" viewBox="0 0 120 120">
+                <defs>
+                  <radialGradient id="orbGlow" cx="38%" cy="32%" r="65%">
+                    <stop offset="0%" stop-color="#e0f2fe" />
+                    <stop offset="45%" stop-color="#38bdf8" />
+                    <stop offset="100%" stop-color="#4338ca" />
+                  </radialGradient>
+                  <linearGradient id="arcStroke" x1="0%" y1="0%" x2="100%" y2="100%">
+                    <stop offset="0%" stop-color="#34d399" />
+                    <stop offset="100%" stop-color="#f472b6" />
+                  </linearGradient>
+                  <circle id="starDot" cx="0" cy="0" r="3.5" fill="#fef08a" />
+                </defs>
+                <path d="M22 60 A38 22 -28 1 1 98 60 A38 22 -28 1 1 22 60 Z" fill="none" stroke="url(#arcStroke)" stroke-width="3" stroke-dasharray="10 6" stroke-linecap="round" />
+                <circle cx="60" cy="60" r="22" fill="url(#orbGlow)" />
+                <path d="M22 60 A38 22 28 0 1 98 60" fill="none" stroke="#38bdf8" stroke-width="2.5" stroke-linecap="round" />
+                <use href="#starDot" x="96" y="34" />
+                <use href="#starDot" x="24" y="84" />
+              </svg>
+              <span class="vec-caption">Inline SVG</span>
+            </div>
+            <div class="vector-box">
+              <canvas id="vector-canvas" width="232" height="232" class="vec-canvas"></canvas>
+              <span class="vec-caption">Canvas Path2D</span>
+            </div>
+          </div>
+        </article>
+
+        <!-- TILE 4: Mesh Gradient + Native Top-Layer UI & <details> -->
+        <article class="bento-card mesh-card" id="card-mesh">
+          <div class="card-top">
+            <span class="eyebrow">PRESET · MESH + TOP-LAYER UI</span>
+            <span class="tag-pill">Native HTML</span>
+          </div>
+          <h2 class="card-title">Dialog, Popover &amp; Details</h2>
+          <p class="card-desc">Spec-faithful top-layer <code>::backdrop</code>, <code>@starting-style</code> spring entries &amp; exclusive accordions.</p>
+          <div class="accordion-stack">
+            <details class="studio-details" name="caps" open>
+              <summary>Optical Glass &amp; Dual-Kawase Blur</summary>
+              <div class="details-body">Multi-pass downsample/upsample pyramid eliminates banding at σ &gt; 3px with live backdrop refraction.</div>
+            </details>
+            <details class="studio-details" name="caps">
+              <summary>ACES Filmic PBR &amp; 3D Raycast Pick</summary>
+              <div class="details-body">Procedural studio/cyber/sunset IBL, clearcoat dual-lobe specular, Fresnel rim &amp; Möller–Trumbore ray pick.</div>
+            </details>
+            <details class="studio-details" name="caps">
+              <summary>WAAPI &amp; @starting-style Transitions</summary>
+              <div class="details-body">Native Rust WAAPI engine with spring() oscillators, linear() curves, and display:none entry transitions.</div>
+            </details>
+          </div>
+        </article>
+      </main>
+    </div>
+
+    <!-- Native Top-Layer Popover with @starting-style + spring() entrance -->
+    <div id="inspector-pop" popover="auto" class="studio-popover">
+      <div class="eyebrow">NATIVE POPOVER API · LIGHT-DISMISS</div>
+      <h3 class="pop-title">Shader Preset Inspector</h3>
+      <p class="pop-copy">Opened via <code>popovertarget</code> with <code>@starting-style</code> + <code>spring(bouncy)</code> entry. Press Escape or click outside to dismiss.</p>
+      <div class="pop-grid">
+        <span class="pop-chip">sampleBackdrop()</span>
+        <span class="pop-chip">sampleBackdropBlur()</span>
+        <span class="pop-chip">in.pointer</span>
+        <span class="pop-chip">sdfBox()</span>
+      </div>
+    </div>
+
+    <!-- Native Modal <dialog> with Dual-Kawase ::backdrop blur + @starting-style -->
+    <dialog id="studio-dialog" class="studio-dialog">
+      <div class="eyebrow">NATIVE TOP-LAYER &lt;DIALOG&gt; · ::BACKDROP BLUR</div>
+      <h2 class="dlg-title">Zero-Chromium Native UI</h2>
+      <p class="dlg-copy">
+        This modal uses native <code>dialog.showModal()</code>, Dual-Kawase frosted <code>::backdrop</code> blur,
+        keyboard focus trapping, CSS <code>corner-shape: squircle</code>, and a <code>@starting-style</code> spring entrance.
+      </p>
+      <form method="dialog" class="dlg-actions">
+        <button class="glass-btn" value="cancel">Dismiss</button>
+        <button class="glass-btn primary" value="confirm" autofocus>Looks Awesome</button>
+      </form>
+    </dialog>
+  </body>
+</html>

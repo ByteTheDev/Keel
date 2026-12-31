@@ -1,20 +1,5 @@
-//! Forward 3D pass: metallic/roughness PBR (GGX) with up to 4 directional + 4 point lights,
-//! a summed ambient (environment) term, and shadow maps.
-//!
-//! Two uniform buffers carry per-scene frame blocks (view-projection, camera, lights, shadow
-//! view) and per-mesh blocks (material). Geometry is drawn with one instance buffer per frame:
-//! every draw supplies model and normal matrices per instance, so N copies of a mesh are one
-//! draw call and a single mesh is an instance count of one.
-//!
-//! Shadows: the first directional light uses a 2D depth map (3×3 PCF, one cascade fitted to the
-//! whole scene) and the first point light uses a cube map (single tap). Both are comparison
-//! samplers; the normal is offset by one shadow texel to suppress surface acne.
-//!
-//! Approximations, stated so scenes can be designed around them: no image-based lighting (the
-//! environment is the summed `ambient` light, and the split-sum specular term is the analytic
-//! UE4 fit rather than a prefiltered probe plus BRDF LUT), no area lights, single-scatter GGX
-//! with a Smith-Schlick visibility term, no tonemapping and no sRGB decode/encode (material
-//! colours, textures and light colours are treated as linear).
+//! Forward 3D pass: metallic/roughness PBR (GGX) with clearcoat, rim glow, up to 4 directional
+//! + 4 point lights, procedural studio/sky IBL reflections, ACES Filmic tonemapping, and shadow maps.
 
 const MAX_DIR: u32 = 4u;
 const MAX_POINT: u32 = 4u;
@@ -29,8 +14,9 @@ struct Frame {
     // xyz = position, w = range (<= 0 = infinite).
     point: array<vec4<f32>, 4>,
     point_color: array<vec4<f32>, 4>,
-    // x = directional count, y = point count.
+    // x = directional count, y = point count, z = env mode (0 legacy, 1 studio, 2 sunset, 3 cyber, 4 night), w = tonemap (1 = ACES).
     counts: vec4<f32>,
+    // rgb = ambient, w = env intensity.
     ambient: vec4<f32>,
     light_vp: mat4x4<f32>,
     // x = shadows on, y = directional map size, z = 1/size, w = depth bias.
@@ -41,9 +27,12 @@ struct Frame {
 
 struct MeshU {
     base: vec4<f32>,
+    // rgb = emissive, w = clearcoat roughness.
     emissive: vec4<f32>,
-    // metal, roughness, unused, has_texture.
+    // metal, roughness, clearcoat, has_texture.
     params: vec4<f32>,
+    // rgb = rim Fresnel color, w = rim power.
+    rim: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -62,7 +51,6 @@ struct VSOut {
     @location(2) uv: vec2<f32>,
 };
 
-// Per-instance model matrix (4 rows) and its inverse-transpose (3 rows).
 @vertex
 fn vs_main(
     @location(0) pos: vec3<f32>,
@@ -87,7 +75,6 @@ fn vs_main(
     return out;
 }
 
-// Depth-only pass for the shadow maps: the same instance geometry, no fragment stage.
 @vertex
 fn vs_shadow(
     @location(0) pos: vec3<f32>,
@@ -118,8 +105,6 @@ fn distribution_ggx(n_dot_h: f32, rough: f32) -> f32 {
 }
 
 fn visibility_smith(n_dot_v: f32, n_dot_l: f32, rough: f32) -> f32 {
-    // Smith with the Schlick-GGX approximation, already divided by 4·NdotL·NdotV (the
-    // visibility form), so the specular term is D · V · F.
     let k = (rough + 1.0) * (rough + 1.0) / 8.0;
     let gv = n_dot_v / (n_dot_v * (1.0 - k) + k);
     let gl = n_dot_l / (n_dot_l * (1.0 - k) + k);
@@ -130,8 +115,6 @@ fn fresnel_schlick(cos_theta: f32, f0: vec3<f32>) -> vec3<f32> {
     return f0 + (vec3<f32>(1.0) - f0) * pow(clamp(1.0 - cos_theta, 0.0, 1.0), 5.0);
 }
 
-// Analytic split-sum environment BRDF (Karis, "Physically Based Shading on Mobile,"
-// used by UE4): a fit for the prefiltered-probe × BRDF-LUT product without either texture.
 fn env_brdf_approx(f0: vec3<f32>, rough: f32, n_dot_v: f32) -> vec3<f32> {
     let c0 = vec4<f32>(-1.0, -0.0275, -0.572, 0.022);
     let c1 = vec4<f32>(1.0, 0.0425, 1.04, -0.04);
@@ -139,6 +122,69 @@ fn env_brdf_approx(f0: vec3<f32>, rough: f32, n_dot_v: f32) -> vec3<f32> {
     let a004 = min(r.x * r.x, exp2(-9.28 * n_dot_v)) * r.x + r.y;
     let ab = vec2<f32>(-1.04, 1.04) * a004 + r.zw;
     return f0 * ab.x + vec3<f32>(ab.y);
+}
+
+// Procedural pre-filtered studio / sky IBL environment, roughness-broadened so smooth metals
+// catch crisp studio softbox panels and rough surfaces receive soft hemisphere fill.
+fn sample_env(dir: vec3<f32>, rough: f32, mode: u32) -> vec3<f32> {
+    let d = normalize(dir);
+    let y = d.y;
+    let sharp = mix(18.0, 1.4, rough);
+    let panel_exp = mix(42.0, 2.5, rough);
+    if (mode == 1u) {
+        // Studio softbox cyclorama
+        let sky = mix(vec3<f32>(0.22, 0.25, 0.34), vec3<f32>(0.55, 0.62, 0.78), smoothstep(-0.1, 0.85, y));
+        let ground = mix(vec3<f32>(0.08, 0.09, 0.12), vec3<f32>(0.18, 0.19, 0.23), smoothstep(-0.9, 0.0, y));
+        var col = mix(ground, sky, smoothstep(-0.12 - rough * 0.25, 0.12 + rough * 0.25, y));
+        // Overhead key softbox + warm right rim + cool left rim
+        let key_box = pow(max(dot(d, normalize(vec3<f32>(0.25, 0.88, 0.40))), 0.0), panel_exp) * 2.6;
+        let warm_rim = pow(max(dot(d, normalize(vec3<f32>(0.85, 0.32, -0.42))), 0.0), sharp) * 1.45;
+        let cool_rim = pow(max(dot(d, normalize(vec3<f32>(-0.88, 0.26, 0.38))), 0.0), sharp) * 1.35;
+        let horizon_band = exp(-abs(y) * mix(10.0, 2.5, rough)) * 0.42;
+        col = col + vec3<f32>(1.0, 0.98, 0.96) * key_box
+                  + vec3<f32>(1.0, 0.82, 0.64) * warm_rim
+                  + vec3<f32>(0.56, 0.78, 1.0) * cool_rim
+                  + vec3<f32>(0.45, 0.52, 0.68) * horizon_band;
+        return col;
+    } else if (mode == 2u) {
+        // Golden sunset sky
+        let sky = mix(vec3<f32>(1.05, 0.46, 0.22), vec3<f32>(0.14, 0.16, 0.42), smoothstep(0.0, 0.75, max(y, 0.0)));
+        let ground = vec3<f32>(0.12, 0.08, 0.10);
+        var col = mix(ground, sky, smoothstep(-0.15, 0.18, y));
+        let sun = pow(max(dot(d, normalize(vec3<f32>(-0.55, 0.22, -0.80))), 0.0), panel_exp * 1.5) * 4.2;
+        col = col + vec3<f32>(1.0, 0.78, 0.42) * sun;
+        return col;
+    } else if (mode == 3u) {
+        // Cyber neon studio (cyan + magenta + violet)
+        let sky = mix(vec3<f32>(0.12, 0.06, 0.24), vec3<f32>(0.04, 0.05, 0.14), smoothstep(0.0, 0.8, max(y, 0.0)));
+        let ground = vec3<f32>(0.04, 0.03, 0.08);
+        var col = mix(ground, sky, smoothstep(-0.15, 0.2, y));
+        let cyan_strip = pow(max(dot(d, normalize(vec3<f32>(-0.82, 0.38, 0.42))), 0.0), sharp) * 2.8;
+        let magenta_strip = pow(max(dot(d, normalize(vec3<f32>(0.84, 0.30, -0.45))), 0.0), sharp) * 2.6;
+        let top_bar = pow(max(dot(d, normalize(vec3<f32>(0.0, 0.96, 0.28))), 0.0), panel_exp) * 2.2;
+        let hor = exp(-abs(y) * mix(9.0, 2.2, rough)) * 0.55;
+        col = col + vec3<f32>(0.15, 0.88, 1.0) * cyan_strip
+                  + vec3<f32>(1.0, 0.22, 0.78) * magenta_strip
+                  + vec3<f32>(0.85, 0.92, 1.0) * top_bar
+                  + vec3<f32>(0.36, 0.24, 0.75) * hor;
+        return col;
+    } else {
+        // Deep night moonlight
+        let sky = mix(vec3<f32>(0.07, 0.11, 0.22), vec3<f32>(0.02, 0.03, 0.08), smoothstep(0.0, 0.85, max(y, 0.0)));
+        var col = mix(vec3<f32>(0.02, 0.02, 0.04), sky, smoothstep(-0.1, 0.15, y));
+        let moon = pow(max(dot(d, normalize(vec3<f32>(0.45, 0.72, 0.52))), 0.0), panel_exp) * 2.5;
+        col = col + vec3<f32>(0.72, 0.84, 1.0) * moon;
+        return col;
+    }
+}
+
+fn aces_tonemap(x: vec3<f32>) -> vec3<f32> {
+    let a = 2.51;
+    let b = 0.03;
+    let c = 2.43;
+    let d = 0.59;
+    let e = 0.14;
+    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
 fn directional_shadow(world: vec3<f32>, n: vec3<f32>) -> f32 {
@@ -172,8 +218,6 @@ fn point_shadow(world: vec3<f32>, n: vec3<f32>) -> f32 {
     let dist = length(delta);
     let bias = frame.shadow.w * 6.0;
     let dir = delta / max(dist, 1e-5) + n * (bias * 2.0);
-    // Cube depths are stored through the same perspective projection the faces were rendered
-    // with, so the fragment's distance has to be projected the same way before comparing.
     let near = far * 0.01;
     let compare = far * (dist - near) / (dist * (far - near)) - bias;
     return textureSampleCompareLevel(point_shadow_map, point_shadow_samp, dir, compare);
@@ -186,6 +230,8 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
     let n_dot_v = max(dot(n, v), 1e-4);
     let metal = clamp(mesh.params.x, 0.0, 1.0);
     let rough = clamp(mesh.params.y, 0.04, 1.0);
+    let clearcoat = clamp(mesh.params.z, 0.0, 1.0);
+    let cc_rough = clamp(mesh.emissive.w, 0.04, 1.0);
     var albedo = mesh.base.rgb;
     var alpha = mesh.base.a;
     if (mesh.params.w > 0.5) {
@@ -207,10 +253,14 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
         let n_dot_h = max(dot(n, h), 0.0);
         let h_dot_v = max(dot(h, v), 0.0);
         let f = fresnel_schlick(h_dot_v, f0);
-        let spec = distribution_ggx(n_dot_h, rough) * visibility_smith(n_dot_v, n_dot_l, rough) * f;
+        var spec = distribution_ggx(n_dot_h, rough) * visibility_smith(n_dot_v, n_dot_l, rough) * f;
+        if (clearcoat > 0.001) {
+            let fc = fresnel_schlick(h_dot_v, vec3<f32>(0.04)) * clearcoat;
+            let cc_spec = distribution_ggx(n_dot_h, cc_rough) * visibility_smith(n_dot_v, n_dot_l, cc_rough) * fc;
+            spec = spec * (vec3<f32>(1.0) - fc) + cc_spec;
+        }
         let diffuse = (vec3<f32>(1.0) - f) * diffuse_color / PI;
         var shadow = 1.0;
-        // Only the first directional light casts; the map holds that light's view.
         if (i == 0u) {
             shadow = directional_shadow(in.world, n);
         }
@@ -234,7 +284,12 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
         let n_dot_h = max(dot(n, h), 0.0);
         let h_dot_v = max(dot(h, v), 0.0);
         let f = fresnel_schlick(h_dot_v, f0);
-        let spec = distribution_ggx(n_dot_h, rough) * visibility_smith(n_dot_v, n_dot_l, rough) * f;
+        var spec = distribution_ggx(n_dot_h, rough) * visibility_smith(n_dot_v, n_dot_l, rough) * f;
+        if (clearcoat > 0.001) {
+            let fc = fresnel_schlick(h_dot_v, vec3<f32>(0.04)) * clearcoat;
+            let cc_spec = distribution_ggx(n_dot_h, cc_rough) * visibility_smith(n_dot_v, n_dot_l, cc_rough) * fc;
+            spec = spec * (vec3<f32>(1.0) - fc) + cc_spec;
+        }
         let diffuse = (vec3<f32>(1.0) - f) * diffuse_color / PI;
         var shadow = 1.0;
         if (i == 0u) {
@@ -245,10 +300,35 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
         lo = lo + (diffuse + spec) * radiance * n_dot_l * shadow;
     }
 
-    // Environment: the summed ambient light stands in for an IBL probe.
-    let env = frame.ambient.rgb;
-    let ambient_diffuse = diffuse_color * env;
-    let ambient_specular = env * env_brdf_approx(f0, rough, n_dot_v);
-    let col = lo + ambient_diffuse + ambient_specular + mesh.emissive.rgb;
+    let env_mode = u32(frame.counts.z + 0.5);
+    var ambient_diffuse: vec3<f32>;
+    var ambient_specular: vec3<f32>;
+    if (env_mode == 0u) {
+        let env = frame.ambient.rgb;
+        ambient_diffuse = diffuse_color * env;
+        ambient_specular = env * env_brdf_approx(f0, rough, n_dot_v);
+    } else {
+        let r = reflect(-v, n);
+        let env_k = max(frame.ambient.w, 0.1);
+        let env_diff = sample_env(n, 0.92, env_mode) * env_k + frame.ambient.rgb * 0.25;
+        let env_spec = sample_env(r, rough, env_mode) * env_k;
+        ambient_diffuse = diffuse_color * env_diff;
+        ambient_specular = env_spec * env_brdf_approx(f0, rough, n_dot_v);
+        if (clearcoat > 0.001) {
+            let cc_env = sample_env(r, cc_rough, env_mode) * env_k;
+            ambient_specular = ambient_specular + cc_env * env_brdf_approx(vec3<f32>(0.04), cc_rough, n_dot_v) * clearcoat;
+        }
+    }
+
+    var rim_glow = vec3<f32>(0.0);
+    if (mesh.rim.w > 0.0) {
+        rim_glow = mesh.rim.rgb * pow(clamp(1.0 - n_dot_v, 0.0, 1.0), mesh.rim.w);
+    }
+
+    var col = lo + ambient_diffuse + ambient_specular + mesh.emissive.rgb + rim_glow;
+    if (frame.counts.w > 0.5) {
+        col = aces_tonemap(col);
+        col = pow(col, vec3<f32>(1.0 / 2.2));
+    }
     return vec4<f32>(col, alpha);
 }

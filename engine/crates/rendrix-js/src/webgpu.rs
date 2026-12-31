@@ -1264,11 +1264,12 @@ pub fn gpu_op(host: &DomHost, op: &str, args: &[Val]) -> Result<Val, String> {
             let text = |i: usize| args.get(i).and_then(|v| v.as_str()).unwrap_or("");
             let bad = |e: serde_json::Error| format!("TypeError: {e}");
             let (fields, textures): (Vec<(String, String)>, Vec<String>) = (serde_json::from_str(text(1)).map_err(bad)?, serde_json::from_str(text(3)).map_err(bad)?);
+            let caps = effects::detect_caps(text(0));
             let code = effects::source(text(0), &fields, &textures).map_err(|e| format!("TypeError: {e}"))?;
             let (module, mut fail, messages) = compile(&ctx, Some(text(4)), &code);
             let mut program = None;
             if let (Some(m), None) = (module, &fail) {
-                (program, fail) = scoped(&ctx, || EffectProgram::new(&ctx.device, m, num(2) as u32, textures.len()));
+                (program, fail) = scoped(&ctx, || EffectProgram::with_caps(&ctx.device, m, num(2) as u32, textures.len(), caps));
                 gpu.stats.pipelines += fail.is_none() as u64;
             }
             let program = program.filter(|_| fail.is_none()).map(|p| Res::Program(Arc::new(p)));
@@ -1318,7 +1319,8 @@ pub fn gpu_op(host: &DomHost, op: &str, args: &[Val]) -> Result<Val, String> {
                 r => return Err(format!("TypeError: expected an effect shader, found a {}", r.kind())),
             };
             let views = effect_textures(gpu, strings(3))?;
-            let effect = Arc::new(Effect::new(program, &ctx.queue, bytes(2), views, matches!(args.get(4), Some(Val::Bool(true))), num(5) as f32).map_err(|e| format!("TypeError: {e}"))?);
+            let blur = args.get(6).and_then(|v| v.as_f64()).map(|v| v as f32).unwrap_or_else(|| if program.caps.reads_backdrop_blur { 14.0 } else { 0.0 });
+            let effect = Arc::new(Effect::new_with_blur(program, &ctx.queue, bytes(2), views, matches!(args.get(4), Some(Val::Bool(true))), num(5) as f32, blur).map_err(|e| format!("TypeError: {e}"))?);
             let node = num(1) as u32;
             let mut e = host.engine.borrow_mut();
             if !e.doc.is_alive(node) {

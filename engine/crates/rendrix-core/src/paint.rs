@@ -433,6 +433,44 @@ impl<'a> Painter<'a> {
             }
         }
 
+        // Paint `::backdrop` for top-layer modal elements (`<dialog>` opened with `showModal()`)
+        // behind the element itself and across the entire viewport.
+        if is_real && self.engine.doc.is_modal(node.id as NodeId) && style.visibility == Visibility::Visible {
+            if let Some(bd) = self.engine.backdrop_style_of(node.id as NodeId) {
+                let vp = [0.0, 0.0, self.list.width, self.list.height];
+                let has_bd_layer = bd.opacity < 1.0 || !bd.backdrop_filter.is_empty() || !bd.filter.is_empty();
+                if has_bd_layer {
+                    self.list.push(Item::PushLayer(LayerInfo {
+                        rect: vp,
+                        opacity: bd.opacity,
+                        filter: bd.filter.clone(),
+                        backdrop: bd.backdrop_filter.clone(),
+                        ..Default::default()
+                    }));
+                }
+                if Self::color_visible(bd.background_color) {
+                    self.list.push(Item::Rect(RectItem {
+                        rect: vp,
+                        radii: [0.0; 4],
+                        fill: Fill::Solid(bd.background_color),
+                        border: None,
+                    }));
+                }
+                for (li, img) in bd.background_images.iter().enumerate().rev() {
+                    match img {
+                        BackgroundImage::Url(url) => self.paint_background_image(url, &bd, li, vp, [0.0; 4]),
+                        _ => self.paint_gradient_layer(img, &bd, li, vp, [0.0; 4]),
+                    }
+                }
+                if has_bd_layer {
+                    self.list.push(Item::PopLayer);
+                }
+                // Hit-test shield: clicks outside the dialog target the dialog itself, blocking
+                // background interaction and supporting click-backdrop-to-dismiss patterns.
+                self.add_hit(node.id as NodeId, vp, &bd);
+            }
+        }
+
         let mut pops: Vec<Item> = Vec::new();
         let mut popped_xf = false;
         // View transitions: remember what this named element paints, and ease it from its old
@@ -549,6 +587,8 @@ impl<'a> Painter<'a> {
                 self.engine.effect_running.set(true);
             }
         }
+        let has_cs = style.corner_shape != rendrix_css::CornerShape::ROUND;
+        let cs = style.corner_shape.0;
         let needs_layer = mask.is_some()
             || mask_gradient.is_some()
             || style.opacity < 1.0
@@ -563,12 +603,15 @@ impl<'a> Painter<'a> {
             if let Some(m) = &mut moving {
                 m.motion.layer = Some(self.list.items.len());
             }
+            let layer_radii = resolve_radii(&style, b.width, b.height);
             self.list.push(Item::PushLayer(LayerInfo {
                 blend: style.mix_blend_mode,
                 isolate: style.isolation,
                 rect,
                 mask,
-                radius: resolve_radii(&style, b.width, b.height)[0],
+                radius: layer_radii[0],
+                radii: layer_radii,
+                corner_shape: has_cs.then_some(cs),
                 opacity: style.opacity,
                 filter: style.filter.clone(),
                 backdrop: style.backdrop_filter.clone(),
@@ -600,7 +643,13 @@ impl<'a> Painter<'a> {
             pushed_clip_path = self.push_clip_path(&style, rect);
         }
         if visible {
+            if has_cs {
+                self.list.push(Item::PushCornerShape(cs));
+            }
             self.paint_self(node, &style, &b, rect);
+            if has_cs {
+                self.list.push(Item::PopCornerShape);
+            }
             if style.background_clip.contains(&rendrix_css::BackgroundClip::Text) {
                 self.paint_text_clipped_background(node, &style, &b, rect, origin);
             }
@@ -608,7 +657,13 @@ impl<'a> Painter<'a> {
         if is_real {
             self.add_hit(node.id as NodeId, rect, &style);
         }
+        if has_cs {
+            self.list.push(Item::PushCornerShape(cs));
+        }
         self.paint_content(node, &style, &b, rect, visible);
+        if has_cs {
+            self.list.push(Item::PopCornerShape);
+        }
         // Children paint inside this box's perspective; a `preserve-3d` box also hands them
         // its own matrix and closes its flat drawing first, so each child projects itself.
         let persp = style.perspective.map(|d| {
@@ -625,7 +680,13 @@ impl<'a> Painter<'a> {
             persp
         };
         if preserve && child_ctx.is_some_and(|m| m != IDENTITY4) {
+            if has_cs {
+                self.list.push(Item::PushCornerShape(cs));
+            }
             self.paint_decorations(node, &style, &b, rect, x, y, visible, is_real);
+            if has_cs {
+                self.list.push(Item::PopCornerShape);
+            }
             for p in pops.drain(..).rev() {
                 self.list.push(p);
             }
@@ -644,7 +705,13 @@ impl<'a> Painter<'a> {
             self.ctx3d.push(child_ctx);
             self.paint_children(node, &style, &b, rect, origin);
             self.ctx3d.pop();
+            if has_cs {
+                self.list.push(Item::PushCornerShape(cs));
+            }
             self.paint_decorations(node, &style, &b, rect, x, y, visible, is_real);
+            if has_cs {
+                self.list.push(Item::PopCornerShape);
+            }
         }
 
         for p in pops.into_iter().rev() {
@@ -1296,8 +1363,9 @@ impl<'a> Painter<'a> {
                 if engine.doc.tag(tag) == Some("svg") {
                     if content_w > 0.0 && content_h > 0.0 {
                         let html = engine.doc.outer_html(tag);
-                        let (tw, th) = (content_w.round().clamp(1.0, 2048.0) as u32, content_h.round().clamp(1.0, 2048.0) as u32);
-                        if let Some(img) = engine.inline_svg_entry(tag, &html, tw, th) {
+                        let dpr = engine.scale.max(1.0);
+                        let (tw, th) = ((content_w * dpr).round().clamp(1.0, 2048.0) as u32, (content_h * dpr).round().clamp(1.0, 2048.0) as u32);
+                        if let Some(img) = engine.inline_svg_entry(tag, &html, tw, th, style.color) {
                             let radii = resolve_radii(style, b.width, b.height);
                             self.list.push(Item::Image(ImageItem { image: img.id, rect: [content_x, content_y, content_w, content_h], radii, uv: [0.0, 0.0, 1.0, 1.0] }));
                         }

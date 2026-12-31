@@ -156,6 +156,11 @@ pub struct LayerInfo {
     pub mask: Option<MaskInfo>,
     /// Border radius in logical pixels (applied when compositing the layer).
     pub radius: f32,
+    /// Optional per-corner border radii `[TL, TR, BR, BL]` in logical pixels. When all zero,
+    /// `radius` is used for every corner.
+    pub radii: [f32; 4],
+    /// CSS `corner-shape` superellipse parameter (`None` = standard `round` / `1.0`).
+    pub corner_shape: Option<f32>,
     /// Group opacity applied once to the whole composited layer.
     pub opacity: f32,
     /// Filters applied to the layer's own content (before it is composited).
@@ -231,6 +236,10 @@ pub enum Item {
     /// flat-path filter stack for items emitted outside a layer.
     PushBackdrop(Vec<FilterOp>),
     PopBackdrop,
+    /// CSS `corner-shape` superellipse parameter (`1.0` round, `2.0` squircle, `0.0` bevel,
+    /// `-1.0` scoop) applied to subsequent rounded rects, shadows and images until popped.
+    PushCornerShape(f32),
+    PopCornerShape,
 }
 
 #[derive(Debug, Clone)]
@@ -249,11 +258,14 @@ pub struct DisplayList {
     /// Set when any [`Item::PushLayer`] is present; lets the renderer skip all
     /// offscreen-target allocation on ordinary frames.
     pub has_layers: bool,
+    /// Current viewport pointer state `[x_logical, y_logical, pressed_0_or_1]` for GPU-tracked
+    /// interactive element shaders (`in.pointer`).
+    pub pointer: Option<[f32; 3]>,
 }
 
 impl DisplayList {
     pub fn new(width: f32, height: f32, background: Color) -> Self {
-        DisplayList { scenes: None, width, height, background, items: Vec::new(), has_3d: false, has_layers: false }
+        DisplayList { scenes: None, width, height, background, items: Vec::new(), has_3d: false, has_layers: false, pointer: None }
     }
     pub fn scenes_mut(&mut self) -> &mut crate::SceneStore {
         std::sync::Arc::make_mut(self.scenes.get_or_insert_with(Default::default))

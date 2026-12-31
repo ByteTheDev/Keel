@@ -2386,6 +2386,117 @@ impl Host for DomHost {
                 let (x, y) = if matches!(a.get(1), Some(Val::Bool(true))) { e.scroll_target(n) } else { e.get_scroll(n) };
                 Val::List(vec![Val::Num(x as f64), Val::Num(y as f64)])
             }
+            // ---- top-layer / popover / modal state ----
+            "dom_set_popover" => {
+                doc!().doc.set_popover_open(id(a, 0)?, a.get(1).is_some_and(|v| v.as_bool()));
+                Val::Undefined
+            }
+            "dom_is_popover" => Val::Bool(doc!().doc.is_popover_open(id(a, 0)?)),
+            "dom_set_modal" => {
+                doc!().doc.set_modal(id(a, 0)?, a.get(1).is_some_and(|v| v.as_bool()));
+                Val::Undefined
+            }
+            "dom_is_modal" => Val::Bool(doc!().doc.is_modal(id(a, 0)?)),
+            // ---- Web Animations API (WAAPI) ----
+            "waapi_create" => {
+                let node = id(a, 0)?;
+                let frames_json: serde_json::Value = serde_json::from_str(&s(a, 1)).map_err(|e| format!("TypeError: invalid keyframes: {e}"))?;
+                let opts_json: serde_json::Value = serde_json::from_str(&s(a, 2)).map_err(|e| format!("TypeError: invalid animation options: {e}"))?;
+                let mut frames: Vec<(f32, Vec<rendrix_css::Declaration>)> = Vec::new();
+                if let Some(arr) = frames_json.as_array() {
+                    for entry in arr {
+                        let off = entry.get(0).and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                        let mut decls = Vec::new();
+                        if let Some(pairs) = entry.get(1).and_then(|v| v.as_array()) {
+                            for p in pairs {
+                                if let (Some(name), Some(value)) = (p.get(0).and_then(|v| v.as_str()), p.get(1).and_then(|v| v.as_str())) {
+                                    decls.push(rendrix_css::Declaration { name: name.to_string(), value: value.to_string(), important: false });
+                                }
+                            }
+                        }
+                        frames.push((off, decls));
+                    }
+                }
+                frames.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap_or(std::cmp::Ordering::Equal));
+                let duration = (opts_json["duration"].as_f64().unwrap_or(0.0) / 1000.0).max(0.0) as f32;
+                let delay = (opts_json["delay"].as_f64().unwrap_or(0.0) / 1000.0) as f32;
+                let iterations = if opts_json["iterations"].as_str() == Some("Infinity") {
+                    f32::INFINITY
+                } else {
+                    opts_json["iterations"].as_f64().map(|v| v as f32).unwrap_or(1.0)
+                };
+                let direction = match opts_json["direction"].as_str().unwrap_or("normal") {
+                    "reverse" => rendrix_css::AnimationDirection::Reverse,
+                    "alternate" => rendrix_css::AnimationDirection::Alternate,
+                    "alternate-reverse" => rendrix_css::AnimationDirection::AlternateReverse,
+                    _ => rendrix_css::AnimationDirection::Normal,
+                };
+                let fill = match opts_json["fill"].as_str().unwrap_or("none") {
+                    "forwards" => rendrix_css::FillMode::Forwards,
+                    "backwards" => rendrix_css::FillMode::Backwards,
+                    "both" => rendrix_css::FillMode::Both,
+                    _ => rendrix_css::FillMode::None,
+                };
+                let easing_str = opts_json["easing"].as_str().unwrap_or("linear");
+                let timing = rendrix_css::properties::parse_timing(easing_str)
+                    .unwrap_or(rendrix_css::TimingFunction { kind: rendrix_css::TimingKind::Linear });
+                let spec = rendrix_css::AnimationSpec {
+                    name: String::new(),
+                    duration,
+                    delay,
+                    timing,
+                    iterations,
+                    direction,
+                    fill,
+                };
+                let mut e = doc!();
+                e.set_time(self.start.elapsed().as_secs_f64());
+                let anim_id = e.waapi_create(node, frames, spec);
+                if let Some(rate) = opts_json["playbackRate"].as_f64() {
+                    if (rate - 1.0).abs() > 1e-6 {
+                        e.waapi_set_playback_rate(anim_id, rate);
+                    }
+                }
+                Val::Num(anim_id as f64)
+            }
+            "waapi_op" => {
+                let mut e = doc!();
+                e.set_time(self.start.elapsed().as_secs_f64());
+                Val::Bool(e.waapi_control(num(a, 0) as u64, &s(a, 1)))
+            }
+            "waapi_set_time" => {
+                let mut e = doc!();
+                e.set_time(self.start.elapsed().as_secs_f64());
+                Val::Bool(e.waapi_set_current_time(num(a, 0) as u64, a.get(1).and_then(|v| v.as_f64()).unwrap_or(0.0)))
+            }
+            "waapi_set_rate" => {
+                let mut e = doc!();
+                e.set_time(self.start.elapsed().as_secs_f64());
+                Val::Bool(e.waapi_set_playback_rate(num(a, 0) as u64, a.get(1).and_then(|v| v.as_f64()).unwrap_or(1.0)))
+            }
+            "waapi_state" => {
+                let mut e = doc!();
+                e.set_time(self.start.elapsed().as_secs_f64());
+                match e.waapi_state(num(a, 0) as u64) {
+                    Some((ms, rate, st)) => Val::List(vec![Val::Num(ms), Val::Num(rate), Val::Str(st.into())]),
+                    None => Val::Null,
+                }
+            }
+            "waapi_list" => {
+                let e = doc!();
+                let target = a.first().and_then(|v| v.as_f64()).unwrap_or(-1.0);
+                let node = if target >= 0.0 { Some(target as NodeId) } else { None };
+                Val::List(e.waapi_ids_for(node).into_iter().map(|i| Val::Num(i as f64)).collect())
+            }
+            "waapi_take_events" => {
+                let evs = doc!().take_web_anim_events();
+                let mut out = Vec::with_capacity(evs.len() * 2);
+                for (aid, kind) in evs {
+                    out.push(Val::Num(aid as f64));
+                    out.push(Val::Str(kind.into()));
+                }
+                Val::List(out)
+            }
             // ---- view transitions ----
             "vt_capture" => {
                 let mut e = doc!();

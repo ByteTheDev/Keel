@@ -141,6 +141,8 @@ struct Inst {
     /// one pipeline (zero batch impact when unused): `x` = clip kind (0 = rounded rect,
     /// 1 = ellipse inscribed in `clip`), `y` = grayscale 0..1, `z` = brightness factor.
     clip_info: [f32; 4],
+    /// `x` = `corner_shape - 1.0` (`0.0` = standard `round`, `1.0` = `squircle`, `-1.0` = `bevel`).
+    shape: [f32; 4],
 }
 
 #[repr(C)]
@@ -272,6 +274,8 @@ struct State {
     /// `backdrop-filter` levels. Stored for push/pop balance only: sampling the backdrop
     /// needs an offscreen feedback pass, so the ops have no visual effect (documented approx).
     backdrop: Vec<Vec<FilterOp>>,
+    /// CSS `corner-shape` stack (`1.0` = standard `round`).
+    corner_shape: Vec<f32>,
 }
 
 /// One clip-stack level: the intersected rectangle plus the newest level's shape.
@@ -384,6 +388,9 @@ struct Composite {
     dst_out_pipeline: wgpu::RenderPipeline,
     /// Horizontal Gaussian pass into a layer-sized intermediate target.
     blur_pipeline: wgpu::RenderPipeline,
+    /// Dual-Kawase downsample & upsample passes for large banding-free blurs (`sigma > 3`).
+    kawase_down_pipeline: wgpu::RenderPipeline,
+    kawase_up_pipeline: wgpu::RenderPipeline,
     /// Exact 1:1 copy of the finished offscreen frame into the caller's target view.
     blit_pipeline: wgpu::RenderPipeline,
     #[allow(dead_code)] // owned so the uniform bind group keeps a valid layout
@@ -513,6 +520,8 @@ fn make_composite(device: &wgpu::Device, format: wgpu::TextureFormat) -> Composi
     let dst_out = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add };
     let dst_out_pipeline = make_pipeline("rendrix composite destination-out", "vs_main", "fs_main", Some(wgpu::BlendState { color: dst_out, alpha: dst_out }), strip);
     let blur_pipeline = make_pipeline("rendrix composite blur-h", "vs_main", "fs_blur_h", Some(wgpu::BlendState::REPLACE), strip);
+    let kawase_down_pipeline = make_pipeline("rendrix composite kawase-down", "vs_main", "fs_kawase_down", Some(wgpu::BlendState::REPLACE), strip);
+    let kawase_up_pipeline = make_pipeline("rendrix composite kawase-up", "vs_main", "fs_kawase_up", Some(wgpu::BlendState::REPLACE), strip);
     let blit_pipeline = make_pipeline("rendrix composite blit", "vs_blit", "fs_blit", Some(wgpu::BlendState::REPLACE), wgpu::PrimitiveTopology::TriangleList);
     let u_buf = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("rendrix composite uniforms"),
@@ -541,7 +550,7 @@ fn make_composite(device: &wgpu::Device, format: wgpu::TextureFormat) -> Composi
         address_mode_v: wgpu::AddressMode::ClampToEdge,
         ..Default::default()
     });
-    Composite { pipeline, replace_pipeline, src_in_pipeline, dst_out_pipeline, blur_pipeline, blit_pipeline, u_layout, t_layout, u_buf, u_bind, sampler, slots: Vec::new(), slot_used: 0 }
+    Composite { pipeline, replace_pipeline, src_in_pipeline, dst_out_pipeline, blur_pipeline, kawase_down_pipeline, kawase_up_pipeline, blit_pipeline, u_layout, t_layout, u_buf, u_bind, sampler, slots: Vec::new(), slot_used: 0 }
 }
 
 /// Order resident glyphs newest-first for LRU repack (pure helper, unit-tested).
@@ -610,9 +619,12 @@ struct FrameU {
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct MeshU {
     base: [f32; 4],
+    /// rgb = emissive, w = clearcoat roughness.
     emissive: [f32; 4],
-    /// metal, roughness, unused, has_texture.
+    /// metal, roughness, clearcoat, has_texture.
     params: [f32; 4],
+    /// rgb = rim Fresnel glow color, w = rim power.
+    rim: [f32; 4],
 }
 
 /// One instance: world model matrix (4 rows) and its inverse-transpose (3 rows).
@@ -1997,7 +2009,7 @@ impl Renderer {
                 Item::PushLayer(l) => {
                     out.extend(l.mask.as_ref().map(|m| image(m.image as ImageId)));
                     if let Some(e) = &l.effect {
-                        if e.animate {
+                        if e.animate || e.reads_backdrop() || e.reads_pointer() {
                             return None;
                         }
                         out.push(e.revision());
@@ -2050,20 +2062,70 @@ impl Renderer {
     }
 
     /// Run `effect` over a layer's content. `to_layer` maps box-local logical pixels to texels.
-    fn run_effect(&mut self, effect: &crate::effects::Effect, content: &TargetTex, to_layer: Matrix, info: &LayerInfo, enc: &mut wgpu::CommandEncoder) -> TargetTex {
+    #[allow(clippy::too_many_arguments)]
+    fn run_effect(
+        &mut self,
+        effect: &crate::effects::Effect,
+        content: &TargetTex,
+        to_layer: Matrix,
+        layer_origin_px: [f32; 2],
+        backdrop: Option<&TargetTex>,
+        pointer: Option<[f32; 3]>,
+        scale: f32,
+        info: &LayerInfo,
+        enc: &mut wgpu::CommandEncoder,
+    ) -> TargetTex {
         let out = self.target(content.width, content.height);
         let [a, b, c, d, x, y] = to_layer;
         let det = if (a * d - b * c).abs() < 1e-9 { 1e-9 } else { a * d - b * c };
+        let inv = [d / det, -b / det, -c / det, a / det];
+        let radii = if info.radii == [0.0; 4] { [info.radius; 4] } else { info.radii };
+        let k_off = info.corner_shape.unwrap_or(1.0) - 1.0;
+        let (ptr_uv, ptr_px, ptr_pressed, ptr_inside) = if let Some([px, py, pressed]) = pointer {
+            // Convert viewport logical pointer into element-local logical coordinates.
+            let sx = px * scale - layer_origin_px[0] - x;
+            let sy = py * scale - layer_origin_px[1] - y;
+            let lx = inv[0] * sx + inv[2] * sy;
+            let ly = inv[1] * sx + inv[3] * sy;
+            let w = info.rect[2].max(1e-4);
+            let h = info.rect[3].max(1e-4);
+            let u = lx / w;
+            let v = ly / h;
+            let inside = if (0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v) { 1.0 } else { 0.0 };
+            ([u, v], [lx, ly], pressed, inside)
+        } else {
+            ([0.5, 0.5], [info.rect[2] * 0.5, info.rect[3] * 0.5], 0.0, 0.0)
+        };
+        let (bd_w, bd_h) = backdrop.map(|b| (b.width as f32, b.height as f32)).unwrap_or((1.0, 1.0));
         let frame = crate::effects::Frame {
             fwd: [a, b, c, d],
-            inv: [d / det, -b / det, -c / det, a / det],
+            inv,
             origin: [x, y, content.width as f32, content.height as f32],
-            bounds: [info.rect[2], info.rect[3], effect.margin, info.radius],
-            time: [effect.time(), det.abs().sqrt(), 0.0, 0.0],
+            bounds: [info.rect[2], info.rect[3], effect.margin, k_off],
+            time: [effect.time(), det.abs().sqrt(), ptr_pressed, ptr_inside],
+            radii,
+            pointer: [ptr_uv[0], ptr_uv[1], ptr_px[0], ptr_px[1]],
+            backdrop: [layer_origin_px[0], layer_origin_px[1], bd_w, bd_h],
         };
+        // Prepare optional Dual-Kawase blurred backdrop when the effect calls `sampleBackdropBlur`.
+        let blurred_bd = if effect.reads_backdrop_blur() {
+            backdrop.map(|bd| {
+                let sigma = (effect.backdrop_blur.max(4.0) * scale).max(3.5);
+                let dst = self.target(bd.width, bd.height);
+                self.blur_kawase(enc, &bd.view, (bd.width, bd.height), &dst, sigma);
+                dst
+            })
+        } else {
+            None
+        };
+        let bd_view = backdrop.map(|b| b.view.clone()).unwrap_or_else(|| self.white_view.clone());
+        let bd_blur_view = blurred_bd.as_ref().map(|b| b.view.clone()).unwrap_or_else(|| bd_view.clone());
         let slot = self.take_comp_slot();
         self.queue.write_buffer(&self.comp.slots[slot].u_buf, 0, bytemuck::bytes_of(&frame));
-        effect.draw(enc, self.format, &self.comp.slots[slot].u_buf, &content.view, &self.comp.sampler, &out.view);
+        effect.draw(enc, self.format, &self.comp.slots[slot].u_buf, &content.view, &bd_view, &bd_blur_view, &self.comp.sampler, &out.view);
+        if let Some(b) = blurred_bd {
+            self.release_target(b);
+        }
         self.stats.passes += 1;
         self.stats.draws += 1;
         out
@@ -2084,7 +2146,9 @@ impl Renderer {
         // re-rasterising the whole prefix, so N backdrop layers cost O(N) work, not O(N^2).
         // The finished frame is published to the caller's view once, with a 1:1 blit.
         let segments = plan_segments(&list.items);
-        let need_acc = segments.iter().any(|s| matches!(s, Segment::Layer { info, .. } if !info.backdrop.is_empty() || info.blend.reads_backdrop()));
+        let need_acc = segments.iter().any(|s| {
+            matches!(s, Segment::Layer { info, .. } if !info.backdrop.is_empty() || info.blend.reads_backdrop() || info.effect.as_ref().is_some_and(|e| e.reads_backdrop()))
+        });
         let frame = self.target(size_px.0, size_px.1);
         let acc = if need_acc { Some(self.target(size_px.0, size_px.1)) } else { None };
         // Fold the clear into the first flat pass when one exists; only a layers-only
@@ -2104,13 +2168,14 @@ impl Renderer {
                         height: list.height,
                         background: list.background,
                         items: s.items,
+                        pointer: list.pointer,
                     };
                     let mut slot = self.take_draw_slot();
                     self.render_chunk(&sub, text, enc, &frame.view, size_px, scale, i == 0 && first_is_flat, &mut slot);
                     self.active_draw_slots.push(slot);
                 }
                 Segment::Layer { info, open, children } => {
-                    let backdrop = if !info.backdrop.is_empty() || info.blend.reads_backdrop() {
+                    let backdrop = if !info.backdrop.is_empty() || info.blend.reads_backdrop() || info.effect.as_ref().is_some_and(|e| e.reads_backdrop()) {
                         if let Some(a) = acc.as_ref() {
                             self.snapshot_frame(enc, &frame, a);
                             acc.as_ref()
@@ -2525,6 +2590,104 @@ impl Renderer {
         }
     }
 
+    /// Multi-pass Dual-Kawase pyramid blur into `dst` (for `sigma > 3.0`), giving creamy,
+    /// artifact-free frosted glass and large shadows at a fraction of the tap cost.
+    fn blur_kawase(&mut self, enc: &mut wgpu::CommandEncoder, src: &wgpu::TextureView, src_size: (u32, u32), dst: &TargetTex, sigma: f32) {
+        let max_levels = (sigma.log2().floor() as usize).clamp(1, 5);
+        let mut mips: Vec<TargetTex> = Vec::with_capacity(max_levels);
+        let (mut cw, mut ch) = src_size;
+        for _ in 0..max_levels {
+            let nw = (cw / 2).max(1);
+            let nh = (ch / 2).max(1);
+            if nw == cw && nh == ch {
+                break;
+            }
+            mips.push(self.target(nw, nh));
+            cw = nw;
+            ch = nh;
+            if cw <= 2 && ch <= 2 {
+                break;
+            }
+        }
+        if mips.is_empty() {
+            self.blur_horizontal(enc, dst, sigma, false, src, src);
+            return;
+        }
+        let levels = mips.len();
+        let spread = (sigma / (1u32 << levels) as f32).clamp(0.75, 2.25);
+
+        let mut run_pass = |this: &mut Self, down: bool, in_view: &wgpu::TextureView, in_size: (u32, u32), out: &TargetTex| {
+            let u = LayerU {
+                viewport: [out.width as f32, out.height as f32, spread, 0.0],
+                layer_texel: [0.5 / in_size.0.max(1) as f32, 0.5 / in_size.1.max(1) as f32, 0.0, 0.0],
+                backdrop_texel: [0.0; 4],
+                rect: [0.0, 0.0, out.width as f32, out.height as f32],
+                params: [0.0; 4],
+                filter: [0.0; 4],
+                fx2: [0.0; 4],
+                cm: IDENTITY_CM,
+                bcm: IDENTITY_CM,
+                mask: [0.0; 4],
+                mask_uv: [0.0; 4],
+                qx: [0.0; 4],
+                qy: [0.0; 4],
+                qw: [0.0; 4],
+                quv: [0.0, 0.0, 1.0, 1.0],
+            };
+            let slot = this.take_comp_slot();
+            this.queue.write_buffer(&this.comp.slots[slot].u_buf, 0, bytemuck::bytes_of(&u));
+            let ub = this.comp.slots[slot].bind.clone();
+            let tb = this.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(if down { "rendrix kawase-down bind" } else { "rendrix kawase-up bind" }),
+                layout: &this.comp.t_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(in_view) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&this.white_view) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&this.white_view) },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&this.comp.sampler) },
+                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&this.white_view) },
+                ],
+            });
+            this.stats.passes += 1;
+            {
+                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some(if down { "rendrix kawase-down pass" } else { "rendrix kawase-up pass" }),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &out.view,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+                pass.set_pipeline(if down { &this.comp.kawase_down_pipeline } else { &this.comp.kawase_up_pipeline });
+                pass.set_bind_group(0, &ub, &[]);
+                pass.set_bind_group(1, &tb, &[]);
+                pass.draw(0..4, 0..1);
+                this.stats.draws += 1;
+            }
+        };
+
+        run_pass(self, true, src, src_size, &mips[0]);
+        for i in 1..levels {
+            let prev_view = mips[i - 1].view.clone();
+            let prev_size = (mips[i - 1].width, mips[i - 1].height);
+            run_pass(self, true, &prev_view, prev_size, &mips[i]);
+        }
+        for i in (1..levels).rev() {
+            let prev_view = mips[i].view.clone();
+            let prev_size = (mips[i].width, mips[i].height);
+            run_pass(self, false, &prev_view, prev_size, &mips[i - 1]);
+        }
+        let top_view = mips[0].view.clone();
+        let top_size = (mips[0].width, mips[0].height);
+        run_pass(self, false, &top_view, top_size, dst);
+        for m in mips {
+            self.release_target(m);
+        }
+    }
+
     /// Horizontal Gaussian pass into `dst` from one of the source textures, recorded into
     /// the frame's shared encoder under its own uniform slot.
     fn blur_horizontal(&mut self, enc: &mut wgpu::CommandEncoder, dst: &TargetTex, sigma: f32, source_is_backdrop: bool, layer_tex: &wgpu::TextureView, backdrop_tex: &wgpu::TextureView) {
@@ -2639,6 +2802,7 @@ impl Renderer {
             items: child_items,
             has_3d: children.iter().any(|i| matches!(i, Item::Scene3D(_))),
             has_layers: children.iter().any(|i| matches!(i, Item::PushLayer(_))),
+            pointer: list.pointer,
         };
         let (layer_tex, slot) = self.layer_content(child_list, text, (lw, lh), k, enc);
         // The quad covers the whole padded texture (the plane grown by the pad), so the
@@ -2755,7 +2919,11 @@ impl Renderer {
             .collect();
         let shadow_reach = shadows.iter().map(|(dx, dy, s, _)| dx.abs().max(dy.abs()) + s * 3.5).fold(0.0f32, f32::max);
         let margin = info.effect.as_ref().map_or(0.0, |e| e.margin * (xf[0].abs() + xf[2].abs()).max(xf[1].abs() + xf[3].abs()));
-        let reach = ((cb + bb) * 3.5 + shadow_reach) * scale + margin + 2.0;
+        // Only content blur, drop-shadow, and explicit effect margin expand the layer quad
+        // outward; `backdrop-filter` samples the full-screen backdrop texture and must stay
+        // clipped to the element's own border box & corner-shape.
+        let pad = if bb > 0.0 && cb == 0.0 && shadow_reach == 0.0 && margin == 0.0 { 0.0 } else { 2.0 };
+        let reach = (cb * 3.5 + shadow_reach) * scale + margin + pad;
         let x0 = (x0f - reach).floor().max(0.0);
         let y0 = (y0f - reach).floor().max(0.0);
         let x1 = (x1f + reach).ceil().min(size_px.0 as f32);
@@ -2767,7 +2935,9 @@ impl Renderer {
         self.last_layers += 1;
 
         // Children, shifted so the layer's device-space origin lands at the target origin.
-        let mut child_items = vec![Item::PushTransform([1.0, 0.0, 0.0, 1.0, -x0, -y0])];
+        // PushTransform operates in logical coordinates (multiplied by `scale` inside flatten),
+        // so divide the device-pixel offset by `scale`.
+        let mut child_items = vec![Item::PushTransform([1.0, 0.0, 0.0, 1.0, -x0 / scale, -y0 / scale])];
         child_items.extend_from_slice(open);
         child_items.extend_from_slice(children);
         for item in open.iter().rev() {
@@ -2784,10 +2954,24 @@ impl Renderer {
             items: child_items,
             has_3d: children.iter().any(|i| matches!(i, Item::Scene3D(_))),
             has_layers: children.iter().any(|i| matches!(i, Item::PushLayer(_))),
+            pointer: list.pointer,
         };
         let (content, slot) = self.layer_content(child_list, text, (lw, lh), scale, enc);
         let (mut layer_tex, content) = match &info.effect {
-            Some(e) => (self.run_effect(e, &content, mat_mul([1.0, 0.0, 0.0, 1.0, -x0, -y0], mat_mul(xf, [1.0, 0.0, 0.0, 1.0, r[0], r[1]])), info, enc), Some(content)),
+            Some(e) => (
+                self.run_effect(
+                    e,
+                    &content,
+                    mat_mul([1.0, 0.0, 0.0, 1.0, -x0, -y0], mat_mul(xf, [1.0, 0.0, 0.0, 1.0, r[0], r[1]])),
+                    [x0, y0],
+                    backdrop,
+                    list.pointer,
+                    scale,
+                    info,
+                    enc,
+                ),
+                Some(content),
+            ),
             None => (content, None),
         };
 
@@ -2798,9 +2982,8 @@ impl Renderer {
         // `mix-blend-mode`: the shader blends with the raw backdrop snapshot and replaces.
         let blend_code = if backdrop.is_some() { info.blend.code() } else { 0 };
         let (csig, bsig) = (cb * scale, bb * scale);
-        // Separable blur: horizontal half into a layer-sized / full-viewport intermediate,
-        // vertical half in the composite fragment shader. No-blur layers skip both passes.
-        // The blur of cached content is as good as new.
+        // Small blurs (<= 3 device px) use the exact 14-tap separable Gaussian; larger blurs
+        // use our multi-pass Dual-Kawase pyramid for buttery, banding-free visionOS glass.
         let blur_slot = slot.filter(|_| content.is_none());
         let mut content_h = None;
         if let Some((s, t)) = blur_slot.and_then(|i| self.layer_cache[i].blur.take()) {
@@ -2810,18 +2993,28 @@ impl Renderer {
                 self.release_target(t);
             }
         }
+        let content_kawase = csig > 3.0;
         if content_h.is_none() && csig > 0.05 {
             let h = self.target(lw, lh);
-            self.blur_horizontal(enc, &h, csig, false, &layer_tex.view, &raw_view);
+            if content_kawase {
+                self.blur_kawase(enc, &layer_tex.view, (lw, lh), &h, csig);
+            } else {
+                self.blur_horizontal(enc, &h, csig, false, &layer_tex.view, &raw_view);
+            }
             content_h = Some(h);
         }
+        let backdrop_kawase = bsig > 3.0;
         let backdrop_h = if backdrop_needed && bsig > 0.05 {
             Some(self.target(size_px.0, size_px.1))
         } else {
             None
         };
         if let Some(h) = backdrop_h.as_ref() {
-            self.blur_horizontal(enc, h, bsig, true, &layer_tex.view, &raw_view);
+            if backdrop_kawase {
+                self.blur_kawase(enc, &raw_view, size_px, h, bsig);
+            } else {
+                self.blur_horizontal(enc, h, bsig, true, &layer_tex.view, &raw_view);
+            }
         }
         let layer_view = content_h.as_ref().map(|t| t.view.clone()).unwrap_or_else(|| layer_tex.view.clone());
         let filtered_view = backdrop_h.as_ref().map(|t| t.view.clone()).unwrap_or_else(|| raw_view.clone());
@@ -2875,9 +3068,9 @@ impl Renderer {
             layer_texel: [1.0 / lw as f32, 1.0 / lh as f32, 0.0, 0.0],
             backdrop_texel: [1.0 / size_px.0 as f32, 1.0 / size_px.1 as f32, 0.0, 0.0],
             rect: [x0, y0, lw as f32, lh as f32],
-            params: [info.opacity, csig, bsig, info.radius * scale],
+            params: [info.opacity, if content_kawase { 0.0 } else { csig }, if backdrop_kawase { 0.0 } else { bsig }, info.radius * scale],
             filter: [gray, bright, if backdrop_needed { 1.0 } else { 0.0 }, poly_px.len().min(MAX_POLY_POINTS) as f32],
-            fx2: [bg_gray, bg_bright, blend_code as f32, 0.0],
+            fx2: [bg_gray, bg_bright, blend_code as f32, info.corner_shape.unwrap_or(1.0) - 1.0],
             mask: mask_rect,
             mask_uv,
             cm: rendrix_css::filter_color_matrix(&info.filter),
@@ -2917,15 +3110,20 @@ impl Renderer {
         // drawn shifted by the offset. The first shadow in the list ends up on top.
         for &(dx, dy, sigma, color) in shadows.iter().rev() {
             let ssig = sigma * scale;
+            let shadow_kawase = ssig > 3.0;
             let blurred = (ssig > 0.05).then(|| self.target(lw, lh));
             if let Some(h) = blurred.as_ref() {
-                self.blur_horizontal(enc, h, ssig, false, &layer_tex.view, &raw_view);
+                if shadow_kawase {
+                    self.blur_kawase(enc, &layer_tex.view, (lw, lh), h, ssig);
+                } else {
+                    self.blur_horizontal(enc, h, ssig, false, &layer_tex.view, &raw_view);
+                }
             }
             let src = blurred.as_ref().map(|t| t.view.clone()).unwrap_or_else(|| layer_tex.view.clone());
             let mut su = u;
             su.viewport[3] = 0.0;
             su.rect = [x0 + dx * scale, y0 + dy * scale, lw as f32, lh as f32];
-            su.params[1] = if blurred.is_some() { ssig } else { 0.0 };
+            su.params[1] = if blurred.is_some() && !shadow_kawase { ssig } else { 0.0 };
             su.filter = [0.0, 1.0, 0.0, u.filter[3]];
             su.cm = [[0.0, 0.0, 0.0, color.r], [0.0, 0.0, 0.0, color.g], [0.0, 0.0, 0.0, color.b], [color.a, 0.0, 0.0, 0.0]];
             let sslot = self.take_comp_slot();
@@ -3083,6 +3281,7 @@ impl Renderer {
             opacity: vec![1.0],
             filter: Vec::new(),
             backdrop: Vec::new(),
+            corner_shape: vec![1.0],
         };
 
         for item in &list.items {
@@ -3090,6 +3289,7 @@ impl Renderer {
             let top = *st.clip.last().unwrap();
             let (clip, clip_r, clip_e) = (top.rect, top.radius, top.ellipse);
             let op = *st.opacity.last().unwrap();
+            let k_off = *st.corner_shape.last().unwrap() - 1.0;
             // Fold the filter stack to per-instance factors (pointwise ops are exact;
             // blur is expanded into offset copies at emit time).
             let (f_gray, f_bright, f_blur) = filter_fold(&st.filter);
@@ -3105,6 +3305,7 @@ impl Renderer {
                 uv: [1.0 / ATLAS_SIZE as f32, 1.0 / ATLAS_SIZE as f32, 0.0, 0.0],
                 extra: [0.0, 0.0, clip_r, 0.0],
                 clip_info: [clip_kind, f_gray, f_bright, 0.0],
+                shape: [k_off, 0.0, 0.0, 0.0],
                 ..Default::default()
             };
             match item {
@@ -3159,7 +3360,7 @@ impl Renderer {
                     i.radii = clamp_radii(s.radii, s.rect[2], s.rect[3]);
                     i.c[0] = mul_alpha(s.color, op);
                     i.extra[0] = s.blur;
-                    i.extra[3] = if s.inset { 0.0 } else { s.blur };
+                    i.extra[3] = if s.inset { 0.0 } else { s.blur * 1.5 };
                     if s.inset {
                         i.border = s.hole;
                         i.bcolor = clamp_radii(s.radii, s.hole[2], s.hole[3]);
@@ -3338,6 +3539,12 @@ impl Renderer {
                 Item::PopBackdrop => {
                     st.backdrop.pop();
                 }
+                Item::PushCornerShape(k) => st.corner_shape.push(*k),
+                Item::PopCornerShape => {
+                    if st.corner_shape.len() > 1 {
+                        st.corner_shape.pop();
+                    }
+                }
                 // 3D viewports ignore opacity (opaque forward pass in v1) but honour
                 // the transform + clip stacks: the rect is resolved to device pixels
                 // here and the GPU pass re-applies it as viewport + scissor.
@@ -3485,8 +3692,13 @@ impl Renderer {
                 dir_color: lighting.dir_color,
                 point: lighting.point,
                 point_color: lighting.point_color,
-                counts: [lighting.dir_count as f32, lighting.point_count as f32, 0.0, 0.0],
-                ambient: [lighting.ambient[0], lighting.ambient[1], lighting.ambient[2], 1.0],
+                counts: [
+                    lighting.dir_count as f32,
+                    lighting.point_count as f32,
+                    scene.environment as u8 as f32,
+                    if scene.tonemap_aces { 1.0 } else { 0.0 },
+                ],
+                ambient: [lighting.ambient[0], lighting.ambient[1], lighting.ambient[2], scene.env_intensity],
                 light_vp: dir_vp.to_cols_array_2d(),
                 shadow: [scene.shadows.enabled as u8 as f32, map as f32, 1.0 / map as f32, scene.shadows.bias],
                 point_shadow,
@@ -3499,13 +3711,14 @@ impl Renderer {
                 }
                 let uni = MeshU {
                     base: mesh.material.base_color,
-                    emissive: [mesh.material.emissive[0], mesh.material.emissive[1], mesh.material.emissive[2], 1.0],
+                    emissive: [mesh.material.emissive[0], mesh.material.emissive[1], mesh.material.emissive[2], mesh.material.clearcoat_roughness],
                     params: [
                         mesh.material.metallic,
                         mesh.material.roughness,
-                        0.0,
+                        mesh.material.clearcoat,
                         if mesh.material.texture_id.unwrap_or(0) != 0 { 1.0 } else { 0.0 },
                     ],
+                    rim: [mesh.material.rim_color[0], mesh.material.rim_color[1], mesh.material.rim_color[2], mesh.material.rim_power],
                 };
                 let slot = meshes.len();
                 meshes.push(uni);
@@ -3767,11 +3980,11 @@ impl TargetTex {
 }
 
 fn is_open(item: &Item) -> bool {
-    matches!(item, Item::PushTransform(_) | Item::PushClip { .. } | Item::PushEllipseClip { .. } | Item::PushOpacity(_) | Item::PushFilter(_) | Item::PushBackdrop(_))
+    matches!(item, Item::PushTransform(_) | Item::PushClip { .. } | Item::PushEllipseClip { .. } | Item::PushOpacity(_) | Item::PushFilter(_) | Item::PushBackdrop(_) | Item::PushCornerShape(_))
 }
 
 fn is_close(item: &Item) -> bool {
-    matches!(item, Item::PopTransform | Item::PopClip | Item::PopOpacity | Item::PopFilter | Item::PopBackdrop)
+    matches!(item, Item::PopTransform | Item::PopClip | Item::PopOpacity | Item::PopFilter | Item::PopBackdrop | Item::PopCornerShape)
 }
 
 /// The device-px AABB of the clips open around a layer (`None` when nothing clips), for
@@ -3809,6 +4022,7 @@ fn closing(item: &Item) -> Option<Item> {
         Item::PushOpacity(_) => Some(Item::PopOpacity),
         Item::PushFilter(_) => Some(Item::PopFilter),
         Item::PushBackdrop(_) => Some(Item::PopBackdrop),
+        Item::PushCornerShape(_) => Some(Item::PopCornerShape),
         _ => None,
     }
 }

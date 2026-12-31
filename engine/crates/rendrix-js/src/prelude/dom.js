@@ -589,13 +589,360 @@ class Element extends Node {
     return root;
   }
   get shadowRoot() { return this._openRoot || null; }
-  animate() { throw new DOMException('Element.animate() is not supported; use CSS transitions and @keyframes', 'NotSupportedError'); }
+  animate(keyframes, options) {
+    const effect = new KeyframeEffect(this, keyframes, options);
+    const anim = new Animation(effect);
+    anim.play();
+    return anim;
+  }
+  getAnimations() {
+    const ids = N('waapi_list', this[ID]) || [];
+    const out = [];
+    for (const id of ids) { const a = WAAPI_ANIMS.get(id); if (a) out.push(a); }
+    return out;
+  }
   get ownerSVGElement() { return null; }
 }
 parentNodeMixin(Element.prototype);
 childNodeMixin(Element.prototype);
 
-class HTMLElement extends Element {}
+// ----- Web Animations API (WAAPI) -------------------------------------------------------------
+const WAAPI_ANIMS = new Map();
+function waapiKebab(k) {
+  if (k.startsWith('--')) return k;
+  if (k === 'cssFloat') return 'float';
+  return k.replace(/[A-Z]/g, m => '-' + m.toLowerCase());
+}
+function normalizeWaapiKeyframes(keyframes) {
+  if (!keyframes) return [];
+  const raw = [];
+  if (Array.isArray(keyframes)) {
+    const n = keyframes.length;
+    for (let i = 0; i < n; i++) {
+      const kf = keyframes[i] || {};
+      const off = kf.offset !== undefined && kf.offset !== null ? +kf.offset : (n === 1 ? 1 : i / (n - 1));
+      const decls = [];
+      for (const [k, v] of Object.entries(kf)) {
+        if (k === 'offset' || k === 'easing' || k === 'composite' || v === undefined || v === null) continue;
+        decls.push([waapiKebab(k), String(v)]);
+      }
+      raw.push([Math.max(0, Math.min(1, off)), decls]);
+    }
+  } else if (typeof keyframes === 'object') {
+    const byOffset = new Map();
+    for (const [k, vals] of Object.entries(keyframes)) {
+      if (k === 'offset' || k === 'easing' || k === 'composite') continue;
+      const arr = Array.isArray(vals) ? vals : [vals];
+      const n = arr.length;
+      const prop = waapiKebab(k);
+      for (let i = 0; i < n; i++) {
+        const off = n === 1 ? 1 : i / (n - 1);
+        const key = Math.round(off * 10000) / 10000;
+        let list = byOffset.get(key);
+        if (!list) { list = []; byOffset.set(key, list); }
+        list.push([prop, String(arr[i])]);
+      }
+    }
+    for (const [off, decls] of [...byOffset.entries()].sort((a, b) => a[0] - b[0])) raw.push([off, decls]);
+  }
+  return raw;
+}
+function normalizeWaapiTiming(options) {
+  if (typeof options === 'number') return { duration: Math.max(0, options), delay: 0, iterations: 1, direction: 'normal', fill: 'none', easing: 'linear', id: '' };
+  const o = options && typeof options === 'object' ? options : {};
+  const it = o.iterations === undefined ? 1 : (o.iterations === Infinity ? Infinity : Math.max(0, +o.iterations));
+  return {
+    duration: o.duration === 'auto' || o.duration === undefined ? 0 : Math.max(0, +o.duration || 0),
+    delay: +o.delay || 0,
+    iterations: it,
+    direction: o.direction || 'normal',
+    fill: o.fill || 'none',
+    easing: o.easing || 'linear',
+    id: o.id === undefined ? '' : String(o.id),
+    playbackRate: o.playbackRate === undefined ? 1 : +o.playbackRate,
+  };
+}
+class KeyframeEffect {
+  constructor(target, keyframes, options) {
+    this.target = target || null;
+    this._rawKeyframes = keyframes;
+    this._frames = normalizeWaapiKeyframes(keyframes);
+    this._timing = normalizeWaapiTiming(options);
+  }
+  getKeyframes() {
+    return this._frames.map(([offset, decls]) => {
+      const obj = { offset, computedOffset: offset, easing: this._timing.easing, composite: 'replace' };
+      for (const [k, v] of decls) obj[k.replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = v;
+      return obj;
+    });
+  }
+  getTiming() { return { ...this._timing }; }
+  getComputedTiming() {
+    const t = this._timing;
+    const activeDuration = t.iterations === Infinity ? Infinity : t.duration * t.iterations;
+    return { ...t, activeDuration, endTime: t.delay + activeDuration };
+  }
+}
+class Animation extends EventTarget {
+  constructor(effect) {
+    super();
+    this.effect = effect || null;
+    this.id = effect && effect._timing ? effect._timing.id : '';
+    this._aid = 0;
+    this._state = 'idle';
+    this._currentTime = 0;
+    this._playbackRate = effect && effect._timing && effect._timing.playbackRate !== undefined ? effect._timing.playbackRate : 1;
+    this._finishedPromise = null;
+    this._resolveFinished = null;
+    this._rejectFinished = null;
+    this.ready = Promise.resolve(this);
+  }
+  _sync() {
+    if (!this._aid) return;
+    const st = N('waapi_state', this._aid);
+    if (st) {
+      this._currentTime = st[0];
+      this._playbackRate = st[1];
+      this._state = st[2];
+    }
+  }
+  _resetFinished() {
+    this._finishedPromise = null;
+    this._resolveFinished = null;
+    this._rejectFinished = null;
+  }
+  get finished() {
+    if (!this._finishedPromise) {
+      if (this._state === 'finished') return this._finishedPromise = Promise.resolve(this);
+      this._finishedPromise = new Promise((res, rej) => { this._resolveFinished = res; this._rejectFinished = rej; });
+    }
+    return this._finishedPromise;
+  }
+  get playState() { this._sync(); return this._state; }
+  get currentTime() { this._sync(); return this._state === 'idle' ? null : this._currentTime; }
+  set currentTime(v) {
+    const ms = +v;
+    if (!Number.isFinite(ms)) return;
+    this._currentTime = ms;
+    if (!this._aid && this.effect && this.effect.target) this._spawn();
+    if (this._aid) N('waapi_set_time', this._aid, ms);
+  }
+  get playbackRate() { this._sync(); return this._playbackRate; }
+  set playbackRate(v) {
+    const r = +v;
+    if (!Number.isFinite(r)) return;
+    this._playbackRate = r;
+    if (this._aid) N('waapi_set_rate', this._aid, r);
+  }
+  _spawn() {
+    if (!this.effect || !this.effect.target || !this.effect.target[ID]) return;
+    const t = this.effect._timing;
+    const opts = { ...t, iterations: t.iterations === Infinity ? 'Infinity' : t.iterations, playbackRate: this._playbackRate };
+    this._aid = N('waapi_create', this.effect.target[ID], JSON.stringify(this.effect._frames), JSON.stringify(opts));
+    WAAPI_ANIMS.set(this._aid, this);
+    this._state = 'running';
+  }
+  play() {
+    if (this._state === 'finished' || this._state === 'idle') this._resetFinished();
+    if (!this._aid || !N('waapi_op', this._aid, 'play')) {
+      this._spawn();
+    } else {
+      this._state = 'running';
+    }
+  }
+  pause() {
+    if (this._aid) N('waapi_op', this._aid, 'pause');
+    this._state = 'paused';
+  }
+  reverse() {
+    if (this._state === 'finished') this._resetFinished();
+    this._playbackRate = -this._playbackRate;
+    if (!this._aid || !N('waapi_op', this._aid, 'reverse')) {
+      this._spawn();
+    } else {
+      this._state = 'running';
+    }
+  }
+  finish() {
+    if (this._aid) N('waapi_op', this._aid, 'finish');
+    this._onNativeEvent('finish');
+  }
+  cancel() {
+    if (this._aid) {
+      const aid = this._aid;
+      N('waapi_op', aid, 'cancel');
+      WAAPI_ANIMS.delete(aid);
+      this._aid = 0;
+    }
+    this._onNativeEvent('cancel');
+  }
+  commitStyles() {
+    if (!this.effect || !this.effect.target) return;
+    const cs = getComputedStyle(this.effect.target);
+    const props = new Set();
+    for (const [, decls] of this.effect._frames) for (const [p] of decls) props.add(p);
+    for (const p of props) {
+      const v = cs.getPropertyValue(p);
+      if (v !== '') this.effect.target.style.setProperty(p, v);
+    }
+  }
+  persist() {}
+  _onNativeEvent(kind) {
+    if (kind === 'finish') {
+      if (this._state === 'finished') return;
+      this._state = 'finished';
+      const t = this.effect && this.effect._timing;
+      if (t && t.iterations !== Infinity) this._currentTime = this._playbackRate >= 0 ? t.delay + t.duration * t.iterations : 0;
+      const holds = t && (this._playbackRate < 0 ? (t.fill === 'backwards' || t.fill === 'both') : (t.fill === 'forwards' || t.fill === 'both'));
+      if (!holds && this._aid) { WAAPI_ANIMS.delete(this._aid); this._aid = 0; }
+      if (this._resolveFinished) { const r = this._resolveFinished; this._resolveFinished = this._rejectFinished = null; r(this); }
+      const ev = new Event('finish');
+      ev.currentTime = this._currentTime;
+      this.dispatchEvent(ev);
+    } else if (kind === 'cancel') {
+      if (this._state === 'idle') return;
+      this._state = 'idle';
+      if (this._rejectFinished) { const j = this._rejectFinished; this._resolveFinished = this._rejectFinished = null; j(new DOMException('The animation was aborted.', 'AbortError')); }
+      this._resetFinished();
+      this.dispatchEvent(new Event('cancel'));
+    }
+  }
+}
+for (const type of ['finish', 'cancel']) {
+  Object.defineProperty(Animation.prototype, 'on' + type, {
+    configurable: true,
+    get() { const st = stateOf(this, false); const h = st && st.handlers.get(type); return h ? h.fn : null; },
+    set(fn) {
+      const m = stateOf(this, true).handlers;
+      let h = m.get(type);
+      if (!h) { h = { fn: null, listener: null }; h.listener = function (ev) { if (typeof h.fn === 'function') return h.fn.call(this, ev); }; m.set(type, h); this.addEventListener(type, h.listener); }
+      h.fn = typeof fn === 'function' ? fn : null;
+    },
+  });
+}
+function pumpWaapiEvents() {
+  const evs = N('waapi_take_events');
+  if (!evs || !evs.length) return;
+  for (let i = 0; i < evs.length; i += 2) {
+    const anim = WAAPI_ANIMS.get(evs[i]);
+    if (anim) anim._onNativeEvent(evs[i + 1]);
+  }
+}
+
+// ----- Popover API + Top-Layer stacks ---------------------------------------------------------
+const OPEN_POPOVERS = []; // stack of open popover Elements
+const OPEN_MODALS = [];   // stack of open modal <dialog> Elements
+function hideAutoPopovers(exceptTarget) {
+  for (let i = OPEN_POPOVERS.length - 1; i >= 0; i--) {
+    const p = OPEN_POPOVERS[i];
+    if (!p || !p.isConnected) { OPEN_POPOVERS.splice(i, 1); continue; }
+    if (p.popover !== 'auto') continue;
+    if (exceptTarget && (p === exceptTarget || p.contains(exceptTarget))) continue;
+    p.hidePopover();
+  }
+}
+
+class HTMLElement extends Element {
+  get popover() {
+    const v = this.getAttribute('popover');
+    if (v === null) return null;
+    const l = v.toLowerCase();
+    if (l === '' || l === 'auto') return 'auto';
+    if (l === 'manual' || l === 'hint') return l;
+    return 'manual';
+  }
+  set popover(v) {
+    if (v === null) this.removeAttribute('popover');
+    else this.setAttribute('popover', String(v));
+  }
+  showPopover() {
+    if (this.popover === null) throw new DOMException('Element does not have a popover attribute', 'NotSupportedError');
+    if (!this.isConnected) throw new DOMException('Popover element is not connected', 'InvalidStateError');
+    if (N('dom_is_popover', this[ID])) return;
+    const before = new ToggleEvent('beforetoggle', { oldState: 'closed', newState: 'open', cancelable: true });
+    if (!this.dispatchEvent(before)) return;
+    if (this.popover === 'auto') hideAutoPopovers(this.parentElement);
+    N('dom_set_popover', this[ID], true);
+    if (!OPEN_POPOVERS.includes(this)) OPEN_POPOVERS.push(this);
+    this.dispatchEvent(new ToggleEvent('toggle', { oldState: 'closed', newState: 'open' }));
+  }
+  hidePopover() {
+    if (this.popover === null) throw new DOMException('Element does not have a popover attribute', 'NotSupportedError');
+    if (!N('dom_is_popover', this[ID])) return;
+    this.dispatchEvent(new ToggleEvent('beforetoggle', { oldState: 'open', newState: 'closed' }));
+    N('dom_set_popover', this[ID], false);
+    const idx = OPEN_POPOVERS.indexOf(this);
+    if (idx >= 0) OPEN_POPOVERS.splice(idx, 1);
+    this.dispatchEvent(new ToggleEvent('toggle', { oldState: 'open', newState: 'closed' }));
+  }
+  togglePopover(force) {
+    if (this.popover === null) throw new DOMException('Element does not have a popover attribute', 'NotSupportedError');
+    const isOpen = N('dom_is_popover', this[ID]);
+    const wantOpen = force === undefined ? !isOpen : !!force;
+    if (wantOpen) this.showPopover(); else this.hidePopover();
+    return N('dom_is_popover', this[ID]);
+  }
+}
+
+const DIALOG_RETURN_VAL = new Map();
+class HTMLDialogElement extends HTMLElement {
+  get open() { return this.hasAttribute('open'); }
+  set open(v) {
+    const on = !!v;
+    this.toggleAttribute('open', on);
+    if (!on) {
+      N('dom_set_modal', this[ID], false);
+      const idx = OPEN_MODALS.indexOf(this);
+      if (idx >= 0) OPEN_MODALS.splice(idx, 1);
+    }
+  }
+  get returnValue() { return DIALOG_RETURN_VAL.get(this[ID]) || ''; }
+  set returnValue(v) { DIALOG_RETURN_VAL.set(this[ID], String(v)); }
+  show() {
+    if (this.hasAttribute('open')) return;
+    N('dom_set_modal', this[ID], false);
+    this.setAttribute('open', '');
+  }
+  showModal() {
+    if (!this.isConnected) throw new DOMException('Dialog element is not connected', 'InvalidStateError');
+    if (this.hasAttribute('open')) throw new DOMException('Dialog is already open', 'InvalidStateError');
+    this.setAttribute('open', '');
+    N('dom_set_modal', this[ID], true);
+    if (!OPEN_MODALS.includes(this)) OPEN_MODALS.push(this);
+    const auto = this.querySelector('[autofocus]') || this.querySelector('button, input, select, textarea, a[href], [tabindex]');
+    if (auto && typeof auto.focus === 'function') auto.focus();
+  }
+  close(returnValue) {
+    if (!this.hasAttribute('open')) return;
+    if (returnValue !== undefined) this.returnValue = String(returnValue);
+    this.removeAttribute('open');
+    N('dom_set_modal', this[ID], false);
+    const idx = OPEN_MODALS.indexOf(this);
+    if (idx >= 0) OPEN_MODALS.splice(idx, 1);
+    this.dispatchEvent(new Event('close'));
+  }
+}
+
+class HTMLDetailsElement extends HTMLElement {
+  get open() { return this.hasAttribute('open'); }
+  set open(v) {
+    const prev = this.hasAttribute('open');
+    const next = !!v;
+    if (prev === next) return;
+    if (next) {
+      const name = this.getAttribute('name');
+      if (name) {
+        for (const other of document.querySelectorAll('details[open]')) {
+          if (other !== this && other.getAttribute('name') === name) other.open = false;
+        }
+      }
+    }
+    this.toggleAttribute('open', next);
+    this.dispatchEvent(new ToggleEvent('toggle', { oldState: prev ? 'open' : 'closed', newState: next ? 'open' : 'closed' }));
+  }
+  get name() { return this.getAttribute('name') || ''; }
+  set name(v) { this.setAttribute('name', String(v)); }
+}
 const TAGS = {
   div: 'Div', span: 'Span', p: 'Paragraph', h1: 'Heading', h2: 'Heading', h3: 'Heading', h4: 'Heading', h5: 'Heading', h6: 'Heading', ul: 'UList', ol: 'OList', li: 'LI',
   section: '', article: '', aside: '', header: '', footer: '', main: '', nav: '', pre: 'Pre', hr: 'HR', br: 'BR', table: 'Table', tr: 'TableRow', td: 'TableCell', th: 'TableCell',
@@ -1122,6 +1469,10 @@ class HTMLButtonElement extends HTMLElement {
   checkValidity() { return true; }
   reportValidity() { return true; }
   setCustomValidity() {}
+  get popoverTargetElement() { const id = this.getAttribute('popovertarget'); return id ? document.getElementById(id) : null; }
+  set popoverTargetElement(el) { if (el && el.id) this.setAttribute('popovertarget', el.id); else this.removeAttribute('popovertarget'); }
+  get popoverTargetAction() { const v = (this.getAttribute('popovertargetaction') || 'toggle').toLowerCase(); return (v === 'show' || v === 'hide') ? v : 'toggle'; }
+  set popoverTargetAction(v) { this.setAttribute('popovertargetaction', String(v)); }
 }
 reflectStr(HTMLButtonElement.prototype, 'name'); reflectBool(HTMLButtonElement.prototype, 'disabled'); reflectBool(HTMLButtonElement.prototype, 'autofocus');
 
@@ -1333,8 +1684,14 @@ class Path2D {
   constructor(path) {
     if (path === undefined) this._pid = N('canvas_path_create');
     else if (path instanceof Path2D) { canvasFlush(); this._pid = mut('canvas_path_clone', path._pid); }
-    else throw new DOMException('Path2D string parsing is not supported', 'NotSupportedError');
+    else if (typeof path === 'string') { this._pid = N('canvas_path_from_svg', path); }
+    else throw new TypeError('Path2D: expected undefined, a Path2D, or an SVG path string');
     pathFinalizer.register(this, this._pid);
+  }
+  addPath(other) {
+    if (!(other instanceof Path2D)) throw new TypeError('Path2D.addPath: argument must be a Path2D');
+    canvasFlush();
+    N('canvas_path_add', this._pid, other._pid);
   }
 }
 pathMethods(Path2D.prototype, pathCmd);
@@ -1349,6 +1706,7 @@ class CanvasRenderingContext2D {
   _resetCache() {
     this._fill = '#000000'; this._stroke = '#000000';
     this._lineWidth = 1; this._lineCap = 'butt'; this._lineJoin = 'miter'; this._alpha = 1;
+    this._dash = []; this._dashOffset = 0;
     this._font = '10px sans-serif'; this._align = 'start'; this._baseline = 'alphabetic';
     this._shadowColor = 'rgba(0, 0, 0, 0)'; this._shadowBlur = 0; this._shadowX = 0; this._shadowY = 0;
     this._composite = 'source-over';
@@ -1361,13 +1719,15 @@ class CanvasRenderingContext2D {
   save() {
     canvasCmd(this, 1, 0);
     this._stack.push([this._fill, this._stroke, this._lineWidth, this._lineCap, this._lineJoin, this._alpha, this._composite,
-      this._font, this._align, this._baseline, this._shadowColor, this._shadowBlur, this._shadowX, this._shadowY]);
+      this._font, this._align, this._baseline, this._shadowColor, this._shadowBlur, this._shadowX, this._shadowY,
+      this._dash.slice(), this._dashOffset]);
   }
   restore() {
     canvasCmd(this, 2, 0);
     const s = this._stack.pop();
     if (s) [this._fill, this._stroke, this._lineWidth, this._lineCap, this._lineJoin, this._alpha, this._composite,
-      this._font, this._align, this._baseline, this._shadowColor, this._shadowBlur, this._shadowX, this._shadowY] = s;
+      this._font, this._align, this._baseline, this._shadowColor, this._shadowBlur, this._shadowX, this._shadowY,
+      this._dash, this._dashOffset] = s;
   }
   // ----- transform (canvas matrix convention: x' = a*x + c*y + e) -----
   _matrix(op, a, b, c, d, e, f) { canvasCmd(this, op, 6); put4(a, b, c, d); put2(e, f); }
@@ -1403,6 +1763,16 @@ class CanvasRenderingContext2D {
   set lineCap(v) { const i = CAPS.indexOf(v); if (i >= 0) { this._num(19, i); this._lineCap = v; } }
   get lineJoin() { return this._lineJoin; }
   set lineJoin(v) { const i = JOINS.indexOf(v); if (i >= 0) { this._num(20, i); this._lineJoin = v; } }
+  setLineDash(segments) {
+    if (!segments || typeof segments[Symbol.iterator] !== 'function') throw new TypeError('setLineDash: iterable required');
+    const arr = [];
+    for (const x of segments) { const n = +x; if (!Number.isFinite(n) || n < 0) return; arr.push(n); }
+    this._dash = arr.length % 2 === 1 ? arr.concat(arr) : arr;
+    this._str(38, JSON.stringify(this._dash));
+  }
+  getLineDash() { return this._dash.slice(); }
+  get lineDashOffset() { return this._dashOffset; }
+  set lineDashOffset(v) { v = +v; if (Number.isFinite(v)) { this._num(39, v); this._dashOffset = v; } }
   get globalAlpha() { return this._alpha; }
   set globalAlpha(v) { v = +v; if (Number.isFinite(v) && v >= 0 && v <= 1) { this._num(21, v); this._alpha = v; } }
   // Shadows: box-blur approximation; drawImage casts no shadow (documented). Invalid values ignored.
@@ -1676,6 +2046,11 @@ function normalizeMesh(m, i) {
       scale: scale3(xf.scale),
     },
   };
+  if (typeof m.name === 'string' && m.name) mesh.name = m.name;
+  if (Number.isFinite(+mat.clearcoat) && +mat.clearcoat > 0) mesh.material.clearcoat = Math.min(1, +mat.clearcoat);
+  if (Number.isFinite(+mat.clearcoatRoughness)) mesh.material.clearcoatRoughness = Math.min(1, Math.max(0.02, +mat.clearcoatRoughness));
+  if (mat.rimColor !== undefined) mesh.material.rimColor = mat.rimColor;
+  if (Number.isFinite(+mat.rimPower) && +mat.rimPower > 0) mesh.material.rimPower = +mat.rimPower;
   // A staged material texture (RendrixScene.setTexture) and instanced copies are optional and
   // must survive normalisation, or the GPU path would never see them.
   if (Number.isFinite(+mat.textureId) && +mat.textureId > 0) mesh.material.textureId = +mat.textureId;
@@ -1710,6 +2085,9 @@ function normalizeDesc(desc) {
   };
   // `shadows: true` or a settings object; absent means off (keep existing scenes unchanged).
   if (desc.shadows !== undefined) out.shadows = desc.shadows;
+  if (desc.environment !== undefined) out.environment = desc.environment;
+  if (Number.isFinite(+desc.envIntensity)) out.envIntensity = +desc.envIntensity;
+  if (desc.tonemap !== undefined) out.tonemap = desc.tonemap;
   return out;
 }
 class RendrixSceneHandle {
@@ -1718,7 +2096,7 @@ class RendrixSceneHandle {
   get desc() { return JSON.parse(JSON.stringify(this._desc)); }
   update(desc) { this._desc = normalizeDesc(desc); mut('scene3d_upsert', this._el[ID], JSON.stringify(this._desc)); return this; }
   setCamera(cam) {
-    const full = normalizeDesc({ camera: { ...this._desc.camera, ...(cam || {}) }, meshes: [], lights: this._desc.lights });
+    const full = normalizeDesc({ ...this._desc, camera: { ...this._desc.camera, ...(cam || {}) }, meshes: [] });
     this._desc.camera = full.camera;
     mut('scene3d_upsert', this._el[ID], JSON.stringify(this._desc));
     return this;
@@ -1727,9 +2105,14 @@ class RendrixSceneHandle {
     const material = { color: opts.color !== undefined ? opts.color : [1, 1, 1, 1], emissive: opts.emissive || 0 };
     if (opts.metal !== undefined) material.metal = opts.metal;
     if (opts.rough !== undefined) material.rough = opts.rough;
+    if (opts.clearcoat !== undefined) material.clearcoat = opts.clearcoat;
+    if (opts.clearcoatRoughness !== undefined) material.clearcoatRoughness = opts.clearcoatRoughness;
+    if (opts.rimColor !== undefined) material.rimColor = opts.rimColor;
+    if (opts.rimPower !== undefined) material.rimPower = opts.rimPower;
     if (opts.cull !== undefined) material.cull = opts.cull;
     if (opts.textureId !== undefined) material.textureId = opts.textureId;
     const mesh = normalizeMesh({
+      name: opts.name,
       geo,
       material,
       transform: { pos: opts.pos || opts.position || [0, 0, 0], rotEulerDeg: opts.rot || opts.rotEulerDeg || [0, 0, 0], scale: opts.scale === undefined ? 1 : opts.scale },
@@ -1741,7 +2124,14 @@ class RendrixSceneHandle {
   }
   addBox(opts) { return this._add({ kind: 'box', size: (opts && opts.size !== undefined) ? opts.size : 1 }, opts); }
   addPlane(opts) { return this._add({ kind: 'plane', size: (opts && opts.size !== undefined) ? opts.size : 1 }, opts); }
-  addSphere(opts) { return this._add({ kind: 'sphere', size: (opts && opts.size !== undefined) ? opts.size : 0.5 }, opts); }
+  addSphere(opts) { return this._add({ kind: 'sphere', size: (opts && opts.size !== undefined) ? opts.size : 0.5, segments: opts && opts.segments }, opts); }
+  addTorus(opts = {}) { return this._add({ kind: 'torus', radius: opts.radius, tube: opts.tube, radialSegments: opts.radialSegments, tubularSegments: opts.tubularSegments }, opts); }
+  addTorusKnot(opts = {}) { return this._add({ kind: 'torusKnot', radius: opts.radius, tube: opts.tube, p: opts.p, q: opts.q, tubularSegments: opts.tubularSegments, radialSegments: opts.radialSegments }, opts); }
+  addCylinder(opts = {}) { return this._add({ kind: 'cylinder', radiusTop: opts.radiusTop, radiusBottom: opts.radiusBottom, radius: opts.radius, height: opts.height, segments: opts.segments }, opts); }
+  addCone(opts = {}) { return this._add({ kind: 'cone', radius: opts.radius, height: opts.height, segments: opts.segments }, opts); }
+  addCapsule(opts = {}) { return this._add({ kind: 'capsule', radius: opts.radius, height: opts.height, segments: opts.segments }, opts); }
+  addIcosahedron(opts = {}) { return this._add({ kind: 'icosahedron', radius: opts.radius, detail: opts.detail }, opts); }
+  pick(clientX, clientY) { return RendrixScene.pick(this._el, clientX, clientY); }
   remove() { N('scene3d_remove', this._el[ID]); }
 }
 function rgbaToB64(data) {
@@ -1784,6 +2174,17 @@ const RendrixScene = {
     const el = resolveSceneHost(target);
     const merged = N('scene3d_gltf', el[ID], String(src), JSON.stringify(desc || {}));
     return new RendrixSceneHandle(el, JSON.parse(merged));
+  },
+  /** Raycast into the 3D scene from viewport coordinates `(clientX, clientY)` and return hit info or `null`. */
+  pick(target, clientX, clientY) {
+    const el = resolveSceneHost(target);
+    const r = el.getBoundingClientRect();
+    if (!(r.width > 0 && r.height > 0)) return null;
+    const u = (+clientX - r.left) / r.width;
+    const v = (+clientY - r.top) / r.height;
+    if (u < 0 || u > 1 || v < 0 || v > 1) return null;
+    const raw = N('scene3d_pick', el[ID], u, v, r.width, r.height);
+    return raw === null || raw === undefined ? null : JSON.parse(raw);
   },
 };
 const Rendrix3D = {
@@ -1924,7 +2325,12 @@ class RendrixSceneElement extends HTMLElement {
 }
 
 const SPECIAL = { input: HTMLInputElement, textarea: HTMLTextAreaElement, select: HTMLSelectElement, option: HTMLOptionElement, button: HTMLButtonElement, form: HTMLFormElement,
-  a: HTMLAnchorElement, label: HTMLLabelElement, img: HTMLImageElement, canvas: HTMLCanvasElement, 'rendrix-scene': RendrixSceneElement, style: HTMLStyleElement, link: HTMLLinkElement, script: HTMLScriptElement };
+  a: HTMLAnchorElement, label: HTMLLabelElement, img: HTMLImageElement, canvas: HTMLCanvasElement, 'rendrix-scene': RendrixSceneElement, style: HTMLStyleElement, link: HTMLLinkElement, script: HTMLScriptElement,
+  dialog: HTMLDialogElement, details: HTMLDetailsElement };
+tagClasses.set('dialog', HTMLDialogElement);
+tagClasses.set('details', HTMLDetailsElement);
+global.HTMLDialogElement = HTMLDialogElement;
+global.HTMLDetailsElement = HTMLDetailsElement;
 function elementClass(tag) { return SPECIAL[tag] || tagClasses.get(tag) || HTMLElement; }
 
 // ----- Document -------------------------------------------------------------------------------
@@ -1971,6 +2377,12 @@ class Document extends Node {
   importNode(n, deep) { return n.cloneNode(deep); }
   adoptNode(n) { return n; }
   getSelection() { return docSelection; }
+  getAnimations() {
+    const ids = N('waapi_list', -1) || [];
+    const out = [];
+    for (const id of ids) { const a = WAAPI_ANIMS.get(id); if (a) out.push(a); }
+    return out;
+  }
   elementFromPoint(x, y) { return wrap(N('hit_test', +x, +y)); }
   elementsFromPoint(x, y) { const out = []; for (let e = this.elementFromPoint(x, y); e; e = e.parentElement) out.push(e); return out; }
   getElementsByTagName(t) { return HTMLCollection.from(wrapAll(N('by_tag', this[ID], String(t)))); }

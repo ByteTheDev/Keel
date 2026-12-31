@@ -26,6 +26,8 @@ struct IndexedRule {
     layer: Option<u32>,
     /// Container query gating this rule (name + size condition).
     container: Option<(String, MediaQueryList)>,
+    /// Rule came from `@starting-style { ... }` (applies only when computing before-change styles).
+    starting_style: bool,
 }
 
 #[derive(Debug, Default)]
@@ -57,9 +59,12 @@ pub struct RuleSet {
     /// styles can be reused.
     pub uses_viewport_units: bool,
     pub uses_container_units: bool,
-    /// Some selector names `::before` / `::after`. Without one, no element can have that box.
+    /// Some selector names `::before` / `::after` / `::backdrop`.
     has_before: bool,
     has_after: bool,
+    pub has_backdrop: bool,
+    /// The stylesheet contains at least one `@starting-style` rule.
+    pub has_starting_style: bool,
     /// Some declaration value contains a `%` (informational; percentages resolve at layout time
     /// and never force a restyle by themselves).
     pub uses_percent: bool,
@@ -90,7 +95,7 @@ impl RuleSet {
 
     /// Add every rule of `sheet` that applies under `media`.
     pub fn add_stylesheet(&mut self, sheet: &Stylesheet, origin: Origin, media: &MediaContext) {
-        self.add_rules(&sheet.rules, origin, media, None, None);
+        self.add_rules(&sheet.rules, origin, media, None, None, false);
     }
 
     fn layer_id(&mut self, name: &str) -> u32 {
@@ -110,20 +115,25 @@ impl RuleSet {
         media: &MediaContext,
         layer: Option<u32>,
         container: Option<&(String, MediaQueryList)>,
+        starting_style: bool,
     ) {
         for rule in rules {
             match rule {
-                Rule::Style(r) => self.add_style_rule(r, origin, layer, container),
+                Rule::Style(r) => self.add_style_rule(r, origin, layer, container, starting_style),
                 Rule::Media(q, inner) => {
                     self.has_media_rules = true;
                     if q.matches(media) {
-                        self.add_rules(inner, origin, media, layer, container);
+                        self.add_rules(inner, origin, media, layer, container, starting_style);
                     }
                 }
                 Rule::Supports(cond, inner) => {
                     if supports_condition_matches(cond) {
-                        self.add_rules(inner, origin, media, layer, container);
+                        self.add_rules(inner, origin, media, layer, container, starting_style);
                     }
+                }
+                Rule::StartingStyle(inner) => {
+                    self.has_starting_style = true;
+                    self.add_rules(inner, origin, media, layer, container, true);
                 }
                 Rule::LayerStatement(names) => {
                     for name in names {
@@ -132,7 +142,7 @@ impl RuleSet {
                 }
                 Rule::Container(name, query, inner) => {
                     self.has_container_rules = true;
-                    self.add_rules(inner, origin, media, layer, Some(&(name.clone(), query.clone())));
+                    self.add_rules(inner, origin, media, layer, Some(&(name.clone(), query.clone())), starting_style);
                 }
                 Rule::Layer(name, inner) => {
                     let id = match name {
@@ -143,7 +153,7 @@ impl RuleSet {
                             id
                         }
                     };
-                    self.add_rules(inner, origin, media, Some(id), container);
+                    self.add_rules(inner, origin, media, Some(id), container, starting_style);
                 }
                 Rule::Keyframes(k) => {
                     for (_, decls) in &k.frames {
@@ -179,7 +189,7 @@ impl RuleSet {
         }
     }
 
-    fn add_style_rule(&mut self, r: &StyleRule, origin: Origin, layer: Option<u32>, container: Option<&(String, MediaQueryList)>) {
+    fn add_style_rule(&mut self, r: &StyleRule, origin: Origin, layer: Option<u32>, container: Option<&(String, MediaQueryList)>, starting_style: bool) {
         let decls: Arc<[Declaration]> = r.declarations.clone().into();
         self.note_viewport_flags(&r.declarations);
         for sel in &r.selectors {
@@ -187,7 +197,7 @@ impl RuleSet {
                 fn has(p: &crate::selector::PseudoClass) -> bool {
                     use crate::selector::PseudoClass::*;
                     match p {
-                        Hover | Active | Focus | FocusVisible | FocusWithin | Checked => true,
+                        Hover | Active | Focus | FocusVisible | FocusWithin | Checked | Open | PopoverOpen | Modal => true,
                         Not(l) | Is(l) | Where(l) => l.iter().any(|s| s.compounds.iter().any(|c| c.pseudos.iter().any(has))),
                         Has(h) => h.iter().any(|x| x.selector.compounds.iter().any(|c| c.pseudos.iter().any(has))),
                         _ => false,
@@ -229,6 +239,7 @@ impl RuleSet {
             }
             self.has_before |= sel.pseudo_element == Some(PseudoElement::Before);
             self.has_after |= sel.pseudo_element == Some(PseudoElement::After);
+            self.has_backdrop |= sel.pseudo_element == Some(PseudoElement::Backdrop);
             let idx = self.rules.len() as u32;
             let subject = sel.compounds.last().unwrap();
             if let Some(id) = &subject.id {
@@ -247,6 +258,7 @@ impl RuleSet {
                 order: self.next_order,
                 layer,
                 container: container.cloned(),
+                starting_style,
             });
             self.next_order += 1;
         }
@@ -262,8 +274,11 @@ impl RuleSet {
 
     /// Rules matching `el` (for `pseudo`, the originating element of that pseudo-element), sorted by
     /// ascending cascade precedence: (origin, specificity, source order).
-    fn matching<E: SelectorElement>(&self, el: &E, pseudo: Option<PseudoElement>, sc: &StyleContext) -> Vec<&IndexedRule> {
-        if (pseudo == Some(PseudoElement::Before) && !self.has_before) || (pseudo == Some(PseudoElement::After) && !self.has_after) {
+    fn matching<E: SelectorElement>(&self, el: &E, pseudo: Option<PseudoElement>, sc: &StyleContext, include_starting: bool) -> Vec<&IndexedRule> {
+        if (pseudo == Some(PseudoElement::Before) && !self.has_before)
+            || (pseudo == Some(PseudoElement::After) && !self.has_after)
+            || (pseudo == Some(PseudoElement::Backdrop) && !self.has_backdrop)
+        {
             return Vec::new();
         }
         let mut candidates: Vec<u32> = Vec::new();
@@ -297,6 +312,9 @@ impl RuleSet {
             .into_iter()
             .map(|i| &self.rules[i as usize])
             .filter(|r| {
+                if r.starting_style && !include_starting {
+                    return false;
+                }
                 let base = match pseudo {
                     None => r.selector.matches(el),
                     Some(p) => r.selector.pseudo_element == Some(p) && r.selector.matches_subject(el),
@@ -397,7 +415,28 @@ pub fn compute_style<E: SelectorElement>(
 ) -> ComputedStyle {
     let scoped = scope(el, sc, pseudo);
     let sc = scoped.as_ref().unwrap_or(sc);
-    cascade(el, rules, &rules.matching(el, pseudo, sc), inline, parent, sc, pseudo, &Cell::new(false))
+    cascade(el, rules, &rules.matching(el, pseudo, sc, false), inline, parent, sc, pseudo, &Cell::new(false))
+}
+
+/// Compute the `@starting-style` before-change style for an element entering rendering.
+/// Returns `None` if no `@starting-style` rule matches `el`.
+pub fn compute_starting_style<E: SelectorElement>(
+    el: &E,
+    rules: &RuleSet,
+    inline: &[Declaration],
+    parent: Option<&ComputedStyle>,
+    sc: &StyleContext,
+) -> Option<ComputedStyle> {
+    if !rules.has_starting_style {
+        return None;
+    }
+    let scoped = scope(el, sc, None);
+    let sc = scoped.as_ref().unwrap_or(sc);
+    let matched = rules.matching(el, None, sc, true);
+    if !matched.iter().any(|r| r.starting_style) {
+        return None;
+    }
+    Some(cascade(el, rules, &matched, inline, parent, sc, None, &Cell::new(false)))
 }
 
 fn scope<E: SelectorElement>(el: &E, sc: &StyleContext, pseudo: Option<PseudoElement>) -> Option<StyleContext> {
@@ -447,7 +486,7 @@ pub fn compute_style_shared<E: SelectorElement>(
 ) -> Option<Arc<ComputedStyle>> {
     let scoped = scope(el, sc, pseudo);
     let sc = scoped.as_ref().unwrap_or(sc);
-    let matched = rules.matching(el, pseudo, sc);
+    let matched = rules.matching(el, pseudo, sc, false);
     if pseudo.is_some() && matched.is_empty() {
         return None;
     }

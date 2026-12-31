@@ -26,6 +26,75 @@ pub struct ActiveAnimation {
     pub start: f64,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WebAnimPlayState {
+    Running,
+    Paused,
+    Finished,
+    Idle,
+}
+
+impl WebAnimPlayState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WebAnimPlayState::Running => "running",
+            WebAnimPlayState::Paused => "paused",
+            WebAnimPlayState::Finished => "finished",
+            WebAnimPlayState::Idle => "idle",
+        }
+    }
+}
+
+/// Script-driven Web Animations API (`element.animate(...)`) instance.
+#[derive(Clone)]
+pub struct WebAnimation {
+    pub id: u64,
+    pub node: NodeId,
+    pub keyframes: Arc<rendrix_css::parser::Keyframes>,
+    pub spec: rendrix_css::AnimationSpec,
+    /// Local timeline time in seconds at `last_tick`.
+    pub current_time: f64,
+    /// Engine timestamp when `current_time` was last anchored.
+    pub last_tick: f64,
+    pub playback_rate: f64,
+    pub state: WebAnimPlayState,
+    pub finished_emitted: bool,
+}
+
+impl WebAnimation {
+    pub fn total_duration(&self) -> f64 {
+        if self.spec.iterations.is_infinite() {
+            f64::INFINITY
+        } else {
+            self.spec.delay as f64 + (self.spec.duration.max(0.0) as f64) * (self.spec.iterations.max(0.0) as f64)
+        }
+    }
+
+    pub fn time_at(&self, now: f64) -> f64 {
+        if self.state == WebAnimPlayState::Running {
+            self.current_time + (now - self.last_tick) * self.playback_rate
+        } else {
+            self.current_time
+        }
+    }
+
+    pub fn has_layout_props(&self) -> bool {
+        self.keyframes
+            .frames
+            .iter()
+            .flat_map(|(_, ds)| ds.iter())
+            .any(|d| d.name.starts_with("--") || ComputedStyle::decl_affects_layout(&d.name))
+    }
+
+    pub fn holds_after_finish(&self) -> bool {
+        if self.playback_rate < 0.0 {
+            matches!(self.spec.fill, rendrix_css::FillMode::Backwards | rendrix_css::FillMode::Both)
+        } else {
+            matches!(self.spec.fill, rendrix_css::FillMode::Forwards | rendrix_css::FillMode::Both)
+        }
+    }
+}
+
 /// Elements a restyle must cover before other threads help, so that small updates do not pay for
 /// wakeups. Provisional: not yet tuned with `examples/pipeline_bench.rs`.
 const PARALLEL_STYLE_MIN: usize = 512;
@@ -36,6 +105,7 @@ struct StyleView<'a> {
     rules: &'a RuleSet,
     styles: &'a [Option<Arc<ComputedStyle>>],
     pseudo: &'a std::collections::HashMap<(NodeId, bool), Arc<ComputedStyle>>,
+    backdrop_styles: &'a std::collections::HashMap<NodeId, Arc<ComputedStyle>>,
     sc: &'a StyleContext,
     shallow: bool,
 }
@@ -51,6 +121,10 @@ struct Restyled {
     /// `::before` and `::after`, where they differ from the stored ones.
     before: Option<Option<Arc<ComputedStyle>>>,
     after: Option<Option<Arc<ComputedStyle>>>,
+    /// `::backdrop` for modal top-layer elements, where it differs from the stored one.
+    backdrop: Option<Option<Arc<ComputedStyle>>>,
+    /// `@starting-style` snapshot when an element appears (first style or display:none -> visible).
+    starting: Option<Arc<ComputedStyle>>,
 }
 
 impl StyleView<'_> {
@@ -69,15 +143,32 @@ impl StyleView<'_> {
                 };
                 let before = pseudo(PseudoElement::Before, true, cache);
                 let after = pseudo(PseudoElement::After, false, cache);
+                let backdrop = if self.rules.has_backdrop && self.doc.is_modal(id) {
+                    let fresh = compute_style_shared(&el, self.rules, &[], Some(&new), self.sc, Some(PseudoElement::Backdrop), cache);
+                    (fresh.as_deref() != self.backdrop_styles.get(&id).map(|s| &**s)).then_some(fresh)
+                } else if self.backdrop_styles.contains_key(&id) {
+                    Some(None)
+                } else {
+                    None
+                };
                 let old = self.styles.get(id as usize).and_then(|s| s.as_ref());
+                let starting = if self.rules.has_starting_style
+                    && new.display != rendrix_css::Display::None
+                    && !new.transitions.is_empty()
+                    && old.is_none_or(|o| o.display == rendrix_css::Display::None)
+                {
+                    rendrix_css::compute_starting_style(&el, self.rules, &data.inline_style, parent.map(|p| &**p), self.sc).map(Arc::new)
+                } else {
+                    None
+                };
                 let changed = !old.is_some_and(|o| Arc::ptr_eq(o, &new) || **o == *new);
                 let layout = changed && !old.is_some_and(|o| o.layout_eq(&new));
                 // Keep the old object when nothing changed so cached comparisons stay cheap.
                 let style = if changed { new } else { old.cloned().unwrap_or(new) };
-                let skip = |k: NodeId| self.shallow && !changed && self.styles.get(k as usize).is_some_and(|s| s.is_some());
+                let skip = |k: NodeId| self.shallow && !changed && backdrop.is_none() && self.styles.get(k as usize).is_some_and(|s| s.is_some());
                 let element = |k: NodeId| matches!(self.doc.node(k).kind, NodeKind::Element(_));
                 next.extend(self.doc.children(id).filter(|k| element(*k) && !skip(*k)).map(|k| (k, Some(style.clone()))));
-                done.push(Restyled { id, style, changed, layout, before, after });
+                done.push(Restyled { id, style, changed, layout, before, after, backdrop, starting });
             }
             _ => {}
         }
@@ -236,6 +327,7 @@ impl Engine {
                 Rule::Supports(c, rs) => Rule::Supports(c, rs.into_iter().map(|r| rebase_rule(r, base)).collect()),
                 Rule::Layer(n, rs) => Rule::Layer(n, rs.into_iter().map(|r| rebase_rule(r, base)).collect()),
                 Rule::Container(n, q, rs) => Rule::Container(n, q, rs.into_iter().map(|r| rebase_rule(r, base)).collect()),
+                Rule::StartingStyle(rs) => Rule::StartingStyle(rs.into_iter().map(|r| rebase_rule(r, base)).collect()),
                 Rule::Keyframes(mut k) => {
                     k.frames = k.frames.into_iter().map(|(o, d)| (o, fix(d))).collect();
                     Rule::Keyframes(k)
@@ -385,7 +477,7 @@ impl Engine {
     /// thread in an order that does not depend on how the work was split. An element needs only its
     /// parent's style, so disjoint subtrees are independent and large ones are computed in parallel.
     fn restyle_subtree(&mut self, start: NodeId, parent_style: Option<Arc<ComputedStyle>>, sc: &StyleContext, shallow: bool) {
-        let view = StyleView { doc: &self.doc, rules: &self.rules, styles: &self.styles, pseudo: &self.pseudo, sc, shallow };
+        let view = StyleView { doc: &self.doc, rules: &self.rules, styles: &self.styles, pseudo: &self.pseudo, backdrop_styles: &self.backdrop_styles, sc, shallow };
         let mut done = Vec::new();
         let mut cache = StyleCache::default();
         let mut front = vec![(start, parent_style)];
@@ -445,6 +537,17 @@ impl Engine {
                 };
                 self.retire_style_features(prev.as_deref());
             }
+            if let Some(fresh_bd) = r.backdrop {
+                self.style_changed = true;
+                match fresh_bd {
+                    Some(s) => {
+                        self.backdrop_styles.insert(r.id, s);
+                    }
+                    None => {
+                        self.backdrop_styles.remove(&r.id);
+                    }
+                }
+            }
             let slot = r.id as usize;
             let old = if r.changed { self.styles[slot].replace(r.style.clone()) } else { self.styles[slot].clone() };
             if r.changed {
@@ -453,7 +556,8 @@ impl Engine {
                 self.retire_style_features(old.as_deref());
                 self.count_style_features(&r.style);
             }
-            self.update_motion(r.id, old.as_ref(), &r.style);
+            let motion_old = r.starting.as_ref().or(old.as_ref());
+            self.update_motion(r.id, motion_old, &r.style);
         }
     }
 
@@ -519,20 +623,41 @@ impl Engine {
         }
     }
 
-    /// The style as displayed at time `now` (base style plus transitions and animations).
+    pub(crate) fn has_web_anim(&self, id: NodeId) -> bool {
+        self.web_anims.iter().any(|w| w.node == id && w.state != WebAnimPlayState::Idle)
+    }
+
+    /// The style as displayed at time `now` (base style plus transitions, CSS animations, and WAAPI).
     pub(crate) fn effective_from(&self, id: NodeId, base: &Arc<ComputedStyle>, now: f64) -> Arc<ComputedStyle> {
-        let Some(state) = self.anim.get(&id) else { return base.clone() };
+        let state = self.anim.get(&id);
+        let has_wa = self.has_web_anim(id);
+        if state.is_none() && !has_wa {
+            return base.clone();
+        }
         let parent_style = self.doc.parent(id).and_then(|p| self.styles.get(p as usize).cloned().flatten());
         let default_parent = ComputedStyle::default();
         let sc = self.motion_context(id);
         // Animated custom properties (`@keyframes { to { --angle: 360deg } }`) re-cascade the
         // element with the sampled values, so every property using `var(--angle)` follows.
         let mut overrides: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
-        for a in &state.animations {
-            let (Some(kf), Some(spec)) = (self.rules.keyframes.get(&a.name), base.animations.get(a.spec_index)) else { continue };
-            let Some((spec, elapsed)) = self.animation_time(id, base, spec, a.spec_index, (now - a.start) as f32) else { continue };
-            if let Some(m) = rendrix_css::animation::sample_custom_properties(base, kf, &spec, elapsed, &self.rules.properties, &sc) {
-                overrides.extend(m);
+        if let Some(state) = state {
+            for a in &state.animations {
+                let (Some(kf), Some(spec)) = (self.rules.keyframes.get(&a.name), base.animations.get(a.spec_index)) else { continue };
+                let Some((spec, elapsed)) = self.animation_time(id, base, spec, a.spec_index, (now - a.start) as f32) else { continue };
+                if let Some(m) = rendrix_css::animation::sample_custom_properties(base, kf, &spec, elapsed, &self.rules.properties, &sc) {
+                    overrides.extend(m);
+                }
+            }
+        }
+        if has_wa {
+            for wa in &self.web_anims {
+                if wa.node != id || wa.state == WebAnimPlayState::Idle {
+                    continue;
+                }
+                let elapsed = wa.time_at(now) as f32;
+                if let Some(m) = rendrix_css::animation::sample_custom_properties(base, &wa.keyframes, &wa.spec, elapsed, &self.rules.properties, &sc) {
+                    overrides.extend(m);
+                }
             }
         }
         let recomputed;
@@ -545,12 +670,29 @@ impl Engine {
             recomputed = Arc::new(compute_style(&ElRef::new(&self.doc, id), &self.rules, &inline, parent_style.as_deref(), &sc2, None));
             &recomputed
         };
-        let animations = state.animations.iter().filter_map(|a| {
-            let (kf, spec) = (self.rules.keyframes.get(&a.name)?, base.animations.get(a.spec_index)?);
-            let (spec, elapsed) = self.animation_time(id, base, spec, a.spec_index, (now - a.start) as f32)?;
-            Some((&**kf, spec, elapsed))
-        });
-        Arc::new(sample_motion(base, parent_style.as_deref().unwrap_or(&default_parent), &sc, &state.transitions, animations, now))
+        let parent_ref = parent_style.as_deref().unwrap_or(&default_parent);
+        let mut out = if let Some(state) = state {
+            let animations = state.animations.iter().filter_map(|a| {
+                let (kf, spec) = (self.rules.keyframes.get(&a.name)?, base.animations.get(a.spec_index)?);
+                let (spec, elapsed) = self.animation_time(id, base, spec, a.spec_index, (now - a.start) as f32)?;
+                Some((&**kf, spec, elapsed))
+            });
+            sample_motion(base, parent_ref, &sc, &state.transitions, animations, now)
+        } else {
+            (**base).clone()
+        };
+        if has_wa {
+            for wa in &self.web_anims {
+                if wa.node != id || wa.state == WebAnimPlayState::Idle {
+                    continue;
+                }
+                let elapsed = wa.time_at(now) as f32;
+                if let Some(sample) = sample_animation(&out, parent_ref, &wa.keyframes, &wa.spec, elapsed, &sc) {
+                    out = sample.style;
+                }
+            }
+        }
+        Arc::new(out)
     }
 
     /// What values in an element's keyframes are computed against.
@@ -606,26 +748,62 @@ impl Engine {
         for id in done_nodes {
             self.anim.remove(&id);
         }
+        // Tick script-driven WAAPI animations.
+        let events = &mut self.web_anim_events;
+        self.web_anims.retain_mut(|wa| {
+            if wa.state != WebAnimPlayState::Running {
+                return wa.state != WebAnimPlayState::Idle;
+            }
+            let total = wa.total_duration();
+            let t = wa.time_at(now);
+            let done = if wa.playback_rate > 0.0 {
+                total.is_finite() && t >= total
+            } else if wa.playback_rate < 0.0 {
+                t <= 0.0
+            } else {
+                false
+            };
+            if done {
+                wa.current_time = if wa.playback_rate >= 0.0 { total } else { 0.0 };
+                wa.last_tick = now;
+                wa.state = WebAnimPlayState::Finished;
+                if !wa.finished_emitted {
+                    wa.finished_emitted = true;
+                    events.push((wa.id, "finish"));
+                }
+                if !ended.contains(&wa.node) {
+                    ended.push(wa.node);
+                }
+                layout |= wa.has_layout_props();
+                wa.holds_after_finish()
+            } else {
+                true
+            }
+        });
         (ended, layout)
     }
 
     /// Whether any transition or animation still changes something. One that only holds its last
     /// keyframe (`animation-fill-mode: forwards`) does not, so the page can rest.
     pub(crate) fn motion_running(&self) -> bool {
-        self.anim.iter().any(|(id, st)| {
-            let base = self.styles.get(*id as usize).and_then(|s| s.as_ref());
-            !st.transitions.is_empty()
-                || st.animations.iter().any(|a| {
-                    let spec = base.and_then(|b| b.animations.get(a.spec_index));
-                    !a.finished && !spec.is_some_and(|s| s.duration <= 0.0 && self.now - a.start > s.delay as f64)
-                })
-        })
+        self.web_anims.iter().any(|w| w.state == WebAnimPlayState::Running && w.playback_rate != 0.0)
+            || self.anim.iter().any(|(id, st)| {
+                let base = self.styles.get(*id as usize).and_then(|s| s.as_ref());
+                !st.transitions.is_empty()
+                    || st.animations.iter().any(|a| {
+                        let spec = base.and_then(|b| b.animations.get(a.spec_index));
+                        !a.finished && !spec.is_some_and(|s| s.duration <= 0.0 && self.now - a.start > s.delay as f64)
+                    })
+            })
     }
 
     /// True when any currently-running transition or keyframe animation can
     /// change box geometry. Paint-only motion (opacity, colours, transforms, …)
     /// returns false so frames repaint without a Taffy re-solve.
     pub(crate) fn anim_needs_layout(&self) -> bool {
+        if self.web_anims.iter().any(|w| w.state == WebAnimPlayState::Running && w.has_layout_props()) {
+            return true;
+        }
         for (id, st) in &self.anim {
             for t in &st.transitions {
                 if ComputedStyle::is_layout_prop(t.prop) {
@@ -679,6 +857,11 @@ impl Engine {
     /// effective styles, but Taffy can be skipped.
     pub(crate) fn anim_paint_ids(&self) -> Vec<NodeId> {
         let mut out = Vec::new();
+        for wa in &self.web_anims {
+            if wa.state != WebAnimPlayState::Idle && !wa.has_layout_props() && !out.contains(&wa.node) {
+                out.push(wa.node);
+            }
+        }
         for (id, st) in &self.anim {
             if st.transitions.is_empty() && st.animations.is_empty() {
                 continue;
@@ -725,7 +908,7 @@ impl Engine {
                     }
                 }
             }
-            if !needs_layout {
+            if !needs_layout && !out.contains(id) {
                 out.push(*id);
             }
         }
@@ -736,13 +919,19 @@ impl Engine {
     /// Their effective styles are sampled per frame, so the incremental box patcher must
     /// rebuild their units even when the DOM itself did not change.
     pub(crate) fn anim_ids(&self) -> Vec<NodeId> {
-        self.anim.keys().copied().collect()
+        let mut out: Vec<NodeId> = self.anim.keys().copied().collect();
+        for wa in &self.web_anims {
+            if wa.state != WebAnimPlayState::Idle && !out.contains(&wa.node) {
+                out.push(wa.node);
+            }
+        }
+        out
     }
 
     /// Effective style of an element at the engine's current time.
     pub fn style_of(&self, id: NodeId) -> Option<Arc<ComputedStyle>> {
         let base = self.styles.get(id as usize)?.as_ref()?;
-        if self.anim.contains_key(&id) {
+        if self.anim.contains_key(&id) || self.has_web_anim(id) {
             Some(self.effective_from(id, base, self.now))
         } else {
             Some(base.clone())
@@ -751,6 +940,10 @@ impl Engine {
 
     pub fn pseudo_style_of(&self, id: NodeId, before: bool) -> Option<Arc<ComputedStyle>> {
         self.pseudo.get(&(id, before)).cloned()
+    }
+
+    pub fn backdrop_style_of(&self, id: NodeId) -> Option<Arc<ComputedStyle>> {
+        self.backdrop_styles.get(&id).cloned()
     }
 
     pub(crate) fn doc_capacity(&self) -> usize {

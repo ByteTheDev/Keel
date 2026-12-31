@@ -23,6 +23,7 @@ struct Inst {
     uv: vec4<f32>,
     extra: vec4<f32>,  // angle, nstops, clip_radius, pad
     clip_info: vec4<f32>, // clip_kind (0 rect / 1 ellipse), grayscale, brightness, gradient flags
+    shape: vec4<f32>,  // x = corner_shape - 1.0 (0 = round, 1 = squircle, -1 = bevel, -2 = scoop)
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -55,15 +56,54 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     return o;
 }
 
-fn sd_rrect(p: vec2<f32>, half: vec2<f32>, r: vec4<f32>) -> f32 {
+fn sd_rrect(p: vec2<f32>, half: vec2<f32>, r: vec4<f32>, k_off: f32) -> f32 {
     var rr: f32;
     if (p.x < 0.0) {
         if (p.y < 0.0) { rr = r.x; } else { rr = r.w; }
     } else {
         if (p.y < 0.0) { rr = r.y; } else { rr = r.z; }
     }
+    rr = min(rr, min(half.x, half.y));
     let q = abs(p) - half + vec2<f32>(rr);
-    return min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0))) - rr;
+    if (rr <= 1e-4 || abs(k_off) < 1e-3) {
+        return min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0))) - rr;
+    }
+    if (q.x <= 0.0 || q.y <= 0.0) {
+        return max(q.x, q.y) - rr;
+    }
+    let k = 1.0 + k_off;
+    if (k >= 50.0) {
+        return max(q.x, q.y) - rr;
+    }
+    if (k <= -50.0) {
+        return min(q.x, q.y);
+    }
+    let u = q / rr;
+    if (k >= 0.0) {
+        let exp_p = pow(2.0, clamp(k, 0.0, 6.0));
+        let lp = pow(pow(u.x, exp_p) + pow(u.y, exp_p), 1.0 / exp_p);
+        let gx = pow(max(u.x, 1e-5), exp_p - 1.0);
+        let gy = pow(max(u.y, 1e-5), exp_p - 1.0);
+        let grad = max(length(vec2<f32>(gx, gy)) * pow(max(lp, 1e-5), 1.0 - exp_p), 0.5);
+        return (lp - 1.0) * rr / grad;
+    } else {
+        let exp_p = pow(2.0, clamp(-k, 0.0, 6.0));
+        let v = max(vec2<f32>(1.0) - u, vec2<f32>(0.0));
+        let lp = pow(pow(v.x, exp_p) + pow(v.y, exp_p), 1.0 / exp_p);
+        let gx = pow(max(v.x, 1e-5), exp_p - 1.0);
+        let gy = pow(max(v.y, 1e-5), exp_p - 1.0);
+        let grad = max(length(vec2<f32>(gx, gy)) * pow(max(lp, 1e-5), 1.0 - exp_p), 0.5);
+        return (1.0 - lp) * rr / grad;
+    }
+}
+
+// Abramowitz & Stegun 7.1.27 Gaussian error function approximation (max error < 5e-4).
+fn approx_erf(x: f32) -> f32 {
+    let s = sign(x);
+    let a = abs(x);
+    let t = 1.0 + (0.278393 + (0.230389 + (0.000972 + 0.078108 * a) * a) * a) * a;
+    let t2 = t * t;
+    return s - s / (t2 * t2);
 }
 
 fn coverage(d: f32, aa: f32) -> f32 {
@@ -158,17 +198,18 @@ fn fs_main(v: VOut) -> @location(0) vec4<f32> {
         clip_cov = clamp(0.5 - (length(q) - 1.0) * min(er.x, er.y), 0.0, 1.0);
     } else {
         let ch = inst.clip.zw * 0.5;
-        let cd = sd_rrect(v.pos.xy - (inst.clip.xy + ch), ch, vec4<f32>(inst.extra.z));
+        let cd = sd_rrect(v.pos.xy - (inst.clip.xy + ch), ch, vec4<f32>(inst.extra.z), 0.0);
         clip_cov = clamp(0.5 - cd, 0.0, 1.0);
     }
 
     let center = inst.rect.xy + inst.rect.zw * 0.5;
     let half = inst.rect.zw * 0.5;
+    let k_off = inst.shape.x;
     var out = vec4<f32>(0.0);
 
     if (kind == 0u) {
         // Rounded rect: fill (solid or gradient) plus optional border.
-        let d_outer = sd_rrect(p - center, half, inst.radii);
+        let d_outer = sd_rrect(p - center, half, inst.radii, k_off);
         let cov_outer = coverage(d_outer, aa);
         var fill = premul(inst.c0);
         if (inst.xf1.w > 0.5) { fill = gradient(inst, p); }
@@ -178,7 +219,7 @@ fn fs_main(v: VOut) -> @location(0) vec4<f32> {
             let ioff = vec2<f32>((bw.w - bw.y) * 0.5, (bw.x - bw.z) * 0.5);
             let shrink = vec4<f32>(
                 (bw.x + bw.w) * 0.5, (bw.x + bw.y) * 0.5, (bw.z + bw.y) * 0.5, (bw.z + bw.w) * 0.5);
-            let d_inner = sd_rrect(p - center - ioff, ihalf, max(inst.radii - shrink, vec4<f32>(0.0)));
+            let d_inner = sd_rrect(p - center - ioff, ihalf, max(inst.radii - shrink, vec4<f32>(0.0)), k_off);
             let cov_inner = coverage(d_inner, aa);
             let d = p - center;
             // Distance past each side's inner edge. At a corner two weights are
@@ -217,6 +258,13 @@ fn fs_main(v: VOut) -> @location(0) vec4<f32> {
                 let phase = fract(tang / period);
                 let e = clamp(aa / period, 0.0, 0.2);
                 dash = 1.0 - smoothstep(0.2 - e, 0.2 + e, abs(phase - 0.5));
+            } else if (bsty > 2.5 && bwid >= 2.5) {
+                // Double: outer third stroke, transparent gap, inner third stroke.
+                let frac = clamp(-d_outer / max(bwid, 1e-3), 0.0, 1.0);
+                let e = clamp(aa / max(bwid, 1e-3), 0.0, 0.15);
+                let outer_band = 1.0 - smoothstep(0.33 - e, 0.33 + e, frac);
+                let inner_band = smoothstep(0.67 - e, 0.67 + e, frac);
+                dash = clamp(outer_band + inner_band, 0.0, 1.0);
             }
             let border_cov = (1.0 - cov_inner) * dash;
             out = (fill * (1.0 - border_cov) + bcol * border_cov) * cov_outer;
@@ -224,20 +272,18 @@ fn fs_main(v: VOut) -> @location(0) vec4<f32> {
             out = fill * cov_outer;
         }
     } else if (kind == 1u) {
-        // Outer box shadow: soft falloff around the (offset, spread) rounded rect.
-        let d = sd_rrect(p - center, half, inst.radii);
-        let blur = max(inst.extra.x, 0.001);
-        var t = clamp(0.5 - d / blur, 0.0, 1.0);
-        t = t * t * (3.0 - 2.0 * t);
+        // Outer box shadow: true analytical Gaussian falloff around the rounded SDF.
+        let d = sd_rrect(p - center, half, inst.radii, k_off);
+        let sigma = max(inst.extra.x * 0.5, aa * 0.5);
+        let t = clamp(0.5 - 0.5 * approx_erf(d / (sigma * 1.41421356)), 0.0, 1.0);
         out = premul(inst.c0) * t;
     } else if (kind == 2u) {
-        // Inset shadow: darkness inside the box, outside the offset "hole".
-        let d_box = sd_rrect(p - center, half, inst.radii);
+        // Inset shadow: true analytical Gaussian falloff inside the box, outside the offset hole.
+        let d_box = sd_rrect(p - center, half, inst.radii, k_off);
         let hc = inst.border.xy + inst.border.zw * 0.5;
-        let d_hole = sd_rrect(p - hc, inst.border.zw * 0.5, inst.bcolor);
-        let blur = max(inst.extra.x, 0.001);
-        var t = clamp(0.5 + d_hole / blur, 0.0, 1.0);
-        t = t * t * (3.0 - 2.0 * t);
+        let d_hole = sd_rrect(p - hc, inst.border.zw * 0.5, inst.bcolor, k_off);
+        let sigma = max(inst.extra.x * 0.5, aa * 0.5);
+        let t = clamp(0.5 + 0.5 * approx_erf(d_hole / (sigma * 1.41421356)), 0.0, 1.0);
         out = premul(inst.c0) * t * coverage(d_box, aa);
     } else if (kind == 3u) {
         // Mask glyph: atlas holds premultiplied white; tint with the text color.
@@ -245,7 +291,7 @@ fn fs_main(v: VOut) -> @location(0) vec4<f32> {
         out = premul(inst.c0) * texel.a * inside;
     } else {
         // Image or colour glyph: premultiplied texel, rounded-rect masked, modulated by opacity.
-        let d = sd_rrect(p - center, half, inst.radii);
+        let d = sd_rrect(p - center, half, inst.radii, k_off);
         out = vec4<f32>(texel.rgb, max(texel.a, inst.extra.y)) * inst.c0.a * coverage(d, aa);
     }
     // Pointwise `filter` factors (exact for brightness/grayscale; blur is expanded into

@@ -187,3 +187,39 @@ fn metal_is_shaded_by_the_environment_instead_of_reading_black() {
     };
     assert!(peak(&smooth_img) > peak(&rough_img) * 1.15, "a rough surface must have a wider dimmer highlight: smooth {:.1}, rough {:.1}", peak(&smooth_img), peak(&rough_img));
 }
+
+#[test]
+fn procedural_geometries_aces_studio_ibl_and_raycast_picking_work() {
+    let desc = r#"{
+        "camera": { "fovY": 40, "position": [0, 0, 5.2], "lookAt": [0, 0, 0] },
+        "background": [0.02, 0.03, 0.06, 1],
+        "environment": "studio",
+        "envIntensity": 1.2,
+        "tonemap": "aces",
+        "meshes": [
+            {
+                "name": "hero-knot",
+                "geo": { "kind": "torusKnot", "radius": 0.9, "tube": 0.25, "p": 2, "q": 3 },
+                "material": { "color": [0.85, 0.9, 0.98, 1], "metal": 0.92, "rough": 0.14, "clearcoat": 1.0, "clearcoatRoughness": 0.05, "rimColor": [0.3, 0.8, 1.0], "rimPower": 2.5 },
+                "transform": { "pos": [0, 0, 0], "rotEulerDeg": [20, 30, 0], "scale": 1 }
+            }
+        ],
+        "lights": [ { "kind": "dir", "dir": [0.5, 0.8, 0.6], "intensity": 1.4 } ]
+    }"#;
+    let scene = rendrix_gfx::scene3d::Scene::from_json(desc).expect("parse torusKnot ACES scene");
+    // Ray through the knot strand (the dead center is the torus knot's open hole).
+    let hit = (0..11)
+        .filter_map(|i| scene.pick(0.25 + i as f32 * 0.05, 0.5, W as f32, H as f32))
+        .next()
+        .expect("scanline ray hits torusKnot");
+    assert_eq!(hit.mesh_index, 0);
+    assert_eq!(hit.name.as_deref(), Some("hero-knot"));
+    assert!(scene.pick(0.02, 0.02, W as f32, H as f32).is_none(), "corner ray misses");
+
+    let Some((img, _, _)) = render(desc, W, H) else {
+        eprintln!("no GPU adapter, skipping");
+        return;
+    };
+    let lit_pixels = img.chunks_exact(4).filter(|p| luma([p[0], p[1], p[2], 255]) > 45.0).count();
+    assert!(lit_pixels > 2500, "ACES studio IBL torusKnot should render prominently, got {lit_pixels} lit pixels");
+}

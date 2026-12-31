@@ -491,6 +491,87 @@ hr, .divider { border: 0; height: var(--border-width); background: var(--border)
 /* ---------------------------------------------------------------- utility surfaces */
 
 .glass { background: color-mix(in oklab, var(--surface) 62%, transparent); backdrop-filter: blur(18px) saturate(160%); border: var(--border-width) solid color-mix(in oklab, var(--border) 70%, transparent); }
+.squircle { corner-shape: squircle; }
+.bevel { corner-shape: bevel; }
+.scoop { corner-shape: scoop; }
+.card-squircle {
+  background: var(--card-bg, var(--surface));
+  border: var(--border-width) solid var(--card-border, var(--border));
+  border-radius: 22px;
+  corner-shape: squircle;
+  box-shadow: var(--card-shadow, var(--shadow-sm));
+  padding: var(--space-5);
+}
+
+/* Native top-layer <dialog> & [popover] with @starting-style spring entrances */
+dialog.modal {
+  width: 460px;
+  max-width: calc(100% - 48px);
+  padding: var(--space-6);
+  border-radius: 24px;
+  corner-shape: squircle;
+  border: var(--border-width) solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-lg);
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  transition: opacity 260ms ease-out, transform 420ms spring(snappy);
+}
+@starting-style {
+  dialog.modal[open] {
+    opacity: 0;
+    transform: translateY(16px) scale(0.95);
+  }
+}
+dialog.modal::backdrop {
+  background: rgba(6, 10, 20, 0.58);
+  backdrop-filter: blur(14px);
+}
+
+[popover].popover-panel {
+  padding: var(--space-4);
+  border-radius: 18px;
+  corner-shape: squircle;
+  border: var(--border-width) solid var(--border-strong);
+  background: color-mix(in oklab, var(--surface) 88%, transparent);
+  backdrop-filter: blur(20px) saturate(160%);
+  color: var(--text);
+  box-shadow: var(--shadow-lg);
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  transition: opacity 200ms ease-out, transform 360ms spring(snappy);
+}
+@starting-style {
+  [popover].popover-panel:popover-open {
+    opacity: 0;
+    transform: translateY(8px) scale(0.96);
+  }
+}
+
+/* Native interactive <details> accordion */
+details.accordion {
+  border: var(--border-width) solid var(--border);
+  border-radius: var(--radius-lg);
+  corner-shape: squircle;
+  background: var(--surface);
+  overflow: hidden;
+}
+details.accordion > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--space-3) var(--space-4);
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+}
+details.accordion > summary:hover { background: var(--surface-2); }
+details.accordion > .accordion-body {
+  padding: 0 var(--space-4) var(--space-4);
+  color: var(--text-2);
+  font-size: var(--text-sm);
+}
+
 .hairline-top { border-top: var(--border-width) solid var(--border); }
 .hairline-bottom { border-bottom: var(--border-width) solid var(--border); }
 .rounded { border-radius: var(--radius); }

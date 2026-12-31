@@ -438,6 +438,8 @@ export interface RendrixShaderOptions<U extends Record<string, RendrixUniform>, 
   animate?: boolean;
   /** CSS pixels around the border box that the shader may also draw on. Default 0. */
   margin?: number;
+  /** Blur sigma (CSS px) for `sampleBackdropBlur(uv)` when the shader reads it. Default 0. */
+  backdropBlur?: number;
 }
 /** One element drawn through a shader. */
 export interface RendrixShaderEffect<U extends Record<string, RendrixUniform>, T extends string> {
@@ -490,9 +492,22 @@ export const gfx: {
     uniforms?: U;
     textures?: readonly T[] | Record<T, RendrixShaderTexture | null>;
     animate?: boolean;
+    margin?: number;
+    backdropBlur?: number;
     label?: string;
   }): RendrixShader<U, T>;
   createCompute(descriptor: { code: string; entryPoint?: string; constants?: Record<string, number>; label?: string }): RendrixCompute;
+  /** Studio-grade built-in GPU element shader presets. */
+  readonly presets: {
+    liquidGlass(opts?: { blur?: number; tint?: string | readonly number[]; accent?: string | readonly number[]; refraction?: number; dispersion?: number; bevel?: number; vibrancy?: number; specular?: number; pointerRadius?: number }): RendrixShader<Record<string, RendrixUniform>>;
+    holographic(opts?: { intensity?: number; speed?: number; scale?: number; sparkle?: number }): RendrixShader<Record<string, RendrixUniform>>;
+    spotlight(opts?: { color?: string | readonly number[]; radius?: number; intensity?: number; borderBoost?: number }): RendrixShader<Record<string, RendrixUniform>>;
+    aurora(opts?: { colorA?: string | readonly number[]; colorB?: string | readonly number[]; colorC?: string | readonly number[]; speed?: number; intensity?: number }): RendrixShader<Record<string, RendrixUniform>>;
+    meshGradient(opts?: { color1?: string | readonly number[]; color2?: string | readonly number[]; color3?: string | readonly number[]; color4?: string | readonly number[]; speed?: number; grain?: number }): RendrixShader<Record<string, RendrixUniform>>;
+    chromaticRipple(opts?: { amplitude?: number; frequency?: number; speed?: number; aberration?: number }): RendrixShader<Record<string, RendrixUniform>>;
+    neonBloom(opts?: { color?: string | readonly number[]; intensity?: number; spread?: number; margin?: number }): RendrixShader<Record<string, RendrixUniform>>;
+    crt(opts?: { curvature?: number; scanline?: number; aberration?: number; vignette?: number }): RendrixShader<Record<string, RendrixUniform>>;
+  };
   stats(): RendrixGraphicsStats;
   /** Bytes WebGPU and `gfx` may hold in this session; more fails with an out-of-memory error. */
   memoryBudget: number;
@@ -547,8 +562,34 @@ export interface RendrixSceneCamera {
 }
 
 export interface RendrixSceneGeo {
-  kind: "box" | "cube" | "plane" | "quad" | "sphere" | "ball" | "tris" | "triangles";
+  kind:
+    | "box"
+    | "cube"
+    | "plane"
+    | "quad"
+    | "sphere"
+    | "ball"
+    | "torus"
+    | "torusKnot"
+    | "torus-knot"
+    | "cylinder"
+    | "cone"
+    | "capsule"
+    | "icosahedron"
+    | "tris"
+    | "triangles";
   size?: number | [number] | [number, number] | [number, number, number];
+  radius?: number;
+  radiusTop?: number;
+  radiusBottom?: number;
+  tube?: number;
+  height?: number;
+  p?: number;
+  q?: number;
+  segments?: number;
+  radialSegments?: number;
+  tubularSegments?: number;
+  detail?: number;
   verts?: number[];
   indices?: number[];
 }
@@ -558,6 +599,10 @@ export interface RendrixSceneMaterial {
   metal?: number;
   rough?: number;
   emissive?: number;
+  clearcoat?: number;
+  clearcoatRoughness?: number;
+  rimColor?: [number, number, number] | [number, number, number, number] | string;
+  rimPower?: number;
   cull?: "none" | "back" | "front";
   textureId?: number;
 }
@@ -569,9 +614,11 @@ export interface RendrixSceneTransform {
 }
 
 export interface RendrixSceneMesh {
+  name?: string;
   geo: RendrixSceneGeo;
   material?: RendrixSceneMaterial;
   transform?: RendrixSceneTransform;
+  instances?: RendrixSceneTransform[];
 }
 
 export interface RendrixSceneLight {
@@ -585,22 +632,54 @@ export interface RendrixSceneLight {
   range?: number;
 }
 
+export interface RendrixScenePickHit {
+  mesh: number;
+  name?: string;
+  instance: number;
+  distance: number;
+  point: [number, number, number];
+  normal: [number, number, number];
+}
+
 export interface RendrixSceneDesc {
   camera?: RendrixSceneCamera;
   meshes?: RendrixSceneMesh[];
   lights?: RendrixSceneLight[];
   background?: [number, number, number, number] | string;
+  shadows?: boolean | { size?: number; bias?: number; radius?: number };
+  environment?: "none" | "studio" | "sunset" | "cyber" | "night";
+  envIntensity?: number;
+  tonemap?: "none" | "aces";
 }
 
 export interface RendrixBoxOptions {
+  name?: string;
   size?: number | [number, number, number];
+  radius?: number;
+  radiusTop?: number;
+  radiusBottom?: number;
+  tube?: number;
+  height?: number;
+  p?: number;
+  q?: number;
+  segments?: number;
+  radialSegments?: number;
+  tubularSegments?: number;
+  detail?: number;
   color?: RendrixSceneMaterial["color"];
+  metal?: number;
+  rough?: number;
+  clearcoat?: number;
+  clearcoatRoughness?: number;
+  rimColor?: RendrixSceneMaterial["rimColor"];
+  rimPower?: number;
   pos?: [number, number, number];
   position?: [number, number, number];
   rot?: [number, number, number];
   rotEulerDeg?: [number, number, number];
   scale?: number | [number, number, number];
   emissive?: number;
+  instances?: RendrixSceneTransform[];
 }
 
 export interface RendrixSceneHandle {
@@ -610,6 +689,14 @@ export interface RendrixSceneHandle {
   setCamera(cam: RendrixSceneCamera): this;
   addBox(opts?: RendrixBoxOptions): number;
   addPlane(opts?: RendrixBoxOptions): number;
+  addSphere(opts?: RendrixBoxOptions): number;
+  addTorus(opts?: RendrixBoxOptions): number;
+  addTorusKnot(opts?: RendrixBoxOptions): number;
+  addCylinder(opts?: RendrixBoxOptions): number;
+  addCone(opts?: RendrixBoxOptions): number;
+  addCapsule(opts?: RendrixBoxOptions): number;
+  addIcosahedron(opts?: RendrixBoxOptions): number;
+  pick(clientX: number, clientY: number): RendrixScenePickHit | null;
   remove(): void;
 }
 
@@ -627,6 +714,8 @@ declare global {
     deleteTexture(id: number): void;
     createScene(target: HTMLCanvasElement | Element | string, desc?: RendrixSceneDesc): RendrixSceneHandle;
     getScene(target: HTMLCanvasElement | Element | string): RendrixSceneDesc | null;
+    loadGltf(target: HTMLCanvasElement | Element | string, src: string, desc?: RendrixSceneDesc): RendrixSceneHandle;
+    pick(target: HTMLCanvasElement | Element | string, clientX: number, clientY: number): RendrixScenePickHit | null;
   };
   const Rendrix3D: {
     createBoxScene(opts?: RendrixBoxSceneOptions): RendrixSceneDesc;

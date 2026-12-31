@@ -153,6 +153,10 @@ pub struct Material {
     pub metallic: f32,
     pub roughness: f32,
     pub emissive: [f32; 3],
+    pub clearcoat: f32,
+    pub clearcoat_roughness: f32,
+    pub rim_color: [f32; 3],
+    pub rim_power: f32,
     pub texture_id: Option<u32>,
     pub cull: FaceCull,
 }
@@ -164,6 +168,10 @@ impl Default for Material {
             metallic: 0.0,
             roughness: 0.8,
             emissive: [0.0; 3],
+            clearcoat: 0.0,
+            clearcoat_roughness: 0.1,
+            rim_color: [0.0; 3],
+            rim_power: 0.0,
             texture_id: None,
             cull: FaceCull::None,
         }
@@ -172,6 +180,7 @@ impl Default for Material {
 
 #[derive(Debug, Clone)]
 pub struct Mesh {
+    pub name: Option<String>,
     pub geometry: Geometry,
     pub material: Material,
     /// World matrix for the single-copy case; build with [`mat4_from_trs`].
@@ -273,12 +282,37 @@ pub struct Lighting {
     pub ambient: [f32; 3],
 }
 
+/// Procedural studio/sky IBL reflection environment preset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EnvironmentPreset {
+    #[default]
+    None = 0,
+    Studio = 1,
+    Sunset = 2,
+    Cyber = 3,
+    Night = 4,
+}
+
+/// Result of a 3D raycast pick against the scene.
+#[derive(Debug, Clone)]
+pub struct PickHit {
+    pub mesh_index: usize,
+    pub instance_index: usize,
+    pub name: Option<String>,
+    pub distance: f32,
+    pub point: [f32; 3],
+    pub normal: [f32; 3],
+}
+
 #[derive(Debug, Clone)]
 pub struct Scene {
     pub camera: Camera,
     pub meshes: Vec<Mesh>,
     pub lights: Vec<Light>,
     pub shadows: ShadowSettings,
+    pub environment: EnvironmentPreset,
+    pub env_intensity: f32,
+    pub tonemap_aces: bool,
     /// Bumped on every upsert; the renderer keys its GPU mesh cache on it.
     pub revision: u64,
 }
@@ -369,6 +403,110 @@ impl Scene {
             })
             .map(|(i, _)| i)
             .collect()
+    }
+
+    /// Cast a ray from the camera through normalized viewport coordinates `(u, v)` in `0..=1`
+    /// (`(0, 0)` top-left, `(1, 1)` bottom-right) and return the closest mesh/instance hit.
+    pub fn pick(&self, u: f32, v: f32, width: f32, height: f32) -> Option<PickHit> {
+        if width <= 0.0 || height <= 0.0 {
+            return None;
+        }
+        let vp = self.camera.view_proj(width, height);
+        let inv = vp.inverse();
+        let nx = u * 2.0 - 1.0;
+        let ny = 1.0 - v * 2.0;
+        let near_h = inv * Vec4::new(nx, ny, 0.0, 1.0);
+        let far_h = inv * Vec4::new(nx, ny, 1.0, 1.0);
+        if near_h.w.abs() < 1e-8 || far_h.w.abs() < 1e-8 {
+            return None;
+        }
+        let ro = near_h.truncate() / near_h.w;
+        let far_p = far_h.truncate() / far_h.w;
+        let rd = (far_p - ro).normalize_or_zero();
+        if rd.length_squared() < 0.5 {
+            return None;
+        }
+
+        let mut best: Option<PickHit> = None;
+        let (box_v, box_i) = build_box();
+        let (plane_v, plane_i) = build_plane();
+        let (sphere_v, sphere_i) = build_sphere();
+
+        for (mi, mesh) in self.meshes.iter().enumerate() {
+            let (verts, indices): (&[Vertex3], &[u32]) = match &mesh.geometry {
+                Geometry::Box => (&box_v, &box_i),
+                Geometry::Plane => (&plane_v, &plane_i),
+                Geometry::Sphere => (&sphere_v, &sphere_i),
+                Geometry::Tris { verts, indices } => (verts, indices),
+            };
+            let mats = mesh.world_matrices();
+            for (ii, world) in mats.iter().enumerate() {
+                let c = world.transform_point3(Vec3::from(mesh.bounds.0));
+                let r = mesh.bounds.1
+                    * world
+                        .x_axis
+                        .truncate()
+                        .length()
+                        .max(world.y_axis.truncate().length())
+                        .max(world.z_axis.truncate().length())
+                        .max(1e-6);
+                let oc = ro - c;
+                let b = oc.dot(rd);
+                let cc = oc.dot(oc) - r * r;
+                if cc > 0.0 && b > 0.0 {
+                    continue;
+                }
+                let disc = b * b - cc;
+                if disc < 0.0 {
+                    continue;
+                }
+                let inv_m = world.inverse();
+                let lro = inv_m.transform_point3(ro);
+                let lrd = inv_m.transform_vector3(rd);
+                for tri in indices.chunks_exact(3) {
+                    let a = Vec3::from(verts[tri[0] as usize].pos);
+                    let b = Vec3::from(verts[tri[1] as usize].pos);
+                    let c = Vec3::from(verts[tri[2] as usize].pos);
+                    let e1 = b - a;
+                    let e2 = c - a;
+                    let pvec = lrd.cross(e2);
+                    let det = e1.dot(pvec);
+                    if det.abs() < 1e-8 {
+                        continue;
+                    }
+                    let inv_det = 1.0 / det;
+                    let tvec = lro - a;
+                    let tu = tvec.dot(pvec) * inv_det;
+                    if !(0.0..=1.0).contains(&tu) {
+                        continue;
+                    }
+                    let qvec = tvec.cross(e1);
+                    let tv = lrd.dot(qvec) * inv_det;
+                    if tv < 0.0 || tu + tv > 1.0 {
+                        continue;
+                    }
+                    let t = e2.dot(qvec) * inv_det;
+                    if t <= 0.0 {
+                        continue;
+                    }
+                    let world_pt = world.transform_point3(lro + lrd * t);
+                    let dist = (world_pt - ro).length();
+                    if best.as_ref().is_none_or(|b| dist < b.distance) {
+                        let ln = e1.cross(e2).normalize_or_zero();
+                        let wn = world.inverse().transpose().transform_vector3(ln).normalize_or_zero();
+                        best = Some(PickHit {
+                            mesh_index: mi,
+                            instance_index: ii,
+                            name: mesh.name.clone(),
+                            distance: dist,
+                            point: [world_pt.x, world_pt.y, world_pt.z],
+                            normal: [wn.x, wn.y, wn.z],
+                        });
+                    }
+                }
+            }
+        }
+        best
     }
 }
 
@@ -623,6 +761,258 @@ pub fn build_sphere() -> (Vec<Vertex3>, Vec<u32>) {
     (verts, idx)
 }
 
+/// High-resolution UV sphere, radius 0.5, with configurable segments and rings.
+pub fn build_sphere_res(segs: usize, rings: usize) -> (Vec<Vertex3>, Vec<u32>) {
+    let segs = segs.clamp(8, 96);
+    let rings = rings.clamp(6, 64);
+    let mut verts: Vec<Vertex3> = Vec::with_capacity(2 + (rings - 1) * segs);
+    verts.push(Vertex3 { pos: [0.0, 0.5, 0.0], normal: [0.0, 1.0, 0.0], uv: [0.5, 0.0] });
+    for j in 1..rings {
+        let theta = std::f32::consts::PI * j as f32 / rings as f32;
+        let (st, ct) = (theta.sin(), theta.cos());
+        for i in 0..segs {
+            let phi = std::f32::consts::TAU * i as f32 / segs as f32;
+            let (sp, cp) = (phi.sin(), phi.cos());
+            let n = [st * cp, ct, st * sp];
+            verts.push(Vertex3 { pos: [n[0] * 0.5, n[1] * 0.5, n[2] * 0.5], normal: n, uv: [i as f32 / segs as f32, j as f32 / rings as f32] });
+        }
+    }
+    let bottom = verts.len() as u32;
+    verts.push(Vertex3 { pos: [0.0, -0.5, 0.0], normal: [0.0, -1.0, 0.0], uv: [0.5, 1.0] });
+    let mut idx: Vec<u32> = Vec::with_capacity((rings - 1) * segs * 6);
+    for i in 0..segs {
+        idx.extend_from_slice(&[0, (1 + (i + 1) % segs) as u32, (1 + i) as u32]);
+    }
+    for j in 1..rings - 1 {
+        let (r0, r1) = (1 + (j - 1) * segs, 1 + j * segs);
+        for i in 0..segs {
+            let i1 = (i + 1) % segs;
+            idx.extend_from_slice(&[(r0 + i) as u32, (r0 + i1) as u32, (r1 + i) as u32, (r0 + i1) as u32, (r1 + i1) as u32, (r1 + i) as u32]);
+        }
+    }
+    let rb = 1 + (rings - 2) * segs;
+    for i in 0..segs {
+        idx.extend_from_slice(&[bottom, (rb + i) as u32, (rb + (i + 1) % segs) as u32]);
+    }
+    (verts, idx)
+}
+
+/// Smooth parametric torus in the XZ plane (major radius `major`, tube radius `minor`).
+pub fn build_torus(major: f32, minor: f32, segs: usize, tube_segs: usize) -> (Vec<Vertex3>, Vec<u32>) {
+    let segs = segs.clamp(12, 128);
+    let tube_segs = tube_segs.clamp(8, 64);
+    let mut verts = Vec::with_capacity((segs + 1) * (tube_segs + 1));
+    let mut idx = Vec::with_capacity(segs * tube_segs * 6);
+    for i in 0..=segs {
+        let u = i as f32 / segs as f32 * std::f32::consts::TAU;
+        let (cu, su) = (u.cos(), u.sin());
+        for j in 0..=tube_segs {
+            let v = j as f32 / tube_segs as f32 * std::f32::consts::TAU;
+            let (cv, sv) = (v.cos(), v.sin());
+            let r = major + minor * cv;
+            let pos = [r * cu, minor * sv, r * su];
+            let normal = [cv * cu, sv, cv * su];
+            verts.push(Vertex3 { pos, normal, uv: [i as f32 / segs as f32, j as f32 / tube_segs as f32] });
+        }
+    }
+    let stride = tube_segs + 1;
+    for i in 0..segs {
+        for j in 0..tube_segs {
+            let a = (i * stride + j) as u32;
+            let b = ((i + 1) * stride + j) as u32;
+            let c = ((i + 1) * stride + j + 1) as u32;
+            let d = (i * stride + j + 1) as u32;
+            idx.extend_from_slice(&[a, b, d, b, c, d]);
+        }
+    }
+    (verts, idx)
+}
+
+/// Parametric (p, q) torus knot sculpture mesh with continuous parallel-transport (Bishop) frame.
+pub fn build_torus_knot(p: f32, q: f32, radius: f32, tube: f32, segs: usize, radial: usize) -> (Vec<Vertex3>, Vec<u32>) {
+    let segs = segs.clamp(32, 256);
+    let radial = radial.clamp(8, 48);
+    let eval = |t: f32| -> Vec3 {
+        let pt = p * t;
+        let qt = q * t;
+        let r = radius * (0.5 * (2.0 + qt.cos()));
+        Vec3::new(r * pt.cos(), r * pt.sin(), radius * 0.5 * qt.sin())
+    };
+    // Build a smooth closed-loop Bishop frame via parallel transport so there are zero Frenet flips.
+    let mut centers = Vec::with_capacity(segs + 1);
+    let mut tangents = Vec::with_capacity(segs + 1);
+    let mut normals = Vec::with_capacity(segs + 1);
+    for i in 0..=segs {
+        let t = (i as f32 / segs as f32) * std::f32::consts::TAU;
+        let c = eval(t);
+        let p_prev = eval(t - 0.0015);
+        let p_next = eval(t + 0.0015);
+        let tan = (p_next - p_prev).normalize_or_zero();
+        centers.push(c);
+        tangents.push(tan);
+    }
+    let t0 = tangents[0];
+    let seed = if t0.y.abs() > 0.9 { Vec3::X } else { Vec3::Y };
+    let n0 = seed.cross(t0).normalize_or_zero();
+    normals.push(n0);
+    for i in 1..=segs {
+        let prev_n = normals[i - 1];
+        let ti = tangents[i];
+        let proj = prev_n - ti * prev_n.dot(ti);
+        normals.push(proj.normalize_or_zero());
+    }
+    // Unwind any closed-loop holonomy twist linearly along the curve so the seam closes seamlessly.
+    let b0 = t0.cross(n0).normalize_or_zero();
+    let n_end = normals[segs];
+    let twist = n_end.dot(b0).atan2(n_end.dot(n0));
+
+    let mut verts = Vec::with_capacity((segs + 1) * (radial + 1));
+    let mut idx = Vec::with_capacity(segs * radial * 6);
+    for i in 0..=segs {
+        let u = i as f32 / segs as f32;
+        let p0 = centers[i];
+        let tangent = tangents[i];
+        let base_n = normals[i];
+        let base_b = tangent.cross(base_n).normalize_or_zero();
+        let corr = -u * twist;
+        let (cc, cs) = (corr.cos(), corr.sin());
+        let normal_f = (base_n * cc + base_b * cs).normalize_or_zero();
+        let binormal = tangent.cross(normal_f).normalize_or_zero();
+        for j in 0..=radial {
+            let v = j as f32 / radial as f32;
+            let phi = v * std::f32::consts::TAU;
+            let dir = (normal_f * phi.cos() + binormal * phi.sin()).normalize_or_zero();
+            let pos = p0 + dir * tube;
+            verts.push(Vertex3 { pos: [pos.x, pos.y, pos.z], normal: [dir.x, dir.y, dir.z], uv: [u * 6.0, v] });
+        }
+    }
+    let stride = radial + 1;
+    for i in 0..segs {
+        for j in 0..radial {
+            let a = (i * stride + j) as u32;
+            let b = ((i + 1) * stride + j) as u32;
+            let c = ((i + 1) * stride + j + 1) as u32;
+            let d = (i * stride + j + 1) as u32;
+            idx.extend_from_slice(&[a, b, d, b, c, d]);
+        }
+    }
+    (verts, idx)
+}
+
+/// Cylinder or cone along Y, centred at origin (height `height`, top radius `r_top`, bottom radius `r_bot`).
+pub fn build_cylinder(r_top: f32, r_bot: f32, height: f32, segs: usize) -> (Vec<Vertex3>, Vec<u32>) {
+    let segs = segs.clamp(8, 96);
+    let hh = height * 0.5;
+    let slope = (r_bot - r_top) / height.max(1e-5);
+    let mut verts = Vec::new();
+    let mut idx = Vec::new();
+    for i in 0..=segs {
+        let u = i as f32 / segs as f32;
+        let a = u * std::f32::consts::TAU;
+        let (ca, sa) = (a.cos(), a.sin());
+        let n = Vec3::new(ca, slope, sa).normalize_or_zero();
+        verts.push(Vertex3 { pos: [r_top * ca, hh, r_top * sa], normal: [n.x, n.y, n.z], uv: [u, 0.0] });
+        verts.push(Vertex3 { pos: [r_bot * ca, -hh, r_bot * sa], normal: [n.x, n.y, n.z], uv: [u, 1.0] });
+    }
+    for i in 0..segs as u32 {
+        let b = i * 2;
+        idx.extend_from_slice(&[b, b + 1, b + 2, b + 2, b + 1, b + 3]);
+    }
+    if r_top > 1e-5 {
+        let center = verts.len() as u32;
+        verts.push(Vertex3 { pos: [0.0, hh, 0.0], normal: [0.0, 1.0, 0.0], uv: [0.5, 0.5] });
+        let ring = verts.len() as u32;
+        for i in 0..segs {
+            let a = i as f32 / segs as f32 * std::f32::consts::TAU;
+            verts.push(Vertex3 { pos: [r_top * a.cos(), hh, r_top * a.sin()], normal: [0.0, 1.0, 0.0], uv: [0.5 + 0.5 * a.cos(), 0.5 + 0.5 * a.sin()] });
+        }
+        for i in 0..segs as u32 {
+            idx.extend_from_slice(&[center, ring + (i + 1) % segs as u32, ring + i]);
+        }
+    }
+    if r_bot > 1e-5 {
+        let center = verts.len() as u32;
+        verts.push(Vertex3 { pos: [0.0, -hh, 0.0], normal: [0.0, -1.0, 0.0], uv: [0.5, 0.5] });
+        let ring = verts.len() as u32;
+        for i in 0..segs {
+            let a = i as f32 / segs as f32 * std::f32::consts::TAU;
+            verts.push(Vertex3 { pos: [r_bot * a.cos(), -hh, r_bot * a.sin()], normal: [0.0, -1.0, 0.0], uv: [0.5 + 0.5 * a.cos(), 0.5 + 0.5 * a.sin()] });
+        }
+        for i in 0..segs as u32 {
+            idx.extend_from_slice(&[center, ring + i, ring + (i + 1) % segs as u32]);
+        }
+    }
+    (verts, idx)
+}
+
+/// Smooth pill/capsule along Y (radius `r`, cylindrical section length `body_len`).
+pub fn build_capsule(r: f32, body_len: f32, segs: usize) -> (Vec<Vertex3>, Vec<u32>) {
+    let segs = segs.clamp(12, 64);
+    let hemi_rings = 8usize;
+    let half = body_len * 0.5;
+    let mut ring_defs: Vec<(f32, f32, f32)> = Vec::new();
+    for j in 0..=hemi_rings {
+        let theta = std::f32::consts::FRAC_PI_2 * j as f32 / hemi_rings as f32;
+        ring_defs.push((half + r * theta.cos(), r * theta.sin(), theta.cos()));
+    }
+    for j in 0..=hemi_rings {
+        let theta = std::f32::consts::FRAC_PI_2 + std::f32::consts::FRAC_PI_2 * j as f32 / hemi_rings as f32;
+        ring_defs.push((-half + r * theta.cos(), r * theta.sin(), theta.cos()));
+    }
+    let mut verts = Vec::new();
+    let mut idx = Vec::new();
+    let total_rings = ring_defs.len();
+    for (ri, &(y, rad, ny)) in ring_defs.iter().enumerate() {
+        let nr = (1.0 - ny * ny).max(0.0).sqrt();
+        for i in 0..=segs {
+            let u = i as f32 / segs as f32;
+            let a = u * std::f32::consts::TAU;
+            let (ca, sa) = (a.cos(), a.sin());
+            verts.push(Vertex3 { pos: [rad * ca, y, rad * sa], normal: [nr * ca, ny, nr * sa], uv: [u, ri as f32 / (total_rings - 1) as f32] });
+        }
+    }
+    let stride = segs + 1;
+    for ri in 0..total_rings - 1 {
+        for i in 0..segs {
+            let a = (ri * stride + i) as u32;
+            let b = (ri * stride + i + 1) as u32;
+            let c = ((ri + 1) * stride + i) as u32;
+            let d = ((ri + 1) * stride + i + 1) as u32;
+            idx.extend_from_slice(&[a, b, c, b, d, c]);
+        }
+    }
+    (verts, idx)
+}
+
+/// Faceted icosahedron (radius 0.5) with crisp per-face normals.
+pub fn build_icosahedron() -> (Vec<Vertex3>, Vec<u32>) {
+    let t = (1.0 + 5.0f32.sqrt()) * 0.5;
+    let raw = [
+        [-1.0, t, 0.0], [1.0, t, 0.0], [-1.0, -t, 0.0], [1.0, -t, 0.0],
+        [0.0, -1.0, t], [0.0, 1.0, t], [0.0, -1.0, -t], [0.0, 1.0, -t],
+        [t, 0.0, -1.0], [t, 0.0, 1.0], [-t, 0.0, -1.0], [-t, 0.0, 1.0],
+    ];
+    let p: Vec<Vec3> = raw.iter().map(|v| Vec3::from(*v).normalize() * 0.5).collect();
+    let faces = [
+        [0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11],
+        [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8],
+        [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9],
+        [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1],
+    ];
+    let mut verts = Vec::with_capacity(60);
+    let mut idx = Vec::with_capacity(60);
+    for [ia, ib, ic] in faces {
+        let (a, b, c) = (p[ia], p[ib], p[ic]);
+        let n = (b - a).cross(c - a).normalize_or_zero();
+        let base = verts.len() as u32;
+        verts.push(Vertex3 { pos: [a.x, a.y, a.z], normal: [n.x, n.y, n.z], uv: [0.0, 0.0] });
+        verts.push(Vertex3 { pos: [b.x, b.y, b.z], normal: [n.x, n.y, n.z], uv: [1.0, 0.0] });
+        verts.push(Vertex3 { pos: [c.x, c.y, c.z], normal: [n.x, n.y, n.z], uv: [0.5, 1.0] });
+        idx.extend_from_slice(&[base, base + 1, base + 2]);
+    }
+    (verts, idx)
+}
+
 /// Area-weighted smooth normals, matching vertex count of `positions`.
 pub fn derive_smooth_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]> {
     let mut acc = vec![[0.0f32; 3]; positions.len()];
@@ -660,6 +1050,16 @@ struct Desc {
     lights: Vec<LightDesc>,
     #[serde(default)]
     shadows: ShadowsDesc,
+    #[serde(default)]
+    environment: Option<String>,
+    #[serde(rename = "envIntensity", default = "d_one")]
+    env_intensity: f32,
+    #[serde(default)]
+    tonemap: Option<String>,
+}
+
+fn d_one() -> f32 {
+    1.0
 }
 
 /// `"shadows": true` or `{ "enabled": true, "mapSize": 2048, "bias": 0.0015, "point": true }`.
@@ -734,6 +1134,8 @@ fn d_target() -> [f32; 3] {
 #[derive(Debug, Deserialize, Default)]
 struct MeshDesc {
     #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
     geo: GeoDesc,
     #[serde(default)]
     material: MatDesc,
@@ -758,11 +1160,23 @@ struct GeoDesc {
     /// Optional flat `[u,v, …]` pairs; defaults to a planar X/Y projection.
     #[serde(default)]
     uvs: Option<Vec<f32>>,
+    #[serde(default)]
+    segments: Option<usize>,
+    #[serde(default)]
+    radius: Option<f32>,
+    #[serde(default)]
+    tube: Option<f32>,
+    #[serde(default)]
+    p: Option<f32>,
+    #[serde(default)]
+    q: Option<f32>,
+    #[serde(default)]
+    height: Option<f32>,
 }
 
 impl Default for GeoDesc {
     fn default() -> Self {
-        GeoDesc { kind: d_kind(), verts: None, normals: None, indices: None, uvs: None }
+        GeoDesc { kind: d_kind(), verts: None, normals: None, indices: None, uvs: None, segments: None, radius: None, tube: None, p: None, q: None, height: None }
     }
 }
 
@@ -780,10 +1194,22 @@ struct MatDesc {
     roughness: f32,
     #[serde(default = "d_emis")]
     emissive: Vec<f32>,
+    #[serde(default)]
+    clearcoat: f32,
+    #[serde(rename = "clearcoatRoughness", default = "d_cc_rough")]
+    clearcoat_roughness: f32,
+    #[serde(rename = "rimColor", default = "d_emis")]
+    rim_color: Vec<f32>,
+    #[serde(rename = "rimPower", default)]
+    rim_power: f32,
     #[serde(rename = "textureId", default)]
     texture_id: Option<u32>,
     #[serde(default = "d_cull")]
     cull: String,
+}
+
+fn d_cc_rough() -> f32 {
+    0.1
 }
 
 fn d_cull() -> String {
@@ -792,7 +1218,18 @@ fn d_cull() -> String {
 
 impl Default for MatDesc {
     fn default() -> Self {
-        MatDesc { color: d_color(), metallic: 0.0, roughness: d_rough(), emissive: d_emis(), texture_id: None, cull: d_cull() }
+        MatDesc {
+            color: d_color(),
+            metallic: 0.0,
+            roughness: d_rough(),
+            emissive: d_emis(),
+            clearcoat: 0.0,
+            clearcoat_roughness: d_cc_rough(),
+            rim_color: d_emis(),
+            rim_power: 0.0,
+            texture_id: None,
+            cull: d_cull(),
+        }
     }
 }
 
@@ -955,7 +1392,51 @@ impl Scene {
             let geometry = match m.geo.kind.as_str() {
                 "box" => Geometry::Box,
                 "plane" => Geometry::Plane,
-                "sphere" => Geometry::Sphere,
+                "sphere" => match m.geo.segments {
+                    Some(s) if s != 12 => {
+                        let (verts, indices) = build_sphere_res(s, (s * 3 / 4).max(8));
+                        Geometry::Tris { verts, indices }
+                    }
+                    _ => Geometry::Sphere,
+                },
+                "torus" => {
+                    let major = m.geo.radius.unwrap_or(0.55).max(0.05);
+                    let minor = m.geo.tube.unwrap_or(0.2).max(0.01);
+                    let segs = m.geo.segments.unwrap_or(48);
+                    let (verts, indices) = build_torus(major, minor, segs, (segs / 2).max(16));
+                    Geometry::Tris { verts, indices }
+                }
+                "torusKnot" | "torusknot" => {
+                    let p = m.geo.p.unwrap_or(2.0);
+                    let q = m.geo.q.unwrap_or(3.0);
+                    let radius = m.geo.radius.unwrap_or(0.55).max(0.05);
+                    let tube = m.geo.tube.unwrap_or(0.14).max(0.01);
+                    let segs = m.geo.segments.unwrap_or(144);
+                    let (verts, indices) = build_torus_knot(p, q, radius, tube, segs, 20);
+                    Geometry::Tris { verts, indices }
+                }
+                "cylinder" => {
+                    let r = m.geo.radius.unwrap_or(0.5).max(0.01);
+                    let h = m.geo.height.unwrap_or(1.0).max(0.01);
+                    let (verts, indices) = build_cylinder(r, r, h, m.geo.segments.unwrap_or(32));
+                    Geometry::Tris { verts, indices }
+                }
+                "cone" => {
+                    let r = m.geo.radius.unwrap_or(0.5).max(0.01);
+                    let h = m.geo.height.unwrap_or(1.0).max(0.01);
+                    let (verts, indices) = build_cylinder(0.0, r, h, m.geo.segments.unwrap_or(32));
+                    Geometry::Tris { verts, indices }
+                }
+                "capsule" => {
+                    let r = m.geo.radius.unwrap_or(0.32).max(0.01);
+                    let h = m.geo.height.unwrap_or(0.6).max(0.0);
+                    let (verts, indices) = build_capsule(r, h, m.geo.segments.unwrap_or(32));
+                    Geometry::Tris { verts, indices }
+                }
+                "icosahedron" => {
+                    let (verts, indices) = build_icosahedron();
+                    Geometry::Tris { verts, indices }
+                }
                 "tris" => {
                     let raw = m.geo.verts.as_ref().ok_or_else(|| format!("{tag}.geo: kind \"tris\" needs \"verts\""))?;
                     // Accept flat [x,y,z, ...] or nested [[x,y,z], ...].
@@ -1069,6 +1550,10 @@ impl Scene {
                 metallic: mat.metallic,
                 roughness: mat.roughness,
                 emissive: emissive(&format!("{tag}.material"), &mat.emissive)?,
+                clearcoat: mat.clearcoat.clamp(0.0, 1.0),
+                clearcoat_roughness: mat.clearcoat_roughness.clamp(0.04, 1.0),
+                rim_color: emissive(&format!("{tag}.material.rimColor"), &mat.rim_color)?,
+                rim_power: mat.rim_power.max(0.0),
                 texture_id: mat.texture_id,
                 cull,
             };
@@ -1101,7 +1586,7 @@ impl Scene {
                 let scl = scale_vec(&it.scale).map_err(|e| format!("{tag}: {e}"))?;
                 instances.push(mat4_from_trs(pos, rot, scl));
             }
-            meshes.push(Mesh { geometry, material, transform, instances, bounds });
+            meshes.push(Mesh { name: m.name.clone(), geometry, material, transform, instances, bounds });
         }
 
         let mut lights = Vec::with_capacity(desc.lights.len());
@@ -1151,7 +1636,21 @@ impl Scene {
             }
         };
 
-        Ok(Scene { camera, meshes, lights, shadows, revision: 0 })
+        let environment = match desc.environment.as_deref().map(|s| s.to_ascii_lowercase()).as_deref() {
+            Some("studio") => EnvironmentPreset::Studio,
+            Some("sunset") => EnvironmentPreset::Sunset,
+            Some("cyber") => EnvironmentPreset::Cyber,
+            Some("night") => EnvironmentPreset::Night,
+            _ => EnvironmentPreset::None,
+        };
+        let tonemap_aces = match desc.tonemap.as_deref().map(|s| s.to_ascii_lowercase()).as_deref() {
+            Some("aces") | Some("filmic") => true,
+            Some("none") | Some("linear") => false,
+            _ => environment != EnvironmentPreset::None,
+        };
+        let env_intensity = if desc.env_intensity.is_finite() { desc.env_intensity.max(0.0) } else { 1.0 };
+
+        Ok(Scene { camera, meshes, lights, shadows, environment, env_intensity, tonemap_aces, revision: 0 })
     }
 }
 
@@ -1612,6 +2111,7 @@ mod tests {
     #[test]
     fn world_sphere_grows_with_scale() {
         let m = Mesh {
+            name: None,
             geometry: Geometry::Box,
             material: Material::default(),
             transform: mat4_from_trs([5.0, 0.0, 0.0], [0.0; 3], [2.0, 1.0, 1.0]),

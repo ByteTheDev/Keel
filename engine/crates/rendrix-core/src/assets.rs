@@ -97,9 +97,9 @@ pub struct Images {
     next_id: u32,
     pub pending_upload: Vec<ImageEntry>,
     /// Rasterized inline `<svg>` subtrees, keyed by hosting element id. The entry is
-    /// keyed on the serialized markup plus the raster size, so DOM or layout changes
-    /// re-rasterize while identical frames reuse the uploaded texture.
-    svg_inline: HashMap<u32, (String, u32, u32, ImageEntry)>,
+    /// keyed on the serialized markup, raster size, and `currentColor`, so DOM, color, or
+    /// layout changes re-rasterize while identical frames reuse the uploaded texture.
+    svg_inline: HashMap<u32, (String, u32, u32, [u8; 4], ImageEntry)>,
 }
 
 impl Images {
@@ -216,38 +216,39 @@ impl Images {
     }
 
     pub(crate) fn svg_id(&self, node: u32) -> Option<u32> {
-        self.svg_inline.get(&node).map(|(_, _, _, image)| image.id)
+        self.svg_inline.get(&node).map(|(_, _, _, _, image)| image.id)
     }
 
     pub(crate) fn remove_svg(&mut self, node: u32) -> Option<u32> {
-        let (_, _, _, image) = self.svg_inline.remove(&node)?;
+        let (_, _, _, _, image) = self.svg_inline.remove(&node)?;
         self.pending_upload.retain(|up| up.id != image.id);
         Some(image.id)
     }
 
-    /// Rasterize an inline `<svg>` subtree at `w`×`h` px (cached by markup + size).
+    /// Rasterize an inline `<svg>` subtree at `w`×`h` px with `current_color` (cached by markup + size + color).
     /// Returns `None` for empty sizes or unparseable markup; failures are not cached.
-    pub fn svg(&mut self, node: u32, html: &str, w: u32, h: u32) -> Option<ImageEntry> {
+    pub fn svg(&mut self, node: u32, html: &str, w: u32, h: u32, current_color: [u8; 4]) -> Option<ImageEntry> {
         if w == 0 || h == 0 {
             return None;
         }
-        if let Some((prev_html, prev_w, prev_h, entry)) = self.svg_inline.get(&node) {
-            if prev_html == html && *prev_w == w && *prev_h == h {
+        if let Some((prev_html, prev_w, prev_h, prev_col, entry)) = self.svg_inline.get(&node) {
+            if prev_html == html && *prev_w == w && *prev_h == h && *prev_col == current_color {
                 return Some(entry.clone());
             }
         }
-        let (rw, rh, rgba) = rendrix_gfx::svg::rasterize(html.as_bytes(), w.min(2048), h.min(2048))?;
+        let c = rendrix_css::Color::from_u8(current_color[0], current_color[1], current_color[2], current_color[3] as f32 / 255.0);
+        let (rw, rh, rgba) = rendrix_gfx::svg::rasterize_with_color(html.as_bytes(), w.min(2048), h.min(2048), c)?;
         self.next_id += 1;
         let avg_alpha = average_alpha(&rgba);
         let entry = ImageEntry { id: self.next_id, width: rw, height: rh, rgba: Arc::new(rgba), avg_alpha };
         self.pending_upload.push(entry.clone());
-        self.svg_inline.insert(node, (html.to_string(), w, h, entry.clone()));
+        self.svg_inline.insert(node, (html.to_string(), w, h, current_color, entry.clone()));
         Some(entry)
     }
 
     /// Queue everything decoded so far for upload again (the GPU lost it).
     pub fn restage(&mut self) {
-        self.pending_upload = self.by_url.values().flatten().chain(self.svg_inline.values().map(|(_, _, _, e)| e)).filter(|e| e.is_decoded()).cloned().collect();
+        self.pending_upload = self.by_url.values().flatten().chain(self.svg_inline.values().map(|(_, _, _, _, e)| e)).filter(|e| e.is_decoded()).cloned().collect();
     }
 
     /// Number of decoded images waiting for GPU upload.
