@@ -58,7 +58,7 @@ impl GpuContext {
         let instance = if let Some(i) = instance {
             i
         } else {
-            let desc = wgpu::InstanceDescriptor { backends: default_backends(), ..Default::default() };
+            let desc = wgpu::InstanceDescriptor { backends: default_backends(), flags: wgpu::InstanceFlags::from_build_config().with_env(), ..Default::default() };
             // The browser may expose `navigator.gpu` without being able to create an adapter
             // (e.g. headless SwiftShader); detect real support so the WebGL2 fallback is used.
             // `Instance::new` would lock onto the WebGPU-only path from the property alone.

@@ -12,6 +12,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      # Tests open many GPU devices at once, and the Vulkan loader can segfault while
+      # several of them attach debug labels.
+      WGPU_DEBUG: "0"
     steps:
       - uses: actions/checkout@v4
       - if: runner.os == 'Linux'

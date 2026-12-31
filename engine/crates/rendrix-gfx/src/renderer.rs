@@ -6310,7 +6310,7 @@ mod tests {
     /// Same render on a device restricted to WebGL2 limits (no storage buffers).
     /// This is the exact condition the browser fallback hits, reproducible natively.
     fn render_webgl2(list: &DisplayList, w: u32, h: u32) -> Option<Vec<u8>> {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor { backends: wgpu::Backends::PRIMARY, ..Default::default() });
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor { backends: wgpu::Backends::PRIMARY, flags: wgpu::InstanceFlags::from_build_config().with_env(), ..Default::default() });
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: None,

@@ -678,7 +678,7 @@ impl Windows {
         };
         let window = Arc::new(event_loop.create_window(attrs).map_err(|e| format!("create window: {e}"))?);
         let id = window.id();
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor { backends: rendrix_gfx::context::default_backends(), ..Default::default() });
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor { backends: rendrix_gfx::context::default_backends(), flags: wgpu::InstanceFlags::from_build_config().with_env(), ..Default::default() });
         let surface = instance.create_surface(window.clone()).map_err(|e| format!("create surface: {e}"))?;
         let ctx = GpuContext::new(Some(&surface), Some(instance.clone()))?;
         let caps = surface.get_capabilities(&ctx.adapter);
