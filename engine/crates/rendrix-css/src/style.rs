@@ -956,6 +956,10 @@ pub enum TimingKind {
     CubicBezier(f32, f32, f32, f32),
     Steps(u32, bool),
     Linear,
+    /// CSS Easing Level 2 `linear(...)`: sorted `(input, output)` stops.
+    LinearStops(Vec<(f32, f32)>),
+    /// Physical damped harmonic oscillator `spring(stiffness, damping, mass, velocity)`.
+    Spring { stiffness: f32, damping: f32, mass: f32, velocity: f32 },
 }
 
 impl TimingFunction {

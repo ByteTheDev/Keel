@@ -177,6 +177,26 @@
       ...g.canvases.slice(0, 8).map((c) => `canvas ${c.width} x ${c.height}: ${c.backend}`),
       ...g.errors.concat(g.device_errors).slice(-3).map((e) => `error: ${typeof e === 'string' ? e : e.message}`),
     ].filter(Boolean).join('\n')));
+    if (g.timeline && g.timeline.frames && g.timeline.frames.length) {
+      const tl = g.timeline;
+      const sum = tl.summary || {};
+      const ms = (u) => (u / 1000).toFixed(2) + 'ms';
+      sections.appendChild(label(`frame timeline (${sum.count || tl.frames.length}f)`));
+      sections.appendChild(line(
+        `avg ${ms(sum.avg_total_micros || 0)}  p95 ${ms(sum.p95_total_micros || 0)}  max ${ms(sum.max_total_micros || 0)}` +
+        (sum.avg_gpu_micros != null ? `  gpu ${ms(sum.avg_gpu_micros)}` : '')
+      ));
+      const chart = node('div', 'display:flex;align-items:flex-end;gap:2px;height:42px;padding:4px 0;border-bottom:1px solid rgba(148,163,184,0.25)');
+      const scaleMax = Math.max(16600, sum.max_total_micros || 16600);
+      for (const fr of tl.frames.slice(-36)) {
+        const total = Math.max(1, fr.total_micros || 1);
+        const h = Math.max(2, Math.round((total / scaleMax) * 38));
+        const color = total > 16600 ? '#f87171' : total > 8300 ? '#fbbf24' : '#34d399';
+        const bar = node('div', `flex:1;height:${h}px;background:${color};border-radius:1px 1px 0 0`);
+        chart.appendChild(bar);
+      }
+      sections.appendChild(chart);
+    }
   };
 
   const render = () => {

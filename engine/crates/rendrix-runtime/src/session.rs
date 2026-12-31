@@ -197,6 +197,28 @@ pub struct GamepadState {
     pub axes: Vec<f32>,
 }
 
+/// One frame's end-to-end timing and GPU counters, recorded in a bounded ring buffer while
+/// DevTools profiling (`measure_gpu`) is active.
+#[derive(Debug, Clone, Copy)]
+pub struct TimelineSample {
+    pub frame: u64,
+    pub style_micros: u64,
+    pub layout_micros: u64,
+    pub paint_micros: u64,
+    pub cpu_micros: u64,
+    pub gpu_micros: Option<u64>,
+    pub draws: u32,
+    pub passes: u32,
+    pub layers: u32,
+    pub layers_reused: u32,
+    pub damaged_pixels: u64,
+    pub pixels: u64,
+    pub texture_bytes: u64,
+}
+
+/// Maximum number of frames retained in [`Session::timeline`].
+pub const MAX_TIMELINE_FRAMES: usize = 180;
+
 pub struct Session {
     pub engine: Rc<RefCell<Engine>>,
     pub js: JsRuntime,
@@ -213,6 +235,8 @@ pub struct Session {
     pub measure_gpu: bool,
     /// What the last frame drew and the renderer's texture memory, while `measure_gpu` is set.
     pub rendered: Option<(rendrix_gfx::renderer::FrameStats, u64)>,
+    /// Bounded ring buffer of recent frame timings (populated only while `measure_gpu` is set).
+    pub timeline: std::collections::VecDeque<TimelineSample>,
 }
 
 /// Does this element act as a control through `role` alone (a `<div role=button>` and friends)?
@@ -279,7 +303,7 @@ impl Session {
         for (path, map) in &bundle.source_maps {
             js.add_source_map(path, &map.to_string());
         }
-        let mut session = Session { engine, js, input: InputState::default(), clipboard: Box::new(MemoryClipboard::default()), last_cursor: None, title: bundle.window_title(), bundle_name: bundle.name.clone(), modal_scope: None, synced_tree_epoch: 0, measure_gpu: false, rendered: None };
+        let mut session = Session { engine, js, input: InputState::default(), clipboard: Box::new(MemoryClipboard::default()), last_cursor: None, title: bundle.window_title(), bundle_name: bundle.name.clone(), modal_scope: None, synced_tree_epoch: 0, measure_gpu: false, rendered: None, timeline: std::collections::VecDeque::new() };
         session.js.set_worker_modules(bundle.modules.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
         session.js.set_worker_network(bundle.permissions.network);
         session.run_document_scripts(bundle)?;
@@ -302,7 +326,7 @@ impl Session {
         for (path, map) in &bundle.source_maps {
             js.add_source_map(path, &map.to_string());
         }
-        let mut session = Session { engine, js, input: InputState { window_focused: true, ..Default::default() }, clipboard, last_cursor: None, title: bundle.window_title(), bundle_name: bundle.name.clone(), modal_scope: None, synced_tree_epoch: 0, measure_gpu: false, rendered: None };
+        let mut session = Session { engine, js, input: InputState { window_focused: true, ..Default::default() }, clipboard, last_cursor: None, title: bundle.window_title(), bundle_name: bundle.name.clone(), modal_scope: None, synced_tree_epoch: 0, measure_gpu: false, rendered: None, timeline: std::collections::VecDeque::new() };
         session.js.set_worker_modules(bundle.modules.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
         session.run_document_scripts(bundle)?;
         session.js.set_worker_network(bundle.permissions.network);
@@ -362,7 +386,7 @@ impl Session {
         for (path, map) in &bundle.source_maps {
             js.add_source_map(path, &map.to_string());
         }
-        let mut session = Session { engine, js, input: InputState { window_focused: true, ..Default::default() }, clipboard, last_cursor: None, title: bundle.window_title(), bundle_name: bundle.name.clone(), modal_scope: None, synced_tree_epoch: 0, measure_gpu: false, rendered: None };
+        let mut session = Session { engine, js, input: InputState { window_focused: true, ..Default::default() }, clipboard, last_cursor: None, title: bundle.window_title(), bundle_name: bundle.name.clone(), modal_scope: None, synced_tree_epoch: 0, measure_gpu: false, rendered: None, timeline: std::collections::VecDeque::new() };
         session.js.set_worker_modules(bundle.modules.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
         setup(&mut session);
         let script_start = Instant::now();
@@ -377,6 +401,27 @@ impl Session {
     /// Note what the renderer drew last, if anyone is looking.
     pub fn observe(&mut self, rendered: Option<(rendrix_gfx::renderer::FrameStats, u64)>) {
         self.rendered = rendered.filter(|_| self.measure_gpu);
+        if let Some((f, texture_bytes)) = self.rendered {
+            let s = self.engine.borrow().stats.clone();
+            if self.timeline.len() >= MAX_TIMELINE_FRAMES {
+                self.timeline.pop_front();
+            }
+            self.timeline.push_back(TimelineSample {
+                frame: s.frames,
+                style_micros: s.last_style_micros,
+                layout_micros: s.last_layout_micros,
+                paint_micros: s.last_paint_micros,
+                cpu_micros: f.cpu_micros,
+                gpu_micros: f.gpu_micros.map(|v| v as u64),
+                draws: f.draws as u32,
+                passes: f.passes as u32,
+                layers: f.layers as u32,
+                layers_reused: f.layers_reused as u32,
+                damaged_pixels: f.damaged_pixels,
+                pixels: f.pixels,
+                texture_bytes,
+            });
+        }
     }
 
     /// Continue on another device after losing one. The renderer that goes with it starts empty, so
@@ -539,6 +584,7 @@ impl Session {
 
     fn pointer_move_inner(&mut self, x: f32, y: f32, emit_pointer: bool) {
         self.input.pos = (x, y);
+        self.engine.borrow_mut().set_pointer(x, y);
         let target = self.engine.borrow().hit_test(x, y);
         self.set_hover(target);
         if let Some(t) = target {
@@ -646,6 +692,9 @@ impl Session {
             _ => 0,
         };
         self.input.buttons |= bit;
+        if button == 0 {
+            self.engine.borrow_mut().set_pointer_down(true);
+        }
         let Some(t) = target else {
             self.move_focus(None);
             return;
@@ -720,6 +769,9 @@ impl Session {
             _ => 0,
         };
         self.input.buttons &= !bit;
+        if button == 0 {
+            self.engine.borrow_mut().set_pointer_down(false);
+        }
         self.input.drag = None;
         if button == 0 {
             self.input.resize_drag = None;

@@ -23,8 +23,82 @@ impl TimingFunction {
                 (step / n).clamp(0.0, 1.0)
             }
             TimingKind::CubicBezier(x1, y1, x2, y2) => cubic_bezier(x1, y1, x2, y2, x),
+            TimingKind::LinearStops(ref stops) => eval_linear_stops(stops, x),
+            TimingKind::Spring { stiffness, damping, mass, velocity } => eval_spring(stiffness, damping, mass, velocity, x),
         }
     }
+}
+
+fn eval_linear_stops(stops: &[(f32, f32)], x: f32) -> f32 {
+    if stops.is_empty() {
+        return x;
+    }
+    if x <= stops[0].0 {
+        return stops[0].1;
+    }
+    let last = stops[stops.len() - 1];
+    if x >= last.0 {
+        return last.1;
+    }
+    for w in stops.windows(2) {
+        let (x0, y0) = w[0];
+        let (x1, y1) = w[1];
+        if x <= x1 {
+            let span = x1 - x0;
+            if span <= 1e-9 {
+                return y1;
+            }
+            let t = (x - x0) / span;
+            return y0 + (y1 - y0) * t;
+        }
+    }
+    last.1
+}
+
+/// Closed-form damped harmonic oscillator from 0 to 1, normalized over its 99.5% settling horizon.
+fn eval_spring(stiffness: f32, damping: f32, mass: f32, velocity: f32, x: f32) -> f32 {
+    if x <= 0.0 {
+        return 0.0;
+    }
+    if x >= 1.0 {
+        return 1.0;
+    }
+    let w0 = (stiffness / mass).sqrt();
+    let zeta = damping / (2.0 * (stiffness * mass).sqrt());
+    // Analytical 99.5% settling horizon so the spring completes cleanly within [0, 1].
+    let horizon = if zeta < 1.0 {
+        (5.3 / (zeta * w0).max(1e-4)).clamp(0.35, 4.0)
+    } else if (zeta - 1.0).abs() < 1e-3 {
+        (6.6 / w0.max(1e-4)).clamp(0.35, 4.0)
+    } else {
+        let slow = w0 * (zeta - (zeta * zeta - 1.0).sqrt());
+        (5.3 / slow.max(1e-4)).clamp(0.35, 4.0)
+    };
+    let sample = |t: f32| -> f32 {
+        if zeta < 1.0 - 1e-4 {
+            let wd = w0 * (1.0 - zeta * zeta).sqrt();
+            let env = (-zeta * w0 * t).exp();
+            let c1 = 1.0;
+            let c2 = (zeta * w0 - velocity) / wd;
+            1.0 - env * (c1 * (wd * t).cos() + c2 * (wd * t).sin())
+        } else if (zeta - 1.0).abs() <= 1e-4 {
+            let env = (-w0 * t).exp();
+            1.0 - env * (1.0 + (w0 - velocity) * t)
+        } else {
+            let root = (zeta * zeta - 1.0).sqrt();
+            let r1 = -w0 * (zeta - root);
+            let r2 = -w0 * (zeta + root);
+            let denom = (r1 - r2).max(1e-6);
+            let a = (velocity - r2) / denom;
+            let b = (r1 - velocity) / denom;
+            1.0 - (a * (r1 * t).exp() + b * (r2 * t).exp())
+        }
+    };
+    let y = sample(x * horizon);
+    // Smoothly absorb the <0.5% tail residual over the final 8% so x=1.0 lands on 1.0 with zero pop.
+    let end = sample(horizon);
+    let tail = ((x - 0.92) / 0.08).clamp(0.0, 1.0);
+    y + (1.0 - end) * (tail * tail * (3.0 - 2.0 * tail))
 }
 
 fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
@@ -949,4 +1023,40 @@ pub fn sample_custom_properties(
         out.insert(name.to_string(), v);
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod timing_tests {
+    use crate::properties::parse_timing;
+
+    #[test]
+    fn spring_timing_overshoots_and_settles_cleanly() {
+        let bouncy = parse_timing("spring(bouncy)").expect("preset parses");
+        assert!((bouncy.eval(0.0) - 0.0).abs() < 1e-6);
+        assert!((bouncy.eval(1.0) - 1.0).abs() < 1e-6);
+        let peak = (1..100).map(|i| bouncy.eval(i as f32 / 100.0)).fold(0.0f32, f32::max);
+        assert!(peak > 1.08, "bouncy spring should overshoot 1.0, peak={peak}");
+
+        // Critically damped and overdamped springs should not overshoot.
+        let critical = parse_timing("spring(100, 20, 1)").expect("critical parses");
+        let over = parse_timing("spring(100, 35, 1)").expect("overdamped parses");
+        for i in 0..=100 {
+            let x = i as f32 / 100.0;
+            assert!(critical.eval(x) <= 1.001, "critical overshot at {x}: {}", critical.eval(x));
+            assert!(over.eval(x) <= 1.001, "overdamped overshot at {x}: {}", over.eval(x));
+        }
+        assert!(parse_timing("spring()").is_some());
+        assert!(parse_timing("spring(snappy)").is_some());
+        assert!(parse_timing("spring(0, 10)").is_none());
+    }
+
+    #[test]
+    fn css_linear_easing_function_interpolates_stops() {
+        let tf = parse_timing("linear(0, 0.25 20%, 0.75, 1)").expect("linear() parses");
+        assert!((tf.eval(0.0) - 0.0).abs() < 1e-6);
+        assert!((tf.eval(0.2) - 0.25).abs() < 1e-5);
+        // Stop 2 is evenly distributed halfway between 20% and 100% -> 60%.
+        assert!((tf.eval(0.6) - 0.75).abs() < 1e-5);
+        assert!((tf.eval(1.0) - 1.0).abs() < 1e-6);
+    }
 }

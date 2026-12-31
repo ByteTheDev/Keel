@@ -132,7 +132,11 @@ pub struct Engine {
     /// canvases and the WebGPU API share it.
     pub gpu: Option<rendrix_gfx::GpuContext>,
     /// Application shaders by the element they are applied to.
-    effects: HashMap<NodeId, Arc<rendrix_gfx::effects::Effect>>,
+    effects: HashMap<NodeId, Vec<Arc<rendrix_gfx::effects::Effect>>>,
+    /// Current pointer position in viewport logical pixels (`[-1e6, -1e6]` when unknown).
+    pub pointer: [f32; 2],
+    /// Whether the primary pointer button is currently pressed.
+    pub pointer_down: bool,
     /// The last paint showed an animated effect, so another frame is due.
     effect_running: std::cell::Cell<bool>,
     pub canvas_scenes: HashMap<NodeId, rendrix_gfx::canvas_scene::CanvasScene>,
@@ -298,6 +302,8 @@ impl Engine {
             canvases: Default::default(),
             gpu: None,
             effects: HashMap::new(),
+            pointer: [-1e6, -1e6],
+            pointer_down: false,
             effect_running: Default::default(),
             canvas_scenes: HashMap::new(),
             retired_images: RefCell::default(),
@@ -560,20 +566,70 @@ impl Engine {
         }
     }
 
-    /// Draw `node` through `effect`, or plainly again.
+    /// Draw `node` through `effect`, or plainly again (replaces any existing effects on `node`).
     pub fn set_effect(&mut self, node: NodeId, effect: Option<Arc<rendrix_gfx::effects::Effect>>) {
         match effect {
-            Some(e) => self.effects.insert(node, e),
-            None => self.effects.remove(&node),
+            Some(e) => {
+                self.effects.insert(node, vec![e]);
+            }
+            None => {
+                self.effects.remove(&node);
+            }
         };
         self.doc.dirty.paint = true;
     }
 
-    pub fn effect(&self, node: NodeId) -> Option<&Arc<rendrix_gfx::effects::Effect>> {
-        if self.effects.is_empty() {
-            return None;
+    /// Append `effect` to the chain of shaders applied to `node`.
+    pub fn push_effect(&mut self, node: NodeId, effect: Arc<rendrix_gfx::effects::Effect>) {
+        self.effects.entry(node).or_default().push(effect);
+        self.doc.dirty.paint = true;
+    }
+
+    /// Remove a specific `effect` instance from `node`'s shader chain.
+    pub fn remove_effect(&mut self, node: NodeId, effect: &Arc<rendrix_gfx::effects::Effect>) {
+        if let Some(list) = self.effects.get_mut(&node) {
+            let before = list.len();
+            list.retain(|e| !Arc::ptr_eq(e, effect));
+            if list.is_empty() {
+                self.effects.remove(&node);
+            }
+            if before != self.effects.get(&node).map_or(0, |l| l.len()) {
+                self.doc.dirty.paint = true;
+            }
         }
-        self.effects.get(&node)
+    }
+
+    pub fn effects_of(&self, node: NodeId) -> &[Arc<rendrix_gfx::effects::Effect>] {
+        if self.effects.is_empty() {
+            return &[];
+        }
+        self.effects.get(&node).map_or(&[], |v| v.as_slice())
+    }
+
+    pub fn effect(&self, node: NodeId) -> Option<&Arc<rendrix_gfx::effects::Effect>> {
+        self.effects_of(node).first()
+    }
+
+    /// Update pointer position for interactive element shaders. Only triggers a repaint when
+    /// at least one attached shader reads pointer coordinates.
+    pub fn set_pointer(&mut self, x: f32, y: f32) {
+        let next = if x < 0.0 && y < 0.0 { [-1e6, -1e6] } else { [x, y] };
+        if self.pointer != next {
+            self.pointer = next;
+            if self.effects.values().flatten().any(|e| e.reads_pointer()) {
+                self.doc.dirty.paint = true;
+            }
+        }
+    }
+
+    /// Update primary pointer button state for interactive element shaders.
+    pub fn set_pointer_down(&mut self, down: bool) {
+        if self.pointer_down != down {
+            self.pointer_down = down;
+            if self.effects.values().flatten().any(|e| e.reads_pointer()) {
+                self.doc.dirty.paint = true;
+            }
+        }
     }
 
     /// Forget every effect: the device they were made with is gone.
@@ -1210,7 +1266,11 @@ impl Engine {
         };
         // An opaque canvas colour: composite translucent backgrounds onto the canvas.
         let bg = if bg.a < 1.0 { canvas.lerp(Color { a: 1.0, ..bg }, bg.a) } else { bg };
-        let list = DisplayList::new(self.viewport.0, self.viewport.1, bg);
+        let mut list = DisplayList::new(self.viewport.0, self.viewport.1, bg);
+        list.pointer = self.pointer;
+        list.pointer_down = self.pointer_down;
+        let s = self.scroll_offset(html, f32::MAX, f32::MAX);
+        list.scroll = [s.0, s.1];
         let mut painter = paint::Painter::new(self, &self.layout_result, list, html);
         painter.set_skip_body_background(skip_body);
         painter.paint_root(&tree);

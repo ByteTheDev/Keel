@@ -1268,17 +1268,20 @@ pub fn gpu_op(host: &DomHost, op: &str, args: &[Val]) -> Result<Val, String> {
             return Ok(Val::Null);
         }
         // [handle, kind?, message?, compilation messages] from: code, [[uniform, type]…],
-        // bytes of uniforms, [texture…], label
+        // bytes of uniforms, [texture…], label, reads_backdrop?, reads_pointer?
         "gfx_program" => {
             let ctx = ctx().ok_or("OperationError: no GPU device is available")?;
             let text = |i: usize| args.get(i).and_then(|v| v.as_str()).unwrap_or("");
             let bad = |e: serde_json::Error| format!("TypeError: {e}");
             let (fields, textures): (Vec<(String, String)>, Vec<String>) = (serde_json::from_str(text(1)).map_err(bad)?, serde_json::from_str(text(3)).map_err(bad)?);
-            let code = effects::source(text(0), &fields, &textures).map_err(|e| format!("TypeError: {e}"))?;
+            let raw_code = text(0);
+            let reads_backdrop = matches!(args.get(5), Some(Val::Bool(true))) || raw_code.contains("sampleBackdrop");
+            let reads_pointer = matches!(args.get(6), Some(Val::Bool(true))) || raw_code.contains(".pointer");
+            let code = effects::source(raw_code, &fields, &textures).map_err(|e| format!("TypeError: {e}"))?;
             let (module, mut fail, messages) = compile(&ctx, Some(text(4)), &code);
             let mut program = None;
             if let (Some(m), None) = (module, &fail) {
-                (program, fail) = scoped(&ctx, || EffectProgram::new(&ctx.device, m, num(2) as u32, textures.len()));
+                (program, fail) = scoped(&ctx, || EffectProgram::new_with_flags(&ctx.device, m, num(2) as u32, textures.len(), reads_backdrop, reads_pointer));
                 gpu.stats.pipelines += fail.is_none() as u64;
             }
             let program = program.filter(|_| fail.is_none()).map(|p| Res::Program(Arc::new(p)));
@@ -1320,7 +1323,7 @@ pub fn gpu_op(host: &DomHost, op: &str, args: &[Val]) -> Result<Val, String> {
             });
             return Ok(gpu.made(0, px.len() as u64, t.map(|texture| Res::Texture { texture, canvas: false }), fail));
         }
-        // program, element, uniforms, textures, animate, margin
+        // program, element, uniforms, textures, animate, margin, append?
         "gfx_effect" => {
             let ctx = ctx().ok_or("OperationError: no GPU device is available")?;
             let program = match gpu.get(h(0), 0, "effect shader").map_err(|e| format!("OperationError: {e}"))? {
@@ -1329,12 +1332,17 @@ pub fn gpu_op(host: &DomHost, op: &str, args: &[Val]) -> Result<Val, String> {
             };
             let views = effect_textures(gpu, strings(3))?;
             let effect = Arc::new(Effect::new(program, &ctx.queue, bytes(2), views, matches!(args.get(4), Some(Val::Bool(true))), num(5) as f32).map_err(|e| format!("TypeError: {e}"))?);
+            let append = matches!(args.get(6), Some(Val::Bool(true)));
             let node = num(1) as u32;
             let mut e = host.engine.borrow_mut();
             if !e.doc.is_alive(node) {
                 return Err("InvalidStateError: the element is gone".to_string());
             }
-            e.set_effect(node, Some(effect.clone()));
+            if append {
+                e.push_effect(node, effect.clone());
+            } else {
+                e.set_effect(node, Some(effect.clone()));
+            }
             return Ok(Val::Num(gpu.insert(0, 0, Res::Effect(effect)) as f64));
         }
         // effect, uniforms or null, textures or null
@@ -1358,9 +1366,7 @@ pub fn gpu_op(host: &DomHost, op: &str, args: &[Val]) -> Result<Val, String> {
             let (node, removed) = (num(0) as u32, gpu.remove(h(1)));
             let mut e = host.engine.borrow_mut();
             if let Some(Res::Effect(old)) = removed {
-                if e.effect(node).is_some_and(|now| Arc::ptr_eq(now, &old)) {
-                    e.set_effect(node, None);
-                }
+                e.remove_effect(node, &old);
             }
             return Ok(Val::Null);
         }

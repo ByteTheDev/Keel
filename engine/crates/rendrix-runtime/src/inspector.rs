@@ -56,7 +56,61 @@ pub fn graphics(session: &Session) -> Value {
             "texture_bytes": textures,
         })
     });
+    v["timeline"] = timeline_slice(session, 40);
     v
+}
+
+/// Recent frame timeline samples + summary statistics (avg, p95, max, layer cache hit rate).
+pub fn timeline(session: &Session) -> Value {
+    timeline_slice(session, session.timeline.len())
+}
+
+fn timeline_slice(session: &Session, max: usize) -> Value {
+    let start = session.timeline.len().saturating_sub(max);
+    let samples: Vec<_> = session.timeline.iter().skip(start).collect();
+    let mut totals: Vec<u64> = samples.iter().map(|s| s.style_micros + s.layout_micros + s.paint_micros + s.cpu_micros).collect();
+    totals.sort_unstable();
+    let count = totals.len();
+    let avg_total = if count > 0 { totals.iter().sum::<u64>() / count as u64 } else { 0 };
+    let p95_total = if count > 0 { totals[(count - 1) * 95 / 100] } else { 0 };
+    let max_total = totals.last().copied().unwrap_or(0);
+    let gpu_vals: Vec<u64> = samples.iter().filter_map(|s| s.gpu_micros).collect();
+    let avg_gpu = if !gpu_vals.is_empty() { Some(gpu_vals.iter().sum::<u64>() / gpu_vals.len() as u64) } else { None };
+    let total_layers: u64 = samples.iter().map(|s| s.layers as u64).sum();
+    let total_reused: u64 = samples.iter().map(|s| s.layers_reused as u64).sum();
+    let cache_hit_rate = if total_layers > 0 { total_reused as f64 / total_layers as f64 } else { 0.0 };
+    let frames: Vec<Value> = samples
+        .iter()
+        .map(|s| {
+            json!({
+                "frame": s.frame,
+                "style_micros": s.style_micros,
+                "layout_micros": s.layout_micros,
+                "paint_micros": s.paint_micros,
+                "cpu_micros": s.cpu_micros,
+                "gpu_micros": s.gpu_micros,
+                "total_micros": s.style_micros + s.layout_micros + s.paint_micros + s.cpu_micros,
+                "draws": s.draws,
+                "passes": s.passes,
+                "layers": s.layers,
+                "layers_reused": s.layers_reused,
+                "damaged_pixels": s.damaged_pixels,
+                "pixels": s.pixels,
+                "texture_bytes": s.texture_bytes,
+            })
+        })
+        .collect();
+    json!({
+        "frames": frames,
+        "summary": {
+            "count": count,
+            "avg_total_micros": avg_total,
+            "p95_total_micros": p95_total,
+            "max_total_micros": max_total,
+            "avg_gpu_micros": avg_gpu,
+            "cache_hit_rate": cache_hit_rate,
+        }
+    })
 }
 
 pub fn snapshot(session: &Session) -> Value {

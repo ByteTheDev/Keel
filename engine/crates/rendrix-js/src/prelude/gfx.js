@@ -77,7 +77,19 @@ class Shader {
     const layout = uniformLayout(desc.uniforms);
     if (layout.size > 4096) throw new RangeError('createShader: uniforms are limited to 4096 bytes');
     this.label = desc.label === undefined ? '' : String(desc.label);
-    const state = { code: desc.code, layout, defaults: { ...desc.uniforms }, textures, animate: desc.animate === undefined ? /\.\s*time\b/.test(desc.code) : !!desc.animate, handle: 0, waiting: [], effects: new Set(), disposed: false };
+    const state = {
+      code: desc.code,
+      layout,
+      defaults: { ...desc.uniforms },
+      textures,
+      animate: desc.animate === undefined ? /\.\s*time\b/.test(desc.code) : !!desc.animate,
+      backdrop: desc.backdrop === undefined ? /\bsampleBackdrop\s*\(/.test(desc.code) : !!desc.backdrop,
+      pointer: /\.\s*pointer(?:Uv|Down)?\b/.test(desc.code),
+      handle: 0,
+      waiting: [],
+      effects: new Set(),
+      disposed: false,
+    };
     Object.defineProperty(this, '_s', { value: state });
     this.ready = new Promise((resolve, reject) => { state.resolve = resolve; state.reject = reject; });
     this.ready.catch(() => {}); // reported below, whether or not anyone waits
@@ -88,7 +100,7 @@ class Shader {
     const s = this._s;
     if (s.disposed) return;
     const fields = [...s.layout.fields].map(([name, f]) => [name, f.type]);
-    const [handle, kind, message, info] = call('gfx_program', s.code, JSON.stringify(fields), s.layout.size, JSON.stringify(Object.keys(s.textures)), this.label);
+    const [handle, kind, message, info] = call('gfx_program', s.code, JSON.stringify(fields), s.layout.size, JSON.stringify(Object.keys(s.textures)), this.label, s.backdrop, s.pointer);
     if (kind) {
       const error = new ShaderError(this.label, s.code, info ? JSON.parse(info) : [], message);
       console.error(`[rendrix.gfx] ${error.message}`);
@@ -101,12 +113,24 @@ class Shader {
     for (const e of waiting) e._attach();
     s.resolve(this);
   }
-  /** Draw `element` through this shader. An element has one effect; a new one replaces it. */
+  /** Draw `element` through this shader. Pass `{ append: true }` to chain onto existing effects. */
   apply(element, options = {}) {
     if (!element || !element[ID] || element.nodeType !== 1) throw new TypeError('apply: an element is required');
     if (this._s.disposed) fail('InvalidStateError', 'apply: the shader was disposed');
+    const append = !!options.append;
     const e = new Effect(this, element, options);
-    if (element._gfxEffect) element._gfxEffect.dispose();
+    if (!append) {
+      if (Array.isArray(element._gfxEffects)) {
+        for (const prev of [...element._gfxEffects]) prev.dispose();
+      } else if (element._gfxEffect) {
+        element._gfxEffect.dispose();
+      }
+      Object.defineProperty(element, '_gfxEffects', { value: [e], configurable: true, writable: true });
+    } else {
+      const list = Array.isArray(element._gfxEffects) ? element._gfxEffects : (element._gfxEffect ? [element._gfxEffect] : []);
+      list.push(e);
+      Object.defineProperty(element, '_gfxEffects', { value: list, configurable: true, writable: true });
+    }
     Object.defineProperty(element, '_gfxEffect', { value: e, configurable: true, writable: true });
     this._s.effects.add(new WeakRef(e));
     if (this._s.handle) e._attach(); else this._s.waiting.push(e);
@@ -125,10 +149,10 @@ class Shader {
 
 const releasedTextures = new FinalizationRegistry(list => N('gpu_drop', words([list.effect, ...list.owned])));
 class Effect {
-  constructor(shader, element, { uniforms, textures, animate, margin = 0 }) {
+  constructor(shader, element, { uniforms, textures, animate, margin = 0, append = false }) {
     const s = shader._s;
     this.shader = shader; this.element = element;
-    const state = { data: new Float32Array(s.layout.size / 4), sources: {}, held: { effect: 0, owned: [] }, animate: animate === undefined ? s.animate : !!animate, margin: +margin || 0, disposed: false };
+    const state = { data: new Float32Array(s.layout.size / 4), sources: {}, held: { effect: 0, owned: [] }, animate: animate === undefined ? s.animate : !!animate, margin: +margin || 0, append: !!append, disposed: false };
     Object.defineProperty(this, '_s', { value: state });
     writeUniforms(s.layout, s.defaults, state.data);
     writeUniforms(s.layout, uniforms, state.data);
@@ -166,7 +190,7 @@ class Effect {
     if (s.disposed) return;
     s.handles = null; s.held.owned = []; s.held.effect = 0;
     const textures = this._textures(Object.keys(s.sources));
-    s.held.effect = call('gfx_effect', this.shader._s.handle, this.element[ID], new Uint8Array(s.data.buffer), textures, s.animate, s.margin);
+    s.held.effect = call('gfx_effect', this.shader._s.handle, this.element[ID], new Uint8Array(s.data.buffer), textures, s.animate, s.margin, s.append);
   }
   /** Change uniforms and textures; the others keep their values. */
   set({ uniforms, textures } = {}) {
@@ -185,7 +209,14 @@ class Effect {
     releasedTextures.unregister(s);
     for (const r of this.shader._s.effects) if (r.deref() === this) this.shader._s.effects.delete(r);
     this.shader._s.waiting = this.shader._s.waiting.filter(e => e !== this);
-    if (this.element._gfxEffect === this) this.element._gfxEffect = null;
+    if (Array.isArray(this.element._gfxEffects)) {
+      const idx = this.element._gfxEffects.indexOf(this);
+      if (idx !== -1) this.element._gfxEffects.splice(idx, 1);
+    }
+    if (this.element._gfxEffect === this) {
+      const list = this.element._gfxEffects;
+      this.element._gfxEffect = Array.isArray(list) && list.length ? list[list.length - 1] : null;
+    }
     if (s.held.effect) N('gfx_detach', this.element[ID], s.held.effect);
     if (s.held.owned.length) N('gpu_drop', words(s.held.owned));
     s.held.effect = 0; s.held.owned = [];

@@ -69,6 +69,7 @@ fn run(host: &DomHost, op: &str, args: &[Val]) -> Result<Val, String> {
             None => Val::Null,
         }),
         "canvas_font_ok" => Ok(Val::Bool(canvas::parse_font(str_of(args, 0)).is_some())),
+        "canvas_filter_ok" => Ok(Val::Bool(canvas::parse_canvas_filter(str_of(args, 0)).is_some())),
         "canvas_composite_name" => Ok(Val::Str(canvas::CompositeOp::parse(str_of(args, 0)).as_str().to_string())),
         "canvas_backend" => {
             let n = node(args, 0)?;
@@ -152,7 +153,7 @@ const ARGS: [usize; 41] = [
     2, 1, 2, // 29 fill, 30 stroke, 31 clip
     4, 4, 4, // 32 fill rect, 33 stroke rect, 34 clear rect
     5, 9, 9, // 35 text, 36 draw canvas, 37 draw image
-    0, 0, 0,
+    10, 1, 0, // 38 set pattern (is_stroke, is_canvas, src, repeat, a, b, c, d, e, f), 39 set filter
 ];
 const PATH: usize = 100;
 
@@ -175,14 +176,18 @@ fn batch(host: &DomHost, words: &[f64], strings: &[Val]) {
             PATH.. => {
                 host.paths.borrow_mut().edit(a[0] as u64, |p| path_cmd(p, op - PATH, &a[1..]));
             }
-            35..=37 => {
+            35..=39 => {
                 if let Some(n) = n {
                     let drawn = match op {
                         35 => fill_text(host, n, string(a[0]), a[1] as f32, a[2] as f32, (!a[3].is_nan()).then_some(a[3] as f32), a[4] != 0.0),
                         36 => draw_canvas(host, n, a[0] as u32, rect8(&a[1..])),
-                        _ => draw_url(host, n, string(a[0]), rect8(&a[1..])),
+                        37 => draw_url(host, n, string(a[0]), rect8(&a[1..])),
+                        38 => set_pattern(host, n, a, &string),
+                        _ => with(host, n, |c| {
+                            c.set_filter(string(a[0]));
+                        }),
                     };
-                    if drawn.is_ok() && !touched.contains(&n) {
+                    if op <= 37 && drawn.is_ok() && !touched.contains(&n) {
                         touched.push(n);
                     }
                 }
@@ -329,6 +334,52 @@ fn draw_url(host: &DomHost, n: u32, url: &str, (from, to): ([f32; 4], [f32; 4]))
     let entry = host.engine.borrow().image_pixels(url);
     let Some(e) = entry.filter(|e| in_source(from, e.width, e.height)) else { return Ok(()) };
     with(host, n, |c| c.draw_image(&e.rgba, (e.width, e.height), Some(e.id as u64), from, to))
+}
+
+/// Set a `CanvasPattern` as fill or stroke paint from a canvas node or decoded image URL.
+fn set_pattern<'a>(host: &DomHost, n: u32, a: &[f64], string: &impl Fn(f64) -> &'a str) -> Result<(), String> {
+    let is_stroke = a[0] != 0.0;
+    let is_canvas = a[1] != 0.0;
+    let repeat = match a[3] as u32 {
+        1 => canvas::RepeatMode::RepeatX,
+        2 => canvas::RepeatMode::RepeatY,
+        3 => canvas::RepeatMode::NoRepeat,
+        _ => canvas::RepeatMode::Repeat,
+    };
+    let transform = [a[4] as f32, a[5] as f32, a[6] as f32, a[7] as f32, a[8] as f32, a[9] as f32];
+    let (pixels, width, height, key) = if is_canvas {
+        let src = a[2] as u32;
+        let e = host.engine.borrow();
+        let Some((w, h, px)) = e.canvases.read_canvas(src, |c| {
+            c.map(|c| {
+                let (w, h) = c.size();
+                (w, h, c.get_data(0, 0, w, h))
+            })
+        }) else {
+            return Ok(());
+        };
+        if w == 0 || h == 0 {
+            return Ok(());
+        }
+        let mut key = 0x5041_5454_0000_0000u64 ^ (src as u64);
+        for chunk in px.chunks(64) {
+            for &b in chunk.iter().take(4) {
+                key = key.wrapping_mul(0x100000001b3) ^ (b as u64);
+            }
+        }
+        (Arc::new(px), w, h, key)
+    } else {
+        let url = string(a[2]);
+        let Some(e) = host.engine.borrow().image_pixels(url) else { return Ok(()) };
+        if e.width == 0 || e.height == 0 {
+            return Ok(());
+        }
+        (e.rgba.clone(), e.width, e.height, 0x5041_5449_0000_0000u64 ^ (e.id as u64))
+    };
+    let pat = Paint::Pattern(canvas::CanvasPattern { pixels, width, height, repeat, transform, key });
+    with(host, n, |c| {
+        if is_stroke { c.set_stroke(pat) } else { c.set_fill(pat) }
+    })
 }
 
 fn in_source(r: [f32; 4], w: u32, h: u32) -> bool {
