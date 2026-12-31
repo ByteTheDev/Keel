@@ -93,12 +93,63 @@ pub struct ConicGradient {
     pub stops: Vec<(f32, Color)>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RepeatMode {
+    Repeat,
+    RepeatX,
+    RepeatY,
+    NoRepeat,
+}
+
+impl RepeatMode {
+    pub fn parse(s: &str) -> Option<RepeatMode> {
+        match s {
+            "" | "repeat" => Some(RepeatMode::Repeat),
+            "repeat-x" => Some(RepeatMode::RepeatX),
+            "repeat-y" => Some(RepeatMode::RepeatY),
+            "no-repeat" => Some(RepeatMode::NoRepeat),
+            _ => None,
+        }
+    }
+    pub fn repeats_x(self) -> bool {
+        matches!(self, RepeatMode::Repeat | RepeatMode::RepeatX)
+    }
+    pub fn repeats_y(self) -> bool {
+        matches!(self, RepeatMode::Repeat | RepeatMode::RepeatY)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct CanvasPattern {
+    /// Straight-alpha RGBA pixels, row-major.
+    pub pixels: std::sync::Arc<Vec<u8>>,
+    pub width: u32,
+    pub height: u32,
+    pub repeat: RepeatMode,
+    /// Pattern-space transform (`setTransform`), default identity.
+    pub transform: [f32; 6],
+    /// Stable cache key for the GPU texture LRU.
+    pub key: u64,
+}
+
+impl PartialEq for CanvasPattern {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key
+            && self.width == other.width
+            && self.height == other.height
+            && self.repeat == other.repeat
+            && self.transform == other.transform
+            && std::sync::Arc::ptr_eq(&self.pixels, &other.pixels)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Paint {
     Solid(Color),
     Linear(LinearGradient),
     Radial(RadialGradient),
     Conic(ConicGradient),
+    Pattern(CanvasPattern),
 }
 
 impl Paint {
@@ -106,6 +157,7 @@ impl Paint {
     pub(crate) fn alpha(&self) -> f32 {
         let stops = match self {
             Paint::Solid(c) => return c.a,
+            Paint::Pattern(p) => return if p.width > 0 && p.height > 0 { 1.0 } else { 0.0 },
             Paint::Linear(g) => &g.stops,
             Paint::Radial(g) => &g.stops,
             Paint::Conic(g) => &g.stops,
@@ -218,6 +270,7 @@ struct Saved {
     font: CanvasFont,
     align: CanvasTextAlign,
     baseline: CanvasTextBaseline,
+    filter_cm: Option<[[f32; 4]; 4]>,
 }
 
 /// Parsed CSS font shorthand for canvas text (`10px sans-serif` default). Only the fields
@@ -435,6 +488,7 @@ pub struct Canvas2D {
     font: CanvasFont,
     align: CanvasTextAlign,
     baseline: CanvasTextBaseline,
+    filter_cm: Option<[[f32; 4]; 4]>,
     dirty: Option<[u32; 4]>,
     gpu: Option<Box<Recorder>>,
     /// The store's GPU state, for canvases that become large enough on resize.
@@ -471,6 +525,7 @@ impl Canvas2D {
             font: CanvasFont::default(),
             align: CanvasTextAlign::Start,
             baseline: CanvasTextBaseline::Alphabetic,
+            filter_cm: None,
             dirty: None,
             gpu: None,
             share: None,
@@ -555,6 +610,7 @@ impl Canvas2D {
             font: self.font.clone(),
             align: self.align,
             baseline: self.baseline,
+            filter_cm: self.filter_cm,
         });
     }
 
@@ -576,6 +632,7 @@ impl Canvas2D {
             self.font = s.font;
             self.align = s.align;
             self.baseline = s.baseline;
+            self.filter_cm = s.filter_cm;
         }
     }
 
@@ -599,6 +656,48 @@ impl Canvas2D {
 
     pub fn set_stroke(&mut self, p: Paint) {
         self.stroke = p;
+    }
+
+    /// Set `ctx.filter` from a CSS filter string (`"none"` or a chain of `brightness()`,
+    /// `contrast()`, `grayscale()`, `sepia()`, `saturate()`, `hue-rotate()`, `invert()`,
+    /// `opacity()`). Returns `false` if the string is invalid (keeping the previous filter).
+    pub fn set_filter(&mut self, spec: &str) -> bool {
+        match parse_canvas_filter(spec) {
+            Some(cm) => {
+                self.filter_cm = cm;
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn filtered(&self, p: &Paint) -> Paint {
+        let Some(cm) = self.filter_cm else { return p.clone() };
+        match p {
+            Paint::Solid(c) => Paint::Solid(apply_cm(*c, &cm)),
+            Paint::Linear(g) => Paint::Linear(LinearGradient {
+                stops: g.stops.iter().map(|(o, c)| (*o, apply_cm(*c, &cm))).collect(),
+                ..g.clone()
+            }),
+            Paint::Radial(g) => Paint::Radial(RadialGradient {
+                stops: g.stops.iter().map(|(o, c)| (*o, apply_cm(*c, &cm))).collect(),
+                ..g.clone()
+            }),
+            Paint::Conic(g) => Paint::Conic(ConicGradient {
+                stops: g.stops.iter().map(|(o, c)| (*o, apply_cm(*c, &cm))).collect(),
+                ..g.clone()
+            }),
+            Paint::Pattern(pat) => {
+                let mut px = (*pat.pixels).clone();
+                apply_cm_rgba(&mut px, &cm);
+                let h = cm_hash(&cm);
+                Paint::Pattern(CanvasPattern {
+                    pixels: std::sync::Arc::new(px),
+                    key: pat.key.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ h,
+                    ..pat.clone()
+                })
+            }
+        }
     }
 
     /// Non-finite or non-positive widths are ignored (per spec).
@@ -841,7 +940,7 @@ impl Canvas2D {
 
     fn fill_corners(&mut self, r: [f32; 4], clear: bool) {
         let Some(inv) = self.inverse() else { return };
-        let paint = if clear { Paint::Solid(Color::TRANSPARENT) } else { self.fill.clone() };
+        let paint = if clear { Paint::Solid(Color::TRANSPARENT) } else { self.filtered(&self.fill) };
         if !clear && paint.alpha() * self.alpha <= 0.0 {
             return;
         }
@@ -871,7 +970,7 @@ impl Canvas2D {
 
     pub fn stroke_rect(&mut self, x: f32, y: f32, w: f32, h: f32) {
         let Some(inv) = self.inverse() else { return };
-        let paint = self.stroke.clone();
+        let paint = self.filtered(&self.stroke);
         if paint.alpha() * self.alpha <= 0.0 {
             return;
         }
@@ -895,6 +994,15 @@ impl Canvas2D {
         if from[2] == 0.0 || from[3] == 0.0 || to[2] == 0.0 || to[3] == 0.0 || src.len() < sw as usize * sh as usize * 4 {
             return;
         }
+        let filtered_buf;
+        let (src, key) = if let Some(cm) = self.filter_cm {
+            let mut copy = src[..(sw as usize * sh as usize * 4)].to_vec();
+            apply_cm_rgba(&mut copy, &cm);
+            filtered_buf = copy;
+            (filtered_buf.as_slice(), key.map(|k| k.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ cm_hash(&cm)))
+        } else {
+            (src, key)
+        };
         let Some(inv) = self.inverse() else { return };
         if let Some(shared) = self.gpu() {
             let tex = {
@@ -1251,7 +1359,7 @@ impl Canvas2D {
 
     fn fill_impl(&mut self, cmds: &[PathCmd], evenodd: bool) {
         let Some(inv) = self.inverse() else { return };
-        let paint = self.fill.clone();
+        let paint = self.filtered(&self.fill);
         if paint.alpha() * self.alpha <= 0.0 {
             return;
         }
@@ -1266,7 +1374,7 @@ impl Canvas2D {
 
     fn stroke_impl(&mut self, cmds: &[PathCmd]) {
         let Some(inv) = self.inverse() else { return };
-        let paint = self.stroke.clone();
+        let paint = self.filtered(&self.stroke);
         if paint.alpha() * self.alpha <= 0.0 {
             return;
         }
@@ -1475,7 +1583,190 @@ fn sample(paint: &Paint, inv: [f32; 6], x: f32, y: f32) -> [f32; 4] {
             let u = user();
             conic_at(&g.stops, u[0] - g.x, u[1] - g.y, g.start)
         }
+        Paint::Pattern(pat) => {
+            if pat.width == 0 || pat.height == 0 {
+                return [0.0; 4];
+            }
+            let p_inv = invert_affine(pat.transform).unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+            let u = apply_affine(p_inv, user());
+            let (w, h) = (pat.width as i32, pat.height as i32);
+            let mut ix = u[0].floor() as i32;
+            let mut iy = u[1].floor() as i32;
+            if pat.repeat.repeats_x() {
+                ix = ix.rem_euclid(w);
+            } else if ix < 0 || ix >= w {
+                return [0.0; 4];
+            }
+            if pat.repeat.repeats_y() {
+                iy = iy.rem_euclid(h);
+            } else if iy < 0 || iy >= h {
+                return [0.0; 4];
+            }
+            let off = (iy as usize * pat.width as usize + ix as usize) * 4;
+            if off + 4 > pat.pixels.len() {
+                return [0.0; 4];
+            }
+            [
+                pat.pixels[off] as f32 / 255.0,
+                pat.pixels[off + 1] as f32 / 255.0,
+                pat.pixels[off + 2] as f32 / 255.0,
+                pat.pixels[off + 3] as f32 / 255.0,
+            ]
+        }
     }
+}
+
+/// Parse a Canvas 2D CSS filter string into an optional 4x4 colour matrix (`None` for `"none"`).
+pub fn parse_canvas_filter(spec: &str) -> Option<Option<[[f32; 4]; 4]>> {
+    let s = spec.trim();
+    if s.eq_ignore_ascii_case("none") {
+        return Some(None);
+    }
+    let mut cm = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [1.0, 0.0, 0.0, 0.0], // [alpha_scale, 0, 0, 0]
+    ];
+    let mut rest = s;
+    let mut count = 0usize;
+    while !rest.is_empty() {
+        let open = rest.find('(')?;
+        let close = rest[open + 1..].find(')')? + open + 1;
+        let name = rest[..open].trim().to_ascii_lowercase();
+        let arg = rest[open + 1..close].trim();
+        rest = rest[close + 1..].trim_start();
+        count += 1;
+        let num_or_pct = |a: &str| -> Option<f32> {
+            if let Some(p) = a.strip_suffix('%') {
+                p.trim().parse::<f32>().ok().map(|v| v / 100.0)
+            } else {
+                a.parse::<f32>().ok()
+            }
+        };
+        let mul_rgb = |cur: &mut [[f32; 4]; 4], m: [[f32; 4]; 3]| {
+            let mut next = *cur;
+            for r in 0..3 {
+                for c in 0..3 {
+                    next[r][c] = m[r][0] * cur[0][c] + m[r][1] * cur[1][c] + m[r][2] * cur[2][c];
+                }
+                next[r][3] = m[r][0] * cur[0][3] + m[r][1] * cur[1][3] + m[r][2] * cur[2][3] + m[r][3];
+            }
+            *cur = next;
+        };
+        match name.as_str() {
+            "brightness" => {
+                let k = num_or_pct(arg)?.max(0.0);
+                mul_rgb(&mut cm, [[k, 0.0, 0.0, 0.0], [0.0, k, 0.0, 0.0], [0.0, 0.0, k, 0.0]]);
+            }
+            "contrast" => {
+                let k = num_or_pct(arg)?.max(0.0);
+                let o = 0.5 * (1.0 - k);
+                mul_rgb(&mut cm, [[k, 0.0, 0.0, o], [0.0, k, 0.0, o], [0.0, 0.0, k, o]]);
+            }
+            "grayscale" => {
+                let a = num_or_pct(arg)?.clamp(0.0, 1.0);
+                let inv = 1.0 - a;
+                mul_rgb(
+                    &mut cm,
+                    [
+                        [0.2126 * a + inv, 0.7152 * a, 0.0722 * a, 0.0],
+                        [0.2126 * a, 0.7152 * a + inv, 0.0722 * a, 0.0],
+                        [0.2126 * a, 0.7152 * a, 0.0722 * a + inv, 0.0],
+                    ],
+                );
+            }
+            "sepia" => {
+                let a = num_or_pct(arg)?.clamp(0.0, 1.0);
+                let inv = 1.0 - a;
+                mul_rgb(
+                    &mut cm,
+                    [
+                        [inv + 0.393 * a, 0.769 * a, 0.189 * a, 0.0],
+                        [0.349 * a, inv + 0.686 * a, 0.168 * a, 0.0],
+                        [0.272 * a, 0.534 * a, inv + 0.131 * a, 0.0],
+                    ],
+                );
+            }
+            "saturate" => {
+                let s = num_or_pct(arg)?.max(0.0);
+                mul_rgb(
+                    &mut cm,
+                    [
+                        [0.2126 + 0.7874 * s, 0.7152 - 0.7152 * s, 0.0722 - 0.0722 * s, 0.0],
+                        [0.2126 - 0.2126 * s, 0.7152 + 0.2848 * s, 0.0722 - 0.0722 * s, 0.0],
+                        [0.2126 - 0.2126 * s, 0.7152 - 0.7152 * s, 0.0722 + 0.9278 * s, 0.0],
+                    ],
+                );
+            }
+            "hue-rotate" => {
+                let rad = if let Some(d) = arg.strip_suffix("deg") {
+                    d.trim().parse::<f32>().ok()?.to_radians()
+                } else if let Some(r) = arg.strip_suffix("rad") {
+                    r.trim().parse::<f32>().ok()?
+                } else if let Some(t) = arg.strip_suffix("turn") {
+                    t.trim().parse::<f32>().ok()? * std::f32::consts::TAU
+                } else if arg == "0" {
+                    0.0
+                } else {
+                    return None;
+                };
+                let (c, s) = (rad.cos(), rad.sin());
+                mul_rgb(
+                    &mut cm,
+                    [
+                        [0.213 + 0.787 * c - 0.213 * s, 0.715 - 0.715 * c - 0.715 * s, 0.072 - 0.072 * c + 0.928 * s, 0.0],
+                        [0.213 - 0.213 * c + 0.143 * s, 0.715 + 0.285 * c + 0.140 * s, 0.072 - 0.072 * c - 0.283 * s, 0.0],
+                        [0.213 - 0.213 * c - 0.787 * s, 0.715 - 0.715 * c + 0.715 * s, 0.072 + 0.928 * c + 0.072 * s, 0.0],
+                    ],
+                );
+            }
+            "invert" => {
+                let a = num_or_pct(arg)?.clamp(0.0, 1.0);
+                let k = 1.0 - 2.0 * a;
+                mul_rgb(&mut cm, [[k, 0.0, 0.0, a], [0.0, k, 0.0, a], [0.0, 0.0, k, a]]);
+            }
+            "opacity" => {
+                let a = num_or_pct(arg)?.clamp(0.0, 1.0);
+                cm[3][0] *= a;
+            }
+            _ => return None,
+        }
+    }
+    if count == 0 {
+        return None;
+    }
+    Some(Some(cm))
+}
+
+fn apply_cm(c: Color, cm: &[[f32; 4]; 4]) -> Color {
+    let r = (cm[0][0] * c.r + cm[0][1] * c.g + cm[0][2] * c.b + cm[0][3]).clamp(0.0, 1.0);
+    let g = (cm[1][0] * c.r + cm[1][1] * c.g + cm[1][2] * c.b + cm[1][3]).clamp(0.0, 1.0);
+    let b = (cm[2][0] * c.r + cm[2][1] * c.g + cm[2][2] * c.b + cm[2][3]).clamp(0.0, 1.0);
+    let a = (c.a * cm[3][0]).clamp(0.0, 1.0);
+    Color::rgba(r, g, b, a)
+}
+
+fn apply_cm_rgba(rgba: &mut [u8], cm: &[[f32; 4]; 4]) {
+    for px in rgba.chunks_exact_mut(4) {
+        let c = Color::rgba(px[0] as f32 / 255.0, px[1] as f32 / 255.0, px[2] as f32 / 255.0, px[3] as f32 / 255.0);
+        let o = apply_cm(c, cm);
+        px[0] = (o.r * 255.0 + 0.5) as u8;
+        px[1] = (o.g * 255.0 + 0.5) as u8;
+        px[2] = (o.b * 255.0 + 0.5) as u8;
+        px[3] = (o.a * 255.0 + 0.5) as u8;
+    }
+}
+
+fn cm_hash(cm: &[[f32; 4]; 4]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for row in cm {
+        for v in row {
+            h ^= v.to_bits() as u64;
+            h = h.wrapping_mul(0x0000_0100_0000_01B3);
+        }
+    }
+    h
 }
 
 // ---- path flattening ------------------------------------------------------------------------
@@ -1665,6 +1956,10 @@ fn apply_affine(m: [f32; 6], p: [f32; 2]) -> [f32; 2] {
         m[0] * p[0] + m[2] * p[1] + m[4],
         m[1] * p[0] + m[3] * p[1] + m[5],
     ]
+}
+
+pub(crate) fn invert_affine_pub(m: [f32; 6]) -> Option<[f32; 6]> {
+    invert_affine(m)
 }
 
 fn invert_affine(m: [f32; 6]) -> Option<[f32; 6]> {

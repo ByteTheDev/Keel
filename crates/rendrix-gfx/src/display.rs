@@ -202,8 +202,8 @@ pub struct LayerInfo {
     /// `rect`) and composited as a quad through this homography, row-major
     /// `[x', y', w] = H · [x, y, 1]`, into the parent's coordinates.
     pub projection: Option<[f32; 9]>,
-    /// An application shader the layer's pixels go through before anything else here applies.
-    pub effect: Option<Arc<crate::effects::Effect>>,
+    /// Application shaders the layer's pixels pass through in order before anything else here applies.
+    pub effects: Vec<Arc<crate::effects::Effect>>,
 }
 
 impl LayerInfo {
@@ -220,7 +220,7 @@ impl LayerInfo {
             || self.blend != BlendMode::Normal
             || self.isolate
             || self.projection.is_some()
-            || self.effect.is_some()
+            || !self.effects.is_empty()
     }
 }
 
@@ -276,11 +276,28 @@ pub struct DisplayList {
     /// Set when any [`Item::PushLayer`] is present; lets the renderer skip all
     /// offscreen-target allocation on ordinary frames.
     pub has_layers: bool,
+    /// Current pointer position in viewport logical pixels (`[-1e6, -1e6]` when unknown).
+    pub pointer: [f32; 2],
+    /// Whether the primary pointer button is currently pressed.
+    pub pointer_down: bool,
+    /// Current root viewport scroll offset in logical pixels.
+    pub scroll: [f32; 2],
 }
 
 impl DisplayList {
     pub fn new(width: f32, height: f32, background: Color) -> Self {
-        DisplayList { scenes: None, width, height, background, items: Vec::new(), has_3d: false, has_layers: false }
+        DisplayList {
+            scenes: None,
+            width,
+            height,
+            background,
+            items: Vec::new(),
+            has_3d: false,
+            has_layers: false,
+            pointer: [-1e6, -1e6],
+            pointer_down: false,
+            scroll: [0.0, 0.0],
+        }
     }
     pub fn scenes_mut(&mut self) -> &mut crate::SceneStore {
         std::sync::Arc::make_mut(self.scenes.get_or_insert_with(Default::default))

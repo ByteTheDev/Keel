@@ -1518,7 +1518,25 @@ function canvasColor(key) {
   }
   return v;
 }
-const canvasFontOk = memo('canvas_font_ok'), compositeName = memo('canvas_composite_name');
+const canvasFontOk = memo('canvas_font_ok'), canvasFilterOk = memo('canvas_filter_ok'), compositeName = memo('canvas_composite_name');
+
+class CanvasPattern {
+  constructor(src, repeat) {
+    this._src = src;
+    this._repeat = repeat;
+    this._xf = [1, 0, 0, 1, 0, 0];
+  }
+  setTransform(m) {
+    if (!m || typeof m !== 'object') { this._xf = [1, 0, 0, 1, 0, 0]; return; }
+    const a = m.a !== undefined ? +m.a : (m.m11 !== undefined ? +m.m11 : 1);
+    const b = m.b !== undefined ? +m.b : (m.m12 !== undefined ? +m.m12 : 0);
+    const c = m.c !== undefined ? +m.c : (m.m21 !== undefined ? +m.m21 : 0);
+    const d = m.d !== undefined ? +m.d : (m.m22 !== undefined ? +m.m22 : 1);
+    const e = m.e !== undefined ? +m.e : (m.m41 !== undefined ? +m.m41 : 0);
+    const f = m.f !== undefined ? +m.f : (m.m42 !== undefined ? +m.m42 : 0);
+    if ([a, b, c, d, e, f].every(Number.isFinite)) this._xf = [a, b, c, d, e, f];
+  }
+}
 
 class CanvasGradient {
   constructor(shape) { this._shape = shape; this._stops = []; this._json = null; this._bad = false; }
@@ -1611,6 +1629,7 @@ class CanvasRenderingContext2D {
     this._font = '10px sans-serif'; this._align = 'start'; this._baseline = 'alphabetic';
     this._shadowColor = 'rgba(0, 0, 0, 0)'; this._shadowBlur = 0; this._shadowX = 0; this._shadowY = 0;
     this._composite = 'source-over';
+    this._filter = 'none';
     this._stack = [];
   }
   get canvas() { return wrap(this._id); }
@@ -1620,13 +1639,13 @@ class CanvasRenderingContext2D {
   save() {
     canvasCmd(this, 1, 0);
     this._stack.push([this._fill, this._stroke, this._lineWidth, this._lineCap, this._lineJoin, this._alpha, this._composite,
-      this._font, this._align, this._baseline, this._shadowColor, this._shadowBlur, this._shadowX, this._shadowY]);
+      this._font, this._align, this._baseline, this._shadowColor, this._shadowBlur, this._shadowX, this._shadowY, this._filter]);
   }
   restore() {
     canvasCmd(this, 2, 0);
     const s = this._stack.pop();
     if (s) [this._fill, this._stroke, this._lineWidth, this._lineCap, this._lineJoin, this._alpha, this._composite,
-      this._font, this._align, this._baseline, this._shadowColor, this._shadowBlur, this._shadowX, this._shadowY] = s;
+      this._font, this._align, this._baseline, this._shadowColor, this._shadowBlur, this._shadowX, this._shadowY, this._filter] = s;
   }
   // ----- transform (canvas matrix convention: x' = a*x + c*y + e) -----
   _matrix(op, a, b, c, d, e, f) { canvasCmd(this, op, 6); put4(a, b, c, d); put2(e, f); }
@@ -1648,6 +1667,20 @@ class CanvasRenderingContext2D {
       canvasCmd(this, op, 4);
       cmdWords[cmdLen] = c[0]; cmdWords[cmdLen + 1] = c[1]; cmdWords[cmdLen + 2] = c[2]; cmdWords[cmdLen + 3] = c[3];
       cmdLen += 4;
+      return true;
+    }
+    if (v instanceof CanvasPattern) {
+      const src = v._src;
+      const isCanvas = src instanceof HTMLCanvasElement || src instanceof ImageBitmap;
+      if (isCanvas && (src._canvas || src)._ctxGPU) settleCanvas(src);
+      canvasCmd(this, 38, 10);
+      cmdWords[cmdLen++] = op === 15 ? 1 : 0;
+      cmdWords[cmdLen++] = isCanvas ? 1 : 0;
+      if (isCanvas) cmdWords[cmdLen++] = src[ID];
+      else putString(src.getAttribute('src') || '');
+      cmdWords[cmdLen++] = v._repeat;
+      put4(v._xf[0], v._xf[1], v._xf[2], v._xf[3]);
+      put2(v._xf[4], v._xf[5]);
       return true;
     }
     if (v instanceof CanvasGradient) {
@@ -1719,6 +1752,11 @@ class CanvasRenderingContext2D {
   // Non-separable modes (hue/saturation/color/luminosity) fall back to source-over.
   get globalCompositeOperation() { return this._composite; }
   set globalCompositeOperation(v) { v = compositeName(String(v)); this._str(22, v); this._composite = v; }
+  get filter() { return this._filter; }
+  set filter(v) {
+    v = String(v).trim();
+    if (canvasFilterOk(v)) { this._str(39, v); this._filter = v; }
+  }
   // ----- text (shaped through the shared TextSystem; invalid values are ignored) -----
   get font() { return this._font; }
   set font(v) { v = String(v); if (canvasFontOk(v)) { this._str(26, v); this._font = v; } }
@@ -1785,7 +1823,19 @@ class CanvasRenderingContext2D {
     if (![start, cx, cy].every(Number.isFinite)) throw new DOMException('The provided float value is non-finite', 'SyntaxError');
     return new CanvasGradient({ type: 'conic', x: cx, y: cy, start });
   }
-  createPattern() { throw new DOMException('Patterns are not supported', 'NotSupportedError'); }
+  createPattern(src, repetition) {
+    const rep = repetition === undefined || repetition === null || repetition === '' ? 'repeat' : String(repetition);
+    const code = rep === 'repeat' ? 0 : rep === 'repeat-x' ? 1 : rep === 'repeat-y' ? 2 : rep === 'no-repeat' ? 3 : -1;
+    if (code < 0) throw new DOMException(`createPattern: invalid repetition '${rep}'`, 'SyntaxError');
+    if (src instanceof HTMLCanvasElement || src instanceof ImageBitmap) {
+      if (src.width === 0 || src.height === 0) return null;
+      return new CanvasPattern(src, code);
+    }
+    if (src instanceof HTMLImageElement) {
+      return new CanvasPattern(src, code);
+    }
+    throw new TypeError('createPattern: argument is not an image or canvas');
+  }
   // ----- images -----
   drawImage(src, ...a) {
     let url = null, sx, sy, sw, sh, dx, dy, dw, dh;
@@ -1888,6 +1938,7 @@ class ImageData {
 }
 global.CanvasRenderingContext2D = CanvasRenderingContext2D;
 global.CanvasGradient = CanvasGradient;
+global.CanvasPattern = CanvasPattern;
 global.Path2D = Path2D;
 global.ImageData = ImageData;
 

@@ -767,6 +767,14 @@ impl DevtoolsServer {
                 session.measure_gpu = params.get("measure").and_then(Value::as_bool).unwrap_or(true);
                 Ok(graphics)
             }
+            "Rendrix.getFrameTimeline" => {
+                let tl = inspector::timeline(session);
+                session.measure_gpu = params.get("measure").and_then(Value::as_bool).unwrap_or(true);
+                if params.get("clear").and_then(Value::as_bool).unwrap_or(false) {
+                    session.timeline.clear();
+                }
+                Ok(tl)
+            }
             "Rendrix.overlay.open" => {
                 let d = self.ensure_overlay(session).map_err(runtime_err)?;
                 session.js.eval("__rendrixDevtools.open()").map_err(|e| runtime_err(e.to_string()))?;

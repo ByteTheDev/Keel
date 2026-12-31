@@ -193,7 +193,7 @@ fn effect(ctx: &GpuContext, code: &str, uniforms: &[f32], animate: bool, margin:
 fn with_effect(e: &Arc<Effect>, xf: [f32; 6], radius: f32) -> DisplayList {
     let mut l = list();
     l.push(Item::PushTransform(xf));
-    l.push(Item::PushLayer(LayerInfo { rect: [40.0, 40.0, 80.0, 60.0], opacity: 1.0, radii: [radius; 4], effect: Some(e.clone()), ..Default::default() }));
+    l.push(Item::PushLayer(LayerInfo { rect: [40.0, 40.0, 80.0, 60.0], opacity: 1.0, radii: [radius; 4], effects: vec![e.clone()], ..Default::default() }));
     l.push(rect(40.0, 40.0, 40.0, 60.0, Color::rgba(1.0, 0.0, 0.0, 1.0)));
     l.push(Item::PopLayer);
     l.push(Item::PopTransform);
@@ -226,6 +226,53 @@ fn effects_see_their_content_and_stay_in_their_box() {
     let img = p.draw(&with_effect(&left, [0.0, 1.0, -1.0, 0.0, 150.0, -10.0], 0.0));
     assert!(near(px(&img, 80, 50), blue), "{:?}", px(&img, 80, 50));
     assert_eq!(px(&img, 80, 90), [255; 4]);
+}
+
+#[test]
+fn effects_can_sample_backdrop_and_chain_and_read_pointer() {
+    let Some(mut p) = pair() else { return };
+    // 1. Backdrop-reading shader: paints the backdrop's red channel into blue, green into red.
+    let src = source("fn effect(in: EffectInput) -> vec4f { let bg = sampleBackdrop(in.uv); return vec4f(bg.g, 0.0, bg.r, 1.0); }", &[], &[]).unwrap();
+    let module = p.ctx.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(src.into()) });
+    let prog = EffectProgram::new_with_flags(&p.ctx.device, module, 0, 0, true, false);
+    let bg_fx = Arc::new(Effect::new(Arc::new(prog), &p.ctx.queue, &[], vec![], false, 0.0).unwrap());
+    let mut l = list();
+    // Paint a pure green rect behind the layer.
+    l.push(rect(20.0, 20.0, 140.0, 100.0, Color::rgba(0.0, 1.0, 0.0, 1.0)));
+    l.push(Item::PushLayer(LayerInfo { rect: [40.0, 40.0, 80.0, 60.0], opacity: 1.0, effects: vec![bg_fx], ..Default::default() }));
+    l.push(Item::PopLayer);
+    let img = p.draw(&l);
+    // Inside layer: green backdrop becomes pure red; outside layer: still green.
+    assert!(near(px(&img, 80, 70), [255, 0, 0, 255]), "backdrop sample failed: {:?}", px(&img, 80, 70));
+    assert!(near(px(&img, 25, 25), [0, 255, 0, 255]), "outside layer changed: {:?}", px(&img, 25, 25));
+
+    // 2. Chained effects: first swaps red->green, second flips horizontally.
+    let swap = effect(&p.ctx, "fn effect(in: EffectInput) -> vec4f { let c = sampleContent(in.uv); return vec4f(0.0, c.r, 0.0, c.a); }", &[], false, 0.0);
+    let flip = effect(&p.ctx, "fn effect(in: EffectInput) -> vec4f { return sampleContent(vec2f(1.0 - in.uv.x, in.uv.y)); }", &[], false, 0.0);
+    let mut chain = list();
+    chain.push(Item::PushLayer(LayerInfo { rect: [40.0, 40.0, 80.0, 60.0], opacity: 1.0, effects: vec![swap, flip], ..Default::default() }));
+    chain.push(rect(40.0, 40.0, 40.0, 60.0, Color::rgba(1.0, 0.0, 0.0, 1.0)));
+    chain.push(Item::PopLayer);
+    let img = p.draw(&chain);
+    // Left half is now transparent (white bg), right half is green!
+    assert!(near(px(&img, 60, 70), [255, 255, 255, 255]), "chain left: {:?}", px(&img, 60, 70));
+    assert!(near(px(&img, 100, 70), [0, 255, 0, 255]), "chain right: {:?}", px(&img, 100, 70));
+
+    // 3. Pointer-reactive shader: glows blue near pointer, brightens red when pointerDown.
+    let ptr_src = source(
+        "fn effect(in: EffectInput) -> vec4f { let d = length(in.position - in.pointer); let glow = select(0.0, 1.0, d < 12.0); return vec4f(in.pointerDown, 0.0, glow, 1.0); }",
+        &[],
+        &[],
+    ).unwrap();
+    let ptr_mod = p.ctx.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(ptr_src.into()) });
+    let ptr_prog = EffectProgram::new_with_flags(&p.ctx.device, ptr_mod, 0, 0, false, true);
+    let ptr_fx = Arc::new(Effect::new(Arc::new(ptr_prog), &p.ctx.queue, &[], vec![], false, 0.0).unwrap());
+    let mut pl = with_effect(&ptr_fx, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], 0.0);
+    pl.pointer = [60.0, 70.0]; // box-local (20, 30)
+    pl.pointer_down = true;
+    let img = p.draw(&pl);
+    assert!(near(px(&img, 60, 70), [255, 0, 255, 255]), "at pointer: {:?}", px(&img, 60, 70));
+    assert!(near(px(&img, 100, 70), [255, 0, 0, 255]), "away from pointer: {:?}", px(&img, 100, 70));
 }
 
 #[test]
@@ -335,7 +382,7 @@ fn effects_do_not_split_the_pass_that_shows_them() {
     let shades: Vec<_> = (0..24).map(|k| effect(&p.ctx, "fn effect(in: EffectInput) -> vec4f { return vec4f(u.v0, in.time * 0.0, 1.0, 1.0); }", &[k as f32 / 24.0], true, 0.0)).collect();
     for (k, e) in shades.iter().enumerate() {
         let (x, y) = ((k % 8) as f32 * 24.0, (k / 8) as f32 * 24.0);
-        l.push(Item::PushLayer(LayerInfo { rect: [x, y, 20.0, 20.0], opacity: 1.0, effect: Some(e.clone()), ..Default::default() }));
+        l.push(Item::PushLayer(LayerInfo { rect: [x, y, 20.0, 20.0], opacity: 1.0, effects: vec![e.clone()], ..Default::default() }));
         l.push(rect(x, y, 20.0, 20.0, Color::BLACK));
         l.push(Item::PopLayer);
     }
@@ -376,7 +423,7 @@ fn layers_stay_in_place_at_every_scale() {
         ("polygon", LayerInfo { polygon: vec![[0.0, 0.0], [60.0, 0.0], [60.0, 40.0], [0.0, 40.0]], ..base.clone() }),
         ("blend", LayerInfo { blend: rendrix_css::BlendMode::Multiply, ..base.clone() }),
         ("backdrop", LayerInfo { backdrop: vec![FilterOp::Blur(1.0)], ..base.clone() }),
-        ("effect", LayerInfo { effect: Some(e), ..base.clone() }),
+        ("effect", LayerInfo { effects: vec![e], ..base.clone() }),
     ];
     for scale in SCALES {
         for (name, info) in &kinds {

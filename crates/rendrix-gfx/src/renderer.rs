@@ -3074,8 +3074,8 @@ impl Renderer {
                 Item::Image(i) => out.push(image(i.image)),
                 Item::PushLayer(l) => {
                     out.extend(l.mask.as_ref().map(|m| image(m.image as ImageId)));
-                    if let Some(e) = &l.effect {
-                        if e.animate {
+                    for e in &l.effects {
+                        if e.animate || e.reads_pointer() || e.reads_backdrop() {
                             return None;
                         }
                         out.push(e.revision());
@@ -3129,9 +3129,22 @@ impl Renderer {
 
     /// Run `effect` over a layer's content. `to_layer` maps box-local logical pixels to texels.
     ///
-    /// The effect only reads `content` and writes a target of its own, so it goes ahead of the pass
-    /// being collected instead of splitting it, unless that pass is what draws `content`.
-    fn run_effect(&mut self, effect: &crate::effects::Effect, content: &TargetTex, to_layer: Matrix, info: &LayerInfo, enc: &mut wgpu::CommandEncoder) -> TargetTex {
+    /// The effect only reads `content` (and optionally `backdrop`) and writes a target of its own,
+    /// so it goes ahead of the pass being collected instead of splitting it, unless that pass is
+    /// what draws `content`.
+    #[allow(clippy::too_many_arguments)]
+    fn run_effect(
+        &mut self,
+        effect: &crate::effects::Effect,
+        content: &TargetTex,
+        backdrop: Option<&TargetTex>,
+        layer_origin: [f32; 2],
+        to_layer: Matrix,
+        info: &LayerInfo,
+        list: &DisplayList,
+        scale: f32,
+        enc: &mut wgpu::CommandEncoder,
+    ) -> TargetTex {
         if self.queued.as_ref().is_some_and(|q| q.target == content.view || q.in_use.len() >= MAX_TARGETS / 2) {
             self.flush_pass(enc);
         }
@@ -3139,16 +3152,31 @@ impl Renderer {
         let out = self.target_except(content.width, content.height, &in_use);
         let [a, b, c, d, x, y] = to_layer;
         let det = if (a * d - b * c).abs() < 1e-9 { 1e-9 } else { a * d - b * c };
+        let inv = [d / det, -b / det, -c / det, a / det];
+        let ptr_local = if list.pointer[0] > -1e5 {
+            let dx = list.pointer[0] * scale - layer_origin[0] - x;
+            let dy = list.pointer[1] * scale - layer_origin[1] - y;
+            [inv[0] * dx + inv[2] * dy, inv[1] * dx + inv[3] * dy]
+        } else {
+            [-1e6, -1e6]
+        };
+        let bg_size = match backdrop {
+            Some(bg) => [bg.width as f32, bg.height as f32],
+            None => [1.0, 1.0],
+        };
         let frame = crate::effects::Frame {
             fwd: [a, b, c, d],
-            inv: [d / det, -b / det, -c / det, a / det],
+            inv,
             origin: [x, y, content.width as f32, content.height as f32],
             bounds: [info.rect[2], info.rect[3], effect.margin, info.radii[0]],
-            time: [effect.time(), det.abs().sqrt(), 0.0, 0.0],
+            time: [effect.time(), det.abs().sqrt(), if list.pointer_down { 1.0 } else { 0.0 }, 0.0],
+            pointer: [ptr_local[0], ptr_local[1], list.scroll[0], list.scroll[1]],
+            backdrop: [layer_origin[0], layer_origin[1], bg_size[0], bg_size[1]],
         };
         let slot = self.take_comp_slot();
+        let bg_view = backdrop.map(|bg| &bg.view).unwrap_or(&self.white_view);
         self.queue.write_buffer(&self.comp.slots[slot].u_buf, 0, bytemuck::bytes_of(&frame));
-        effect.draw(enc, self.format, &self.comp.slots[slot].u_buf, &content.view, &self.comp.sampler, &out.view);
+        effect.draw(enc, self.format, &self.comp.slots[slot].u_buf, &content.view, bg_view, &self.comp.sampler, &out.view);
         self.stats.passes += 1;
         self.stats.draws += 1;
         out
@@ -3230,6 +3258,9 @@ impl Renderer {
                         height: list.height,
                         background: list.background,
                         items: s.items,
+                        pointer: list.pointer,
+                        pointer_down: list.pointer_down,
+                        scroll: list.scroll,
                     };
                     let mut slot = self.take_draw_slot();
                     let clear_chunk = i == 0 && first_is_flat && seed_from.is_none();
@@ -3244,7 +3275,7 @@ impl Renderer {
                     let reads_bg = layer_reads_backdrop(&info, &children);
                     let backdrop = if reads_bg {
                         own.as_ref().map(|(frame, acc)| {
-                            let sample_box = if !info.backdrop.is_empty() || info.blend.reads_backdrop() {
+                            let sample_box = if !info.backdrop.is_empty() || info.blend.reads_backdrop() || info.effects.iter().any(|e| e.reads_backdrop()) {
                                 backdrop_sample_bounds(&info, &open, scale, size_px)
                             } else {
                                 [0.0, 0.0, size_px.0 as f32, size_px.1 as f32]
@@ -3906,6 +3937,9 @@ impl Renderer {
             items: child_items,
             has_3d: children.iter().any(|i| matches!(i, Item::Scene3D(_))),
             has_layers: children.iter().any(|i| matches!(i, Item::PushLayer(_))),
+            pointer: list.pointer,
+            pointer_down: list.pointer_down,
+            scroll: list.scroll,
         };
         let (layer_tex, slot) = self.layer_content(child_list, text, (lw, lh), k, enc);
         // The quad covers the whole padded texture (the plane grown by the pad), so the
@@ -4035,12 +4069,12 @@ impl Renderer {
             .filter_map(|op| if let FilterOp::DropShadow { dx, dy, sigma, color } = *op { (color.a > 0.0).then_some((dx, dy, sigma, color)) } else { None })
             .collect();
         let shadow_reach = shadows.iter().map(|(dx, dy, s, _)| dx.abs().max(dy.abs()) + s * 3.5).fold(0.0f32, f32::max);
-        let margin = info.effect.as_ref().map_or(0.0, |e| e.margin * (xf[0].abs() + xf[2].abs()).max(xf[1].abs() + xf[3].abs()));
+        let margin = info.effects.iter().map(|e| e.margin).fold(0.0f32, f32::max) * (xf[0].abs() + xf[2].abs()).max(xf[1].abs() + xf[3].abs());
         let reach = (cb * 3.5 + shadow_reach) * scale + margin + 2.0;
         // Shadows, positioned children and long text reach out of the border box. A layer that is
         // cut to its box by a mask, or that is such a mask, keeps to it.
         // A backdrop does not follow: the shader confines it to its own shape.
-        let boxed = info.effect.is_some() || is_mask(info.blend) || masked_by_child(children);
+        let boxed = !info.effects.is_empty() || is_mask(info.blend) || masked_by_child(children);
         let painted = if boxed { None } else { painted_bounds(open, children, text, scale, size_px) };
         let b = painted.map_or([x0f, y0f, x1f, y1f], |p| [x0f.min(p[0]), y0f.min(p[1]), x1f.max(p[2]), y1f.max(p[3])]);
         let x0 = (b[0] - reach).floor().max(0.0);
@@ -4072,12 +4106,15 @@ impl Renderer {
             items: child_items,
             has_3d: children.iter().any(|i| matches!(i, Item::Scene3D(_))),
             has_layers: children.iter().any(|i| matches!(i, Item::PushLayer(_))),
+            pointer: list.pointer,
+            pointer_down: list.pointer_down,
+            scroll: list.scroll,
         };
         let seed_backdrop = !backdrop_needed
             && backdrop.is_some()
             && !info.isolate
             && info.filter.is_empty()
-            && info.effect.is_none()
+            && info.effects.is_empty()
             && info.blend == rendrix_css::BlendMode::Normal
             && children_read_backdrop(children);
         let (content, slot) = if seed_backdrop {
@@ -4089,9 +4126,17 @@ impl Renderer {
         } else {
             self.layer_content(child_list, text, (lw, lh), scale, enc)
         };
-        let (mut layer_tex, content) = match &info.effect {
-            Some(e) => (self.run_effect(e, &content, mat_mul([1.0, 0.0, 0.0, 1.0, -x0, -y0], mat_mul(xf, [1.0, 0.0, 0.0, 1.0, r[0], r[1]])), info, enc), Some(content)),
-            None => (content, None),
+        let (mut layer_tex, content) = if info.effects.is_empty() {
+            (content, None)
+        } else {
+            let to_layer = mat_mul([1.0, 0.0, 0.0, 1.0, -x0, -y0], mat_mul(xf, [1.0, 0.0, 0.0, 1.0, r[0], r[1]]));
+            let mut cur = self.run_effect(&info.effects[0], &content, backdrop, [x0, y0], to_layer, info, list, scale, enc);
+            for e in &info.effects[1..] {
+                let next = self.run_effect(e, &cur, backdrop, [x0, y0], to_layer, info, list, scale, enc);
+                self.release_target(cur);
+                cur = next;
+            }
+            (cur, Some(content))
         };
 
         // The raw backdrop is the accumulated prefix snapshot (never the texture being
@@ -5687,10 +5732,10 @@ fn rects_overlap(a: [f32; 4], b: [f32; 4]) -> bool {
 /// (including Gaussian blur halo and liquid-glass refraction reach).
 /// Whether a layer or any non-isolated descendant layer reads the backdrop behind it.
 fn layer_reads_backdrop(info: &LayerInfo, children: &[Item]) -> bool {
-    if !info.backdrop.is_empty() || info.blend.reads_backdrop() {
+    if !info.backdrop.is_empty() || info.blend.reads_backdrop() || info.effects.iter().any(|e| e.reads_backdrop()) {
         return true;
     }
-    !info.isolate && info.filter.is_empty() && info.effect.is_none() && info.blend == rendrix_css::BlendMode::Normal && children_read_backdrop(children)
+    !info.isolate && info.filter.is_empty() && info.effects.is_empty() && info.blend == rendrix_css::BlendMode::Normal && children_read_backdrop(children)
 }
 
 fn children_read_backdrop(items: &[Item]) -> bool {
@@ -5702,10 +5747,10 @@ fn children_read_backdrop(items: &[Item]) -> bool {
                     skip_depth += 1;
                     continue;
                 }
-                if !l.backdrop.is_empty() || l.blend.reads_backdrop() {
+                if !l.backdrop.is_empty() || l.blend.reads_backdrop() || l.effects.iter().any(|e| e.reads_backdrop()) {
                     return true;
                 }
-                if l.isolate || !l.filter.is_empty() || l.effect.is_some() || l.blend != rendrix_css::BlendMode::Normal {
+                if l.isolate || !l.filter.is_empty() || !l.effects.is_empty() || l.blend != rendrix_css::BlendMode::Normal {
                     skip_depth = 1;
                 }
             }
@@ -5883,9 +5928,9 @@ fn painted_bounds(open: &[Item], children: &[Item], text: &mut TextSystem, scale
                 }
                 None => {
                     let k = (xf[0].abs() + xf[2].abs()).max(xf[1].abs() + xf[3].abs());
-                    let margin = l.effect.as_ref().map_or(0.0, |e| e.margin * k);
+                    let margin = l.effects.iter().map(|e| e.margin).fold(0.0f32, f32::max) * k;
                     pads.push(pad + filter_reach(&l.filter) * scale + margin);
-                    if l.effect.is_some() || !l.backdrop.is_empty() {
+                    if !l.effects.is_empty() || !l.backdrop.is_empty() {
                         add(l.rect, margin);
                     }
                 }
