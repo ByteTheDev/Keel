@@ -42,6 +42,9 @@ jobs:
         run: cargo test --workspace --no-fail-fast
         env:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: ${{ github.workspace }}/tools/ci/backtrace-on-crash.sh
+          # One at a time: the runners' software GPUs crash, and timing tests starve,
+          # when many tests draw at once.
+          RUST_TEST_THREADS: "1"
       - if: ${{ !cancelled() && runner.os == 'Linux' }}
         name: Run compiler tests under ASan and UBSan
         working-directory: compiler
