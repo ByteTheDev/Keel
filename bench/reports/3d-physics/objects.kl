@@ -1,4 +1,4 @@
-// The program measured on both versions, so it uses nothing newer than v0.3.0.
+// The program measured on both versions, so it uses nothing newer than v0.0.3.
 //   objects <mode> <milliseconds>
 // still: 20 objects at rest. separate: 1,000 spinning meshes. copies: one spinning mesh, 1,000 times.
 // update: 1,000 meshes, each placed by the program in every frame.
