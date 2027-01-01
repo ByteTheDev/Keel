@@ -172,7 +172,7 @@ Rust itself can use the MSVC toolchain.
 * [docs/apps.md](docs/apps.md): native frontend and full-stack applications (`keel app`).
 * [docs/native-frontend.md](docs/native-frontend.md): native `frontend` module API, shaders, 3D PBR, Canvas 2D, and GPU operations.
 * [docs/physics.md](docs/physics.md): the `physics` module: bodies, characters, contacts and rays.
-* [bench/reports/3d-physics/README.md](bench/reports/3d-physics/README.md): 3D models and physics measured against v0.3.0.
+* [bench/reports/3d-physics/README.md](bench/reports/3d-physics/README.md): 3D models and physics measured against v0.0.3.
 * [bench/reports/frontend-unification/README.md](bench/reports/frontend-unification/README.md): benchmarks and visual comparison against the original TypeScript/QuickJS baseline.
 * [bench/reports/frontend-restoration/README.md](bench/reports/frontend-restoration/README.md): what was restored, tests, performance, platforms and limits.
 * [SPEC.md](SPEC.md): the language specification, error-code catalog and standard library API.

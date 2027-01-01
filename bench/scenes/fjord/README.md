@@ -13,7 +13,7 @@ Both programs run the same five GPU passes with the same camera formulas. Single
 
 ## Results
 
-1 January 2027. Apple M6, 24 GB, macOS 27.3. Keel 0.3.0 (`fd4204a`), Blood 0.0.30. Off the screen, no
+1 January 2027. Apple M6, 24 GB, macOS 27.3. Keel 0.0.3 (`fd4204a`), Blood 0.0.30. Off the screen, no
 window. Median of 5 rounds of 48 frames, waiting for every frame; ranges are in [results.json](results.json).
 
 | | Keel | Blood | Blood, fast maths |

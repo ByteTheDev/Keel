@@ -1,6 +1,6 @@
 # 3D models, animation and physics: measurements
 
-1 January 2027. Apple M6, 24 GB, macOS 27.3, Metal, 120 Hz display. **Old** is v0.3.0
+1 January 2027. Apple M6, 24 GB, macOS 27.3, Metal, 120 Hz display. **Old** is v0.0.3
 (`d201e82`), **new** is this version. Both used release engines and their own compiler to build the
 same program, [objects.kl](objects.kl). The machine was in ordinary use (load average 4 to 6).
 
