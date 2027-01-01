@@ -1,0 +1,13 @@
+{
+  "iconDefinitions": {
+    "keel-file": {
+      "iconPath": "./icons/keel-file.png"
+    }
+  },
+  "fileExtensions": {
+    "kl": "keel-file"
+  },
+  "languageIds": {
+    "keel": "keel-file"
+  }
+}
