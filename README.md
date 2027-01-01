@@ -97,6 +97,8 @@ Included native frontend examples:
 
 * [examples/native_counter.kl](examples/native_counter.kl): minimal Liquid Glass native counter.
 * [examples/fullstack_notes/](examples/fullstack_notes/): native frontend + concurrent Keel backend worker (`spawn` + channels).
+* [examples/worlds/](examples/worlds/): five real-time 3D scenes (a diamond on a wet floor, an open sea with a
+  sun you can move, mountains under an aurora, sunlight in a cathedral, a galaxy of 120,000 particles).
 * [examples/frontend_showcase/](examples/frontend_showcase/): full Keel Studio showcase (ACES PBR 3D,
   3D raycast picking, Dual-Kawase Liquid Glass, Holographic, Spotlight, Aurora, Mesh Gradient,
   superellipse `corner-shape`, WAAPI `spring()` physics, 4×4 SSAA SVG & Canvas 2D `Path2D`,

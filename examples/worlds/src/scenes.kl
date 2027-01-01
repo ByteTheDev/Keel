@@ -1,0 +1,280 @@
+// The five worlds. Each is an ordinary value built from the 3D parts of `frontend`.
+
+fn names() Vec<Str> { ["Atelier", "Open Sea", "Polar Night", "Cathedral", "Galaxy"] }
+
+fn headline(world i64) Str {
+  match world {
+    0 => "Light, bent"
+    1 => "Follow the sun"
+    2 => "Under the aurora"
+    3 => "The air has weight"
+    _ => "120,000 suns"
+  }
+}
+
+fn caption(world i64) Str {
+  match world {
+    0 => "A diamond that splits light, a film of oil on metal, wax with a glow inside, and a wet floor that reflects them all."
+    1 => "Moving water under drifting clouds. Move the sun and the whole scene follows it."
+    2 => "Procedural mountains, falling snow and curtains of light, mirrored in still water."
+    3 => "Sunlight comes through tall windows and hangs in the dust."
+    _ => "One emitter, drawn on the GPU. Turn it, or scroll to fly in."
+  }
+}
+
+fn has_sun(world i64) bool { world < 2 }
+fn first_sun(world i64) f64 { if world == 0 { 9.0 } else { 6.0 } }
+
+fn build(world i64, sun f64) frontend.Scene {
+  match world {
+    0 => atelier(sun)
+    1 => ocean(sun)
+    2 => polar()
+    3 => cathedral()
+    _ => galaxy()
+  }
+}
+
+fn finish(mut s frontend.Scene, exposure f64, glow f64, threshold f64) {
+  s.tonemap("agx")
+  s.bloom(glow, threshold, 6)
+  s.grade(exposure, 1.1, 1.25)
+}
+
+fn atelier(sun f64) frontend.Scene {
+  s := frontend.scene()
+  s.camera(38.0, 0.0, 1.6, 8.0, 0.0, 1.15, 0.0)
+  s.view_distance(400.0)
+  s.orbit_within(3.0, 4.0, 14.0, 2.0, 60.0)
+  s.environment("goldenhour", 1.0, true)
+  s.sun(sun, 38.0)
+  s.clouds(0.5, 1.0)
+  s.shadows(true)
+  s.ambient_occlusion(true)
+
+  wet := frontend.material_css("#3a3c42")
+  wet.pbr(0.0, 0.22)
+  wet.mirror(1.0)
+  wet.wet(0.55, 0.5)
+  floor := frontend.mesh("plane")
+  floor.name("Wet floor")
+  floor.material(wet)
+  floor.turn(-90.0, 0.0, 0.0)
+  floor.scale(60.0, 60.0, 1.0)
+  s.add(floor)
+
+  oil := frontend.material_css("#ffffff")
+  oil.pbr(1.0, 0.12)
+  oil.iridescence(1.0, 380.0)
+  oil.mirror(1.0)
+  word := frontend.text3d("KEEL", 1.5, 0.45)
+  word.name("Oil-slick letters")
+  word.geo("bevel", 0.03)
+  word.material(oil)
+  word.at(0.0, 2.05, -1.8)
+  word.float(0.05, 0.15)
+  s.add(word)
+
+  chrome := frontend.material_css("#ffffff")
+  chrome.pbr(1.0, 0.04)
+  chrome.mirror(1.0)
+  ball := frontend.mesh("sphere")
+  ball.name("Chrome")
+  ball.material(chrome)
+  ball.at(-2.6, 0.8, 0.5)
+  ball.scale(1.6, 1.6, 1.6)
+  s.add(ball)
+
+  diamond := frontend.material_css("#ffffff")
+  diamond.pbr(0.0, 0.0)
+  diamond.glass(2.1, 0.7, 2.0)
+  gem := frontend.mesh("gem")
+  gem.name("Diamond")
+  gem.material(diamond)
+  gem.at(0.0, 0.85, 1.3)
+  gem.scale(1.5, 1.5, 1.5)
+  gem.spin(0.0, 24.0, 0.0)
+  gem.float(0.07, 0.2)
+  s.add(gem)
+
+  wax := frontend.material_css("#ffd2b8")
+  wax.pbr(0.0, 0.35)
+  wax.subsurface("#ff5a2a")
+  wax.clearcoat(1.0, 0.1)
+  candle := frontend.mesh("sphere")
+  candle.name("Wax")
+  candle.material(wax)
+  candle.at(2.6, 0.7, 0.5)
+  candle.scale(1.4, 1.4, 1.4)
+  s.add(candle)
+
+  finish(mut s, 1.1, 0.35, 1.1)
+  s
+}
+
+fn ocean(sun f64) frontend.Scene {
+  s := frontend.scene()
+  s.camera(50.0, 0.0, 2.6, 14.0, 0.0, 2.2, 0.0)
+  s.view_distance(2000.0)
+  s.orbit_within(0.0, 6.0, 40.0, 1.0, 50.0)
+  s.camera_sway(2.0)
+  s.environment("goldenhour", 1.0, true)
+  s.sun(sun, -12.0)
+  s.clouds(0.55, 2.0)
+
+  sea := frontend.material_css("#1b6f86")
+  sea.pbr(0.0, 0.06)
+  sea.water(0.16, 9.0, 5.0)
+  water := frontend.mesh("ocean")
+  water.name("Sea")
+  water.geo("size", 1200.0)
+  water.material(sea)
+  s.add(water)
+
+  chrome := frontend.material_css("#ffffff")
+  chrome.pbr(1.0, 0.03)
+  chrome.mirror(1.0)
+  ball := frontend.mesh("sphere")
+  ball.name("Mirror")
+  ball.material(chrome)
+  ball.at(0.0, 2.6, 0.0)
+  ball.scale(3.0, 3.0, 3.0)
+  ball.float(0.15, 0.12)
+  s.add(ball)
+
+  finish(mut s, 1.0, 0.35, 1.2)
+  s.lens(0.5, 0.0, 0.0)
+  s
+}
+
+fn polar() frontend.Scene {
+  s := frontend.scene()
+  s.camera(58.0, 0.0, 2.2, 26.0, 0.0, 11.0, -20.0)
+  s.view_distance(2000.0)
+  s.camera_sway(2.5)
+  s.environment("aurora", 1.0, true)
+  s.start_at(14.0)
+  s.dir_light(0.4, -0.8, -0.3, 0.62, 0.72, 1.0, 0.5)
+
+  rock := frontend.material_css("#6c7486")
+  rock.pbr(0.0, 0.9)
+  rock.snowline(9.0, 4.0, "#dfe9ff")
+  range := frontend.mesh("terrain")
+  range.name("Mountains")
+  range.size([320.0, 150.0])
+  range.geo("height", 34.0)
+  range.geo("segments", 320.0)
+  range.geo("basin", 0.0)
+  range.geo("seed", 7.0)
+  range.geo("frequency", 6.0)
+  range.geo("ridge", 0.85)
+  range.material(rock)
+  range.at(0.0, -1.5, -95.0)
+  s.add(range)
+
+  still := frontend.material_css("#04151d")
+  still.pbr(0.0, 0.05)
+  still.water(0.02, 3.0, 3.0)
+  lake := frontend.mesh("ocean")
+  lake.name("Lake")
+  lake.geo("size", 600.0)
+  lake.material(still)
+  s.add(lake)
+
+  snow := frontend.spec()
+  snow.str("preset", "snow")
+  snow.num("count", 5000.0)
+  snow.vec("pos", [0.0, 9.0, 8.0])
+  snow.vec("extent", [24.0, 12.0, 16.0])
+  s.emitter(snow)
+  finish(mut s, 1.5, 0.3, 0.8)
+  s
+}
+
+fn cathedral() frontend.Scene {
+  s := frontend.scene()
+  s.camera(50.0, 0.9, 1.35, 8.5, 0.0, 3.0, -4.0)
+  s.view_distance(200.0)
+  s.background("#04050a")
+  s.camera_sway(3.0)
+  s.environment("goldenhour", 0.12, false)
+  s.sunlight(0.0)
+  s.dir_light(0.16, -0.5, 0.85, 1.0, 0.79, 0.52, 6.0)
+  s.ambient_light(0.24, 0.37, 0.62, 0.12)
+  s.shadows(true)
+  s.ambient_occlusion(true)
+  s.light_shafts(0.05, 2.6, "#fff1dc")
+
+  stone := frontend.material_css("#4a4c55")
+  stone.pbr(0.0, 0.2)
+  stone.mirror(1.0)
+  stone.wet(0.6, 0.7)
+  floor := frontend.mesh("plane")
+  floor.name("Floor")
+  floor.material(stone)
+  floor.turn(-90.0, 0.0, 0.0)
+  floor.scale(40.0, 40.0, 1.0)
+  s.add(floor)
+
+  lime := frontend.material_css("#8d8377")
+  lime.pbr(0.0, 0.85)
+  walls := frontend.mesh("box")
+  walls.name("Walls")
+  walls.material(lime)
+  for x in [-3.6, -1.2, 1.2, 3.6] { walls.copy_at(x, 4.0, -7.0, 1.5, 8.0, 0.9) }
+  for x in [-7.6, 7.6] { walls.copy_at(x, 4.0, -7.0, 5.0, 8.0, 0.9) }
+  walls.copy_at(0.0, 8.6, -7.0, 20.0, 2.6, 0.9)
+  walls.copy_at(0.0, 0.4, -7.0, 20.0, 0.8, 0.9)
+  walls.copy_at(0.0, 9.2, 2.0, 20.0, 0.5, 20.0)
+  for x in [-6.2, 6.2] { walls.copy_at(x, 4.5, 2.0, 0.5, 9.5, 20.0) }
+  for z in [-4.0, -1.0, 2.0, 5.0] {
+    walls.copy_at(-4.6, 4.5, z, 0.8, 9.5, 0.8)
+    walls.copy_at(4.6, 4.5, z, 0.8, 9.5, 0.8)
+  }
+  s.add(walls)
+
+  gold := frontend.material_css("#ffcf7a")
+  gold.pbr(1.0, 0.16)
+  gold.mirror(1.0)
+  knot := frontend.mesh("torusKnot")
+  knot.name("Gold knot")
+  knot.material(gold)
+  knot.at(0.0, 2.3, -1.5)
+  knot.scale(1.9, 1.9, 1.9)
+  knot.spin(0.0, 18.0, 0.0)
+  knot.float(0.12, 0.15)
+  s.add(knot)
+
+  dust := frontend.spec()
+  dust.str("preset", "dust")
+  dust.num("count", 2500.0)
+  dust.vec("pos", [0.0, 3.0, 0.0])
+  dust.vec("extent", [5.0, 3.0, 7.0])
+  s.emitter(dust)
+
+  finish(mut s, 1.1, 0.35, 1.0)
+  s.depth_of_field(0.008, 0.0)
+  s
+}
+
+fn galaxy() frontend.Scene {
+  s := frontend.scene()
+  s.camera(45.0, 0.0, 3.4, 7.5, 0.0, 0.0, 0.0)
+  s.view_distance(200.0)
+  s.orbit_within(2.0, 2.0, 20.0, -80.0, 85.0)
+  s.environment("starfield", 1.0, true)
+  s.start_at(20.0)
+
+  glow := frontend.material_css("#000000")
+  glow.emissive(6.0, 4.2, 2.1)
+  core := frontend.mesh("sphere")
+  core.name("Core")
+  core.material(glow)
+  core.scale(0.25, 0.25, 0.25)
+  core.pulse(0.08, 0.3)
+  s.add(core)
+
+  s.particles("galaxy")
+  finish(mut s, 1.3, 0.6, 0.7)
+  s
+}

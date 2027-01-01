@@ -74,14 +74,73 @@ Build GPU-accelerated 2D vector drawings with `c := frontend.canvas2d()`:
 `move_to`, `line_to`, `close_path`, `arc`, `path_svg` (SVG `Path2D`), `fill`, `stroke`, attached
 with `canvas_node.drawing(c)`. Inline SVGs with 4×4 SSAA attach via `node.html("<svg ...>")`.
 
-## 3D ACES PBR scenes and raycast picking (`Scene`, `Material`)
+## 3D scenes (`Scene`, `Mesh`, `Material`)
 
-Construct 3D PBR scenes with `s := frontend.scene()`:
-`s.camera(...)`, `s.background(...)`, `s.environment(preset, intensity, skybox)`, `s.tonemap("aces")`,
-`s.dir_light(...)`, and `s.mesh(name, kind, mat, px, py, pz, rx, ry, rz, scale)` with procedural
-geometries (`torusKnot`, `torus`, `sphere`, `icosahedron`, `capsule`, `cone`, `cylinder`, `box`,
-`plane`), metallic/roughness PBR, clearcoat, Fresnel rim glow, IBL, and shadow maps. Attach with
-`el.scene(s)` on a `<rendrix-scene>` element and raycast with `hits := win.pick("#hero-scene", ev.x, ev.y)?`.
+Build a scene, attach it with `el.scene(s)` to a `<rendrix-scene>` element, and put ordinary
+elements over it: page content painted after the scene covers it.
+
+```keel
+s := frontend.scene()
+s.camera(38.0, 0.0, 1.6, 8.0, 0.0, 1.0, 0.0)      // field of view, position, looked-at point
+s.environment("goldenhour", 1.0, true)            // sky, clouds, sun and the light they give
+s.orbit(4.0)                                      // drag to turn, scroll to zoom, 4 degrees a second
+s.shadows(true)
+
+glass := frontend.material_css("#ffffff")
+glass.pbr(0.0, 0.0)
+glass.glass(2.1, 0.7, 2.0)                        // refraction, thickness, dispersion
+gem := frontend.mesh("gem")
+gem.name("Diamond")
+gem.material(glass)
+gem.at(0.0, 1.0, 0.0)
+gem.spin(0.0, 24.0, 0.0)
+s.add(gem)
+
+s.tonemap("agx")
+s.bloom(0.35, 1.1, 6)
+```
+
+**Meshes.** `frontend.mesh(kind)` takes `box`, `roundedBox`, `sphere`, `icosphere`, `icosahedron`, `torus`,
+`torusKnot`, `capsule`, `cone`, `cylinder`, `plane`, `gem`, `ocean` or `terrain`;
+`frontend.text3d(words, size, depth)` makes solid letters. Place one with `at`, `turn` and `scale`, and shape it with
+`size([..])` and `geo(key, number)`. `copy_at` adds instances, drawn in one call. The older
+`s.mesh(name, kind, mat, px, py, pz, rx, ry, rz, scale)` does the common case in one line.
+
+**Motion.** `spin`, `float`, `sway`, `pulse`, `orbit` and `phase` run in the engine. The program does
+nothing per frame. Water, clouds, particles and a turning camera move the same way. All of it
+stops when the scene is hidden, or when the system asks for reduced motion.
+
+**Materials.** `pbr(metal, rough)`, `clearcoat`, `rim`, `emissive`, `transmission`, `glass`,
+`iridescence` (oil and soap film), `sheen` (velvet), `subsurface` (wax and skin), `anisotropy`
+(brushed metal), `mirror` (reflects the rest of the scene), and the moving or procedural surfaces
+`water`, `wet` and `snowline`. `num(key, v)` and `texture(slot, file)` set anything else.
+
+**Sky.** The presets `atmosphere`, `cloudy`, `goldenhour`, `aurora` and `starfield` are computed, with no image
+files. Adjust them with `sun(elevation, azimuth)`, `sunlight`, `clouds(amount, speed)`, `stars` and `aurora`.
+The sun lights the scene unless `sunlight(0.0)` turns that off.
+
+**Camera.** `orbit(degrees)` lets people drag, scroll and pinch, with inertia; `orbit_within` adds limits for
+distance and angle. `camera_sway` drifts slowly, `view_distance` sets how far you see.
+
+**Air and particles.** `light_shafts(density, intensity, color)` makes light visible in the air.
+`particles(name)` takes `dust`, `embers`, `fireflies`, `snow`, `rain`, `sparks` or `galaxy`, and
+`emitter(spec)` sets `count`, `pos`, `extent`, `velocity`, `gravity`, `size`, `lifetime`, `turbulence`, `color` and more.
+
+**Lens.** `bloom`, `depth_of_field(blur, focus)`, `lens(flare, aberration, grain)`,
+`grade(exposure, contrast, saturation)` and `ambient_occlusion`.
+
+**Live changes.** Showing a new view updates what changed and keeps the scene's clock and the angle the
+user chose. For changes outside the view use `win.set_camera`, `set_mesh_transform`,
+`set_mesh_material`, `set_mesh_motion`, `set_light`, `set_environment`, `set_post`, `set_fog`,
+`set_volumetrics`, `set_particles` and `add_shape`.
+
+Raycast with `hits := win.pick("#hero-scene", ev.x, ev.y)?`. A misspelt preset, or an unknown setting of
+motion, particles, light shafts or camera controls, is reported by `win.errors()`.
+
+Reflections (`mirror`, `wet`) show only what is on the screen, and fall back to the sky elsewhere.
+On very dense displays, scenes with these effects are drawn at up to about two million pixels and scaled up.
+
+[examples/worlds](../examples/worlds/) uses nearly all of this.
 
 ## Animations and spring physics
 

@@ -143,7 +143,7 @@ impl App {
             timers.push(Timer { node: b.node, every, due });
         }
         self.timers = timers;
-        if !globals.iter().any(|b| b.listener.kind == "frame") && self.animated_scenes.is_empty() {
+        if !globals.iter().any(|b| b.listener.kind == "frame") && self.animated_scenes.is_empty() && self.live_scenes().is_empty() {
             self.last_frame = None;
         }
         self.globals = globals;
@@ -389,15 +389,27 @@ impl App {
             next = Some(next.map_or(poll, |t| t.min(poll)));
         }
         TickInfo {
-            wants_frame: self.hears("frame") || !self.animated_scenes.is_empty() || !h.window_commands.is_empty(),
+            wants_frame: self.hears("frame") || !self.animated_scenes.is_empty() || !self.live_scenes().is_empty() || !h.window_commands.is_empty(),
             next_timer_ms: next,
             pending_io: !self.images.is_empty() || h.desktop_events_queued() || h.media.is_active() || !h.signals.is_empty() || h.gpu.borrow().busy(),
         }
     }
 
+    /// Visible scenes that change by themselves: motion, water, particles, a drifting sky, or a
+    /// camera that is still coasting. Under `prefers-reduced-motion` only the last kind counts.
+    fn live_scenes(&self) -> Vec<NodeId> {
+        let e = self.engine.borrow();
+        let Some(scenes) = e.display_list().scenes.as_ref() else { return Vec::new() };
+        let (w, h) = e.viewport;
+        let visible = |n: &NodeId| e.element_rect(*n).is_some_and(|[x, y, rw, rh]| rw > 0.0 && rh > 0.0 && x < w && y < h && x + rw > 0.0 && y + rh > 0.0);
+        scenes.live_ids(e.reduced_motion).map(|id| id as NodeId).filter(visible).collect()
+    }
+
     /// Announce a frame to whoever animates.
     pub fn animation_frame(&mut self) {
-        if !self.hears("frame") && self.animated_scenes.is_empty() {
+        let live = self.live_scenes();
+        if !self.hears("frame") && self.animated_scenes.is_empty() && live.is_empty() {
+            self.last_frame = None;
             return;
         }
         let time = self.now_ms() / 1000.0;
@@ -408,6 +420,11 @@ impl App {
             if !matches!(stepped, Ok(Val::Bool(true))) && dt > 0.0 {
                 self.animated_scenes.remove(&n);
             }
+        }
+        let op = if self.engine.borrow().reduced_motion { "scene3d_step_view" } else { "scene3d_step_animations" };
+        for n in live.into_iter().filter(|n| !self.animated_scenes.contains(n)) {
+            // A scene that was removed since simply has nothing to step.
+            let _ = self.host.borrow_mut().call(op, &[Val::Num(n as f64), Val::Num(dt)]);
         }
         let (width, height) = self.engine.borrow().viewport;
         self.announce("frame", EventData { time, dt, width: width as f64, height: height as f64, ..Default::default() });

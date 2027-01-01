@@ -604,3 +604,124 @@ fn procedural_geometries_aces_studio_ibl_and_raycast_picking_work() {
     let lit_pixels = img.chunks_exact(4).filter(|p| luma([p[0], p[1], p[2], 255]) > 45.0).count();
     assert!(lit_pixels > 2500, "ACES studio IBL torusKnot should render prominently, got {lit_pixels} lit pixels");
 }
+
+// ---- Effects ------------------------------------------------------------------------------------
+
+/// Render scenes in one renderer and fail on any GPU validation error.
+fn render_all(descs: &[serde_json::Value]) -> Option<Vec<Vec<u8>>> {
+    let ctx = GpuContext::headless().ok()?;
+    let mut r = Renderer::new(ctx.device, ctx.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let mut text = TextSystem::new();
+    let mut out = Vec::new();
+    for (i, desc) in descs.iter().enumerate() {
+        let id = i as u64 + 1;
+        let mut list = DisplayList::new(W as f32, H as f32, Color::from_u8(18, 18, 22, 1.0));
+        list.scenes_mut().upsert_json(id, &desc.to_string()).expect("scene desc");
+        list.push(Item::Scene3D(Scene3DItem { scene_id: id, rect: [0.0, 0.0, W as f32, H as f32] }));
+        r.device().push_error_scope(wgpu::ErrorFilter::Validation);
+        out.push(r.render_to_rgba(&list, &mut text, (W, H), 1.0));
+        if let Some(e) = pollster::block_on(r.device().pop_error_scope()) {
+            panic!("scene {i}: {e}");
+        }
+    }
+    Some(out)
+}
+
+/// Mean difference per channel, 0..255.
+fn difference(a: &[u8], b: &[u8]) -> f64 {
+    a.iter().zip(b).map(|(a, b)| a.abs_diff(*b) as f64).sum::<f64>() / a.len() as f64
+}
+
+/// A floor, a box and a sphere under a sun, with `change` applied to the description.
+fn stage(change: impl FnOnce(&mut serde_json::Value)) -> serde_json::Value {
+    let mut scene = serde_json::json!({
+        "time": 2.0,
+        "camera": { "position": [0, 2, 7], "lookAt": [0, 1, 0], "fovY": 45 },
+        "environment": { "preset": "studio", "skybox": true },
+        "lights": [{ "kind": "dir", "dir": [-0.5, -1, -0.3], "intensity": 1.5 }],
+        "shadows": true,
+        "meshes": [
+            { "geo": { "kind": "plane" }, "material": { "color": "#777777", "rough": 0.2 }, "transform": { "rotEulerDeg": [-90, 0, 0], "scale": [30, 30, 1] } },
+            { "geo": { "kind": "box" }, "material": { "color": "#cc3311", "rough": 0.5 }, "transform": { "pos": [-1.3, 0.8, 0], "scale": 1.5 } },
+            { "geo": { "kind": "sphere" }, "material": { "color": "#dddddd", "metal": 0.4, "rough": 0.3 }, "transform": { "pos": [1.3, 1, 0], "scale": 1.8 } }
+        ],
+        "post": { "toneMapping": "agx" }
+    });
+    change(&mut scene);
+    scene
+}
+
+#[test]
+fn every_effect_is_valid_and_changes_the_picture() {
+    use serde_json::json;
+    let sphere = |key: &str, value: serde_json::Value| {
+        let key = key.to_string();
+        stage(move |s| s["meshes"][2]["material"][key.as_str()] = value)
+    };
+    let names = [
+        "plain", "atmosphere", "cloudy", "aurora", "space", "volumetrics", "particles", "reflection", "wet", "water", "terrain", "iridescence", "sheen", "subsurface", "anisotropy", "dof", "flare", "aberration", "grain", "wide bloom", "resolution",
+    ];
+    let scenes = [
+        stage(|_| {}),
+        stage(|s| s["environment"] = json!("atmosphere")),
+        stage(|s| s["environment"] = json!("cloudy")),
+        stage(|s| s["environment"] = json!("aurora")),
+        stage(|s| s["environment"] = json!("space")),
+        stage(|s| s["volumetrics"] = json!({ "density": 0.08, "noise": 0.5 })),
+        stage(|s| s["particles"] = json!([{ "preset": "snow", "size": 0.05 }, "embers"])),
+        stage(|s| s["meshes"][0]["material"]["reflectivity"] = json!(1)),
+        stage(|s| s["meshes"][0]["material"]["surface"] = json!("wet")),
+        stage(|s| s["meshes"][0] = json!({ "geo": { "kind": "ocean", "size": 200 }, "material": { "color": "#1b6f86", "surface": "water" } })),
+        stage(|s| s["meshes"][0] = json!({ "geo": { "kind": "terrain", "size": 60, "height": 6, "segments": 48 }, "material": { "surface": { "kind": "terrain", "snowLine": 2 } } })),
+        sphere("iridescence", json!(1)),
+        sphere("sheenColor", json!("#ff88aa")),
+        sphere("subsurfaceColor", json!("#ff3311")),
+        sphere("anisotropy", json!(0.9)),
+        stage(|s| s["post"]["dof"] = json!({ "blur": 0.04, "focus": 3 })),
+        stage(|s| (s["post"]["lensFlare"], s["post"]["bloom"]) = (json!(2), json!({ "enabled": true, "threshold": 0.2, "intensity": 0 }))),
+        stage(|s| s["post"]["chromaticAberration"] = json!(4)),
+        stage(|s| s["post"]["grain"] = json!(1)),
+        stage(|s| s["post"]["bloom"] = json!({ "enabled": true, "threshold": 0.2, "intensity": 0.6, "levels": 7 })),
+        stage(|s| s["post"]["resolution"] = json!(0.4)),
+    ];
+    let Some(shots) = render_all(&scenes) else { eprintln!("no GPU adapter, skipping"); return };
+    for (name, shot) in names.iter().zip(&shots).skip(1) {
+        let d = difference(&shots[0], shot);
+        assert!(d > 0.02, "{name} changed nothing (difference {d:.4})");
+        let mean = shot.iter().map(|v| *v as f64).sum::<f64>() / shot.len() as f64;
+        assert!(mean > 66.0 && mean < 254.0, "{name} is black or blown out (mean {mean:.1})");
+    }
+}
+
+#[test]
+fn a_mirror_floor_shows_what_stands_on_it() {
+    use serde_json::json;
+    let scene = |reflectivity: f64| {
+        stage(|s| {
+            s["environment"] = json!("none");
+            s["shadows"] = json!(false);
+            s["meshes"][0]["material"] = json!({ "color": "#ffffff", "metal": 1, "rough": 0.02, "reflectivity": reflectivity });
+            s["meshes"][1]["material"] = json!({ "color": "#000000", "emissive": [4, 0, 0] });
+        })
+    };
+    let Some(shots) = render_all(&[scene(0.0), scene(1.0)]) else { eprintln!("no GPU adapter, skipping"); return };
+    // Just below the glowing box: grey without reflections, as bright as the box with them.
+    let glowing = |img: &[u8]| (182..205).flat_map(|y| (65..95).map(move |x| (x, y))).map(|(x, y)| px(img, W, x, y)).filter(|p| p[0] > 220).count();
+    let (without, with) = (glowing(&shots[0]), glowing(&shots[1]));
+    assert!(with > without + 100, "{without} bright pixels without reflections, {with} with them");
+}
+
+#[test]
+fn time_moves_what_has_motion_and_nothing_else() {
+    use serde_json::json;
+    let at = |time: f64, motion: serde_json::Value| {
+        stage(|s| {
+            s["time"] = json!(time);
+            s["meshes"][1]["motion"] = motion;
+        })
+    };
+    let spin = json!({ "spin": 90, "float": 0.4 });
+    let Some(shots) = render_all(&[at(0.0, json!(null)), at(0.6, json!(null)), at(0.0, spin.clone()), at(0.6, spin)]) else { eprintln!("no GPU adapter, skipping"); return };
+    assert_eq!(difference(&shots[0], &shots[1]), 0.0);
+    assert!(difference(&shots[2], &shots[3]) > 0.3);
+}

@@ -1167,7 +1167,7 @@ fn error(status i64, msg Str) Resp          // {"error": msg}
 fn body(req Req) Json !Error                // the request body parsed as JSON
 // frontend (native GPU frontend powered by Rendrix; see docs/native-frontend.md)
 // Objects are owned resources: dropping one releases it. `keel guide frontend` lists everything.
-resource Window, Node, Shader, Canvas2d, Scene, Material, Tray, Submenu, FileDialog,
+resource Window, Node, Shader, Canvas2d, Scene, Mesh, Material, Tray, Submenu, FileDialog,
          GpuDevice, GpuBuffer, GpuTexture, GpuShader, GpuPipeline, GpuBindGroup, GpuRead
 struct Event { handler i64, kind Str, value Str, checked bool, key Str, code Str, ... }
 enum Step { Quit, Draw, Event(Event) }
