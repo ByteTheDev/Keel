@@ -249,3 +249,23 @@ fn reduced_transparency_is_a_media_feature() {
     assert!(q("(prefers-reduced-transparency: reduce)", &on) && !q("(prefers-reduced-transparency: reduce)", &Default::default()));
     assert!(q("(prefers-reduced-transparency: no-preference)", &Default::default()) && !q("(prefers-reduced-transparency: no-preference)", &on));
 }
+
+#[test]
+fn plain_values_clear_anchors_and_css_wide_keywords_ignore_case() {
+    let parent = styled(&[("margin-inline", "5px 8px"), ("color", "red")]);
+    let mut s = styled(&[("width", "anchor-size(width)"), ("left", "anchor(right)")]);
+    assert_eq!(s.anchor_exprs.len(), 2);
+    for (name, value) in [
+        ("width", "16px"),
+        ("inset", "0"),
+        ("margin-inline", "InHeRiT"),
+        ("color", "UnSeT"),
+    ] {
+        assert!(apply_declaration(&mut s, &parent, name, value, &sc()));
+    }
+    assert!(s.anchor_exprs.is_empty());
+    assert_eq!(s.margin, parent.margin);
+    assert_eq!(s.color, parent.color);
+    assert!(apply_declaration(&mut s, &parent, "margin-inline", "UnSeT", &sc()));
+    assert_eq!(s.margin, ComputedStyle::default().margin);
+}

@@ -150,6 +150,10 @@ pub struct Dirty {
 
 pub struct Document {
     nodes: Vec<Node>,
+    // Built only for repeated lookups on a stable tree. Duplicate IDs keep the
+    // first connected element in document order.
+    id_index: std::sync::OnceLock<std::collections::HashMap<String, NodeId>>,
+    searched_id: std::sync::atomic::AtomicBool,
     free: Vec<NodeId>,
     root: NodeId,
     pub dirty: Dirty,
@@ -267,6 +271,8 @@ impl Document {
         let root_node = Node { kind: NodeKind::Document, parent: None, first_child: None, last_child: None, prev: None, next: None, refs: 1 };
         Document {
             nodes: vec![root_node],
+            id_index: Default::default(),
+            searched_id: Default::default(),
             free: Vec::new(),
             root: 0,
             dirty: Dirty::default(),
@@ -406,7 +412,17 @@ impl Document {
         }
     }
 
+    fn invalidate_ids(&mut self) {
+        self.id_index.take();
+        *self.searched_id.get_mut() = false;
+    }
+
     pub fn element_mut(&mut self, id: NodeId) -> Option<&mut ElementData> {
+        self.invalidate_ids();
+        self.element_mut_preserving_id(id)
+    }
+
+    fn element_mut_preserving_id(&mut self, id: NodeId) -> Option<&mut ElementData> {
         match &mut self.nodes[id as usize].kind {
             NodeKind::Element(e) => Some(e),
             _ => None,
@@ -574,6 +590,7 @@ impl Document {
 
     /// Detach `id` from its parent without recording a mutation or marking dirty.
     fn unlink(&mut self, id: NodeId) {
+        if self.element(id).is_some() { self.invalidate_ids(); }
         self.detach_epoch += 1;
         self.newly_detached.push(id);
         self.dirty.detached.push(id);
@@ -651,6 +668,7 @@ impl Document {
     }
 
     fn link_before(&mut self, parent: NodeId, child: NodeId, reference: Option<NodeId>) {
+        if self.element(child).is_some() { self.invalidate_ids(); }
         let prev = match reference {
             Some(r) => self.node(r).prev,
             None => self.node(parent).last_child,
@@ -777,7 +795,10 @@ impl Document {
 
     pub fn set_attr(&mut self, id: NodeId, name: &str, value: &str) {
         let name = name.to_ascii_lowercase();
-        let Some(e) = self.element_mut(id) else { return };
+        if name == "id" {
+            self.invalidate_ids();
+        }
+        let Some(e) = self.element_mut_preserving_id(id) else { return };
         let old = e.attrs.iter().find(|(k, _)| *k == name).map(|(_, v)| v.clone());
         if old.as_deref() == Some(value) {
             return;
@@ -826,7 +847,10 @@ impl Document {
 
     pub fn remove_attr(&mut self, id: NodeId, name: &str) {
         let name = name.to_ascii_lowercase();
-        let Some(e) = self.element_mut(id) else { return };
+        if name == "id" {
+            self.invalidate_ids();
+        }
+        let Some(e) = self.element_mut_preserving_id(id) else { return };
         let Some(pos) = e.attrs.iter().position(|(k, _)| *k == name) else { return };
         let (_, old) = e.attrs.remove(pos);
         Self::sync_cached_attr(e, &name, None);
@@ -901,7 +925,7 @@ impl Document {
     }
 
     pub fn set_form_value(&mut self, id: NodeId, value: &str) {
-        let Some(e) = self.element_mut(id) else { return };
+        let Some(e) = self.element_mut_preserving_id(id) else { return };
         e.form.value = value.to_string();
         e.form.value_dirty = true;
         e.form.selection_start = value.len();
@@ -922,7 +946,7 @@ impl Document {
         };
         let s = clamp_boundary(start);
         let e_pos = clamp_boundary(end);
-        if let Some(e) = self.element_mut(id) {
+        if let Some(e) = self.element_mut_preserving_id(id) {
             e.form.selection_start = s;
             e.form.selection_end = e_pos;
         }
@@ -956,7 +980,7 @@ impl Document {
     }
 
     pub fn set_checked(&mut self, id: NodeId, checked: bool) {
-        let Some(e) = self.element_mut(id) else { return };
+        let Some(e) = self.element_mut_preserving_id(id) else { return };
         e.form.checked = checked;
         e.form.checked_dirty = true;
         self.touch(id, false);
@@ -975,10 +999,15 @@ impl Document {
             path.clear();
         }
         // Paths can overlap even below a changed ancestor after reparenting.
-        let current: HashSet<_> = path.iter().copied().collect();
-        let removed = previous.into_iter().rev().filter(|n| !current.contains(n));
+        // Small paths fit in a few cache lines. Keep linear scans bounded
+        // on deep trees where building a membership set pays off.
+        let current = (path.len() > 16).then(|| path.iter().copied().collect::<HashSet<_>>());
+        let removed = previous.into_iter().rev().filter(|n| match &current {
+            Some(set) => !set.contains(n),
+            None => !path.contains(n),
+        });
         for (n, on) in removed.map(|n| (n, false)).chain(path.iter().rev().map(|&n| (n, true))) {
-            let Some(e) = self.element_mut(n) else { continue };
+            let Some(e) = self.element_mut_preserving_id(n) else { continue };
             let before = e.flags;
             update(&mut e.flags, n, on);
             if before != e.flags {
@@ -1003,7 +1032,7 @@ impl Document {
     }
 
     pub fn set_popover_open(&mut self, id: NodeId, open: bool) {
-        let Some(e) = self.element_mut(id) else { return };
+        let Some(e) = self.element_mut_preserving_id(id) else { return };
         if e.flags.popover_open != open {
             e.flags.popover_open = open;
             self.mark_state_dirty(id);
@@ -1016,7 +1045,7 @@ impl Document {
     }
 
     pub fn set_modal(&mut self, id: NodeId, modal: bool) {
-        let Some(e) = self.element_mut(id) else { return };
+        let Some(e) = self.element_mut_preserving_id(id) else { return };
         if e.flags.modal != modal {
             e.flags.modal = modal;
             if modal {

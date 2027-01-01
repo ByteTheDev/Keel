@@ -181,12 +181,17 @@ pub fn is_inherited_property(name: &str) -> bool {
 /// (the declaration is then ignored, as CSS requires).
 pub fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &str, value: &str, sc: &StyleContext) -> bool {
     let value = value.trim();
-    if let Some(sides) = logical_sides(name) {
-        let lower = value.to_ascii_lowercase();
-        if matches!(lower.as_str(), "inherit" | "initial" | "unset") {
-            // None of these properties inherit, so `unset` is `initial`.
-            let initial = ComputedStyle::default();
-            let src = if lower == "inherit" { parent } else { &initial };
+    let inherit = value.eq_ignore_ascii_case("inherit");
+    let unset = value.eq_ignore_ascii_case("unset");
+    if inherit || unset || value.eq_ignore_ascii_case("initial") {
+        let initial;
+        let src = if inherit || (unset && is_inherited_property(name)) {
+            parent
+        } else {
+            initial = ComputedStyle::default();
+            &initial
+        };
+        if let Some(sides) = logical_sides(name) {
             for side in sides {
                 let i = ["top", "right", "bottom", "left"].iter().position(|n| side.ends_with(n)).unwrap_or(0);
                 if side.starts_with("margin") {
@@ -199,26 +204,10 @@ pub fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name
             }
             return true;
         }
-    }
-    if let Some(sides) = logical_border(name) {
-        let lower = value.to_ascii_lowercase();
-        if matches!(lower.as_str(), "inherit" | "initial" | "unset") {
-            let initial = ComputedStyle::default();
-            let src = if lower == "inherit" { parent } else { &initial };
+        if let Some(sides) = logical_border(name) {
             return sides.iter().all(|side| copy_property(style, src, side));
         }
-    }
-    match value.to_ascii_lowercase().as_str() {
-        "inherit" => return copy_property(style, parent, name),
-        "initial" => return copy_property(style, &ComputedStyle::default(), name),
-        "unset" => {
-            return if is_inherited_property(name) {
-                copy_property(style, parent, name)
-            } else {
-                copy_property(style, &ComputedStyle::default(), name)
-            }
-        }
-        _ => {}
+        return copy_property(style, src, name);
     }
     // Lengths on font-size resolve against the parent's font size; everything else against our own.
     let own_fs = style.font_size;
@@ -229,7 +218,13 @@ pub fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name
     let lcx_parent = LengthContext { font_size: parent.font_size, ..lcx_own };
     // Insets and sizes that use `anchor()`/`anchor-size()` are kept as text and resolved after
     // layout, once the anchors have boxes. Any other value for the slot clears it.
-    if let Some(targets) = anchor_targets(name, value) {
+    // Only expand targets when setting a function or clearing an earlier anchor.
+    let targets = if !style.anchor_exprs.is_empty() || value.contains('(') {
+        anchor_targets(name, value)
+    } else {
+        None
+    };
+    if let Some(targets) = targets {
         let uses_anchor = |v: &str| {
             let l = v.to_ascii_lowercase();
             l.contains("anchor(") || l.contains("anchor-size(")

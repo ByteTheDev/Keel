@@ -86,12 +86,12 @@ impl<'a> Parser<'a> {
             self.toks[self.pos - 1].span
         }
     }
-    fn bump(&mut self) -> Token {
-        let t = self.toks[self.pos].clone();
+    fn bump(&mut self) -> &Token {
+        let pos = self.pos;
         if self.pos < self.toks.len() - 1 {
             self.pos += 1;
         }
-        t
+        &self.toks[pos]
     }
     fn at(&self, t: &T) -> bool {
         self.peek() == t
