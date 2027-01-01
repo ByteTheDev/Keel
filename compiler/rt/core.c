@@ -356,6 +356,117 @@ void k_show_f64(KStr *out, double v) {
   k_str_append(out, buf, n);
 }
 
+static void k_st_space(KState *s) {
+  while (s->p < s->end && (*s->p == ' ' || *s->p == '\n' || *s->p == '\t' || *s->p == '\r')) s->p++;
+}
+bool k_st_peek(KState *s, char c) {
+  k_st_space(s);
+  return s->p < s->end && *s->p == (uint8_t)c;
+}
+bool k_st_eat(KState *s, char c) {
+  if (!k_st_peek(s, c)) return false;
+  s->p++;
+  return true;
+}
+bool k_st_word(KState *s, const char *word) {
+  k_st_space(s);
+  size_t n = strlen(word);
+  if ((size_t)(s->end - s->p) < n || memcmp(s->p, word, n)) return false;
+  s->p += n;
+  return true;
+}
+static int k_st_hex(uint8_t c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  return -1;
+}
+/* `out` NULL only passes over the string; otherwise it is appended to. */
+bool k_st_str(KState *s, KStr *out) {
+  if (!k_st_eat(s, '"')) return false;
+  while (s->p < s->end) {
+    uint8_t c = *s->p++;
+    if (c == '"') return true;
+    if (c == '\\') {
+      if (s->p >= s->end) return false;
+      c = *s->p++;
+      if (c == 'u') { /* only control characters are written this way */
+        if (s->end - s->p < 4 || k_st_hex(s->p[2]) < 0 || k_st_hex(s->p[3]) < 0) return false;
+        c = (uint8_t)(k_st_hex(s->p[2]) * 16 + k_st_hex(s->p[3]));
+        s->p += 4;
+      }
+    }
+    if (out) k_str_append(out, &c, 1);
+  }
+  return false;
+}
+/* The text of the number that comes next. */
+static bool k_st_number(KState *s, char *buf, size_t cap) {
+  k_st_space(s);
+  size_t n = 0;
+  while (s->p < s->end && n + 1 < cap && *s->p && strchr("+-.0123456789einfa", *s->p)) buf[n++] = (char)*s->p++;
+  buf[n] = 0;
+  return n > 0;
+}
+bool k_st_i64(KState *s, int64_t *out) {
+  char buf[64], *end;
+  if (!k_st_number(s, buf, sizeof buf)) return false;
+  errno = 0;
+  *out = strtoll(buf, &end, 10);
+  return !*end && !errno;
+}
+bool k_st_u64(KState *s, uint64_t *out) {
+  char buf[64], *end;
+  if (!k_st_number(s, buf, sizeof buf) || buf[0] == '-') return false;
+  errno = 0;
+  *out = strtoull(buf, &end, 10);
+  return !*end && !errno;
+}
+bool k_st_f64(KState *s, double *out) {
+  char buf[64], *end;
+  if (!k_st_number(s, buf, sizeof buf)) return false;
+  *out = strtod(buf, &end);
+  return !*end;
+}
+bool k_st_skip(KState *s) {
+  k_st_space(s);
+  if (s->p >= s->end) return false;
+  if (*s->p == '"') return k_st_str(s, NULL);
+  if (*s->p == '[' || *s->p == '{') {
+    char close = *s->p++ == '[' ? ']' : '}';
+    if (++s->depth > 500) return false;
+    while (!k_st_eat(s, close)) {
+      if (!k_st_skip(s)) return false;
+      if (!k_st_eat(s, ',')) k_st_eat(s, ':');
+    }
+    s->depth--;
+    return true;
+  }
+  const uint8_t *start = s->p;
+  while (s->p < s->end && *s->p != ',' && *s->p != ']' && *s->p != '}' && *s->p != ':') s->p++;
+  return s->p > start;
+}
+void k_st_put_str(KStr *o, KStr v) {
+  const uint8_t *p = k_str_data(&v);
+  k_str_append(o, "\"", 1);
+  for (int64_t i = 0; i < v.n; i++) {
+    uint8_t c = p[i];
+    if (c < 0x20) {
+      char hex[8];
+      snprintf(hex, sizeof hex, "\\u%04x", c);
+      k_str_append(o, hex, 6);
+    } else {
+      if (c == '"' || c == '\\') k_str_append(o, "\\", 1);
+      k_str_append(o, &c, 1);
+    }
+  }
+  k_str_append(o, "\"", 1);
+}
+void k_st_put_f64(KStr *o, double v) {
+  char buf[64];
+  int n = snprintf(buf, sizeof buf, "%.17g", v);
+  k_str_append(o, buf, n);
+}
+
 void k_show_bool(KStr *out, bool v) { k_show_lit(out, v ? "true" : "false"); }
 
 void k_show_str(KStr *out, KStr s, bool top) {
