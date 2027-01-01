@@ -87,3 +87,41 @@ fn mangled_sources_format_back() {
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
+
+/// Tokens without layout: line breaks that end nothing (before a `}`) are left out.
+fn meaning(src: &str) -> Vec<T> {
+    let mut d = Diags::default();
+    let mut tokens: Vec<T> = lex(src, 0, 0, &mut d).tokens.into_iter().map(|t| t.t).collect();
+    let mut i = 0;
+    while i + 1 < tokens.len() {
+        if tokens[i] == T::Newline && tokens[i + 1] == T::RBrace {
+            tokens.remove(i);
+        } else {
+            i += 1;
+        }
+    }
+    tokens
+}
+
+#[test]
+fn two_statements_in_a_one_line_block() {
+    let cases = [
+        ("fn f() {\n  while m >= 2.0 { m = m / 2.0; m -= 1.0 }\n}\n", "fn f() {\n  while m >= 2.0 {\n    m = m / 2.0\n    m -= 1.0\n  }\n}\n"),
+        ("fn f() {\n  if a { x(); -y }\n}\n", "fn f() {\n  if a {\n    x()\n    -y\n  }\n}\n"),
+        ("fn f() {\n  if a { x(); y() } else { z(); w() }\n}\n", "fn f() {\n  if a {\n    x()\n    y()\n  } else {\n    z()\n    w()\n  }\n}\n"),
+        ("fn f() {\n  for i in 0..3 { a += i; b += 1 } // both\n}\n", "fn f() {\n  for i in 0..3 {\n    a += i\n    b += 1\n  } // both\n}\n"),
+        ("fn f() { for i in 0..3 { if i > 0 { a(i); b(i) } } }\n", "fn f() {\n  for i in 0..3 {\n    if i > 0 {\n      a(i)\n      b(i)\n    }\n  }\n}\n"),
+        ("fn f() {\n  x := 1; y := 2\n}\n", "fn f() {\n  x := 1\n  y := 2\n}\n"),
+        ("fn f() {\n  while a { b(); }\n}\n", "fn f() {\n  while a { b() }\n}\n"),
+        ("fn f() {\n  v := [0; 4]\n}\n", "fn f() {\n  v := [0; 4]\n}\n"),
+    ];
+    for (src, want) in cases {
+        let out = keel::fmt::format(src).unwrap_or_else(|| panic!("refused: {src}"));
+        assert_eq!(out, want);
+        assert_eq!(meaning(&out), meaning(src), "{src}");
+        assert_eq!(keel::fmt::format(&out).as_deref(), Some(want), "not idempotent: {src}");
+        let small = keel::fmt::compact(src).unwrap_or_else(|| panic!("compact refused: {src}"));
+        assert_eq!(meaning(&small), meaning(src), "{small}");
+        assert_eq!(keel::fmt::compact(&small).as_deref(), Some(small.as_str()), "compact not idempotent: {src}");
+    }
+}
