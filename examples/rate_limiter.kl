@@ -26,11 +26,9 @@ fn main() {
   }
   print("alice: {allowed}/10 allowed in 1s")
   print("bob first request allowed: {lim.allow("bob", 0)}")
-  start := time.now()
-  real := 0
-  while time.now() - start < 300 {
-    if lim.allow("carol", time.now()) { real += 1 }
-    time.sleep(20)
+  carol := 0
+  for i in 0..10 {
+    if lim.allow("carol", i * 100) { carol += 1 }
   }
-  print("carol limited with a real clock: {real >= 3 && real <= 4}")
+  print("carol: {carol}/10 allowed in 0.9s")
 }
