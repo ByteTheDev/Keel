@@ -4,25 +4,16 @@
 extern "rt" fn fixed(x f64, digits i64) Str
 
 // Pads s on the right with spaces to width bytes.
-fn pad(s Str, width i64) Str {
-  if s.len() >= width { return s.copy() }
-  s + " ".repeat(width - s.len())
-}
+extern "rt" fn pad(s Str, width i64) Str
 
 // Pads s on the left with spaces to width bytes.
-fn lpad(s Str, width i64) Str {
-  if s.len() >= width { return s.copy() }
-  " ".repeat(width - s.len()) + s
-}
+extern "rt" fn lpad(s Str, width i64) Str
 
 // Lowercase hexadecimal without prefix.
 extern "rt" fn hex(n i64) Str
 
 // Pads s on the left with zeros to width bytes: zpad(hex(10), 4) == "000a".
-fn zpad(s Str, width i64) Str {
-  if s.len() >= width { return s.copy() }
-  "0".repeat(width - s.len()) + s
-}
+extern "rt" fn zpad(s Str, width i64) Str
 
 // Standard base64 (RFC 4648, with = padding, no line breaks).
 extern "rt" fn base64(s Str) Str

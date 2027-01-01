@@ -105,7 +105,22 @@ pub enum T {
     Eof,
 }
 
-pub const KEYWORDS: &[(&str, T)] = &[
+// Keep diagnostics and the lexer's string match in sync without scanning
+// the keyword table for every identifier.
+macro_rules! keywords {
+    ($(($word:literal, $token:expr)),* $(,)?) => {
+        pub const KEYWORDS: &[(&str, T)] = &[$(($word, $token)),*];
+
+        fn keyword(word: &str) -> Option<T> {
+            match word {
+                $($word => Some($token),)*
+                _ => None,
+            }
+        }
+    };
+}
+
+keywords![
     ("fn", T::Fn),
     ("struct", T::Struct),
     ("enum", T::Enum),
@@ -373,8 +388,8 @@ impl<'a, 'd> Lexer<'a, 'd> {
                     self.i = j;
                     let t = if word == "_" {
                         T::Underscore
-                    } else if let Some((_, k)) = KEYWORDS.iter().find(|(k, _)| *k == word) {
-                        k.clone()
+                    } else if let Some(k) = keyword(word) {
+                        k
                     } else if c.is_ascii_uppercase() {
                         T::TName(word.to_string())
                     } else {

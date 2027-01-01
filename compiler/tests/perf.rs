@@ -157,3 +157,9 @@ fn computed_store_keeps_bounds_and_overflow_checks() {
     assert!(c.find("k_vec_unique(").unwrap() < c.find("for (int64_t").unwrap());
     assert!(!c.contains("k_vec_at_mut("), "{c}");
 }
+
+#[test]
+fn appending_an_integer_formats_into_the_destination() {
+    let c = generated("out := \"\"\nfor i in 20 { out += \"{i}\" }\nprint(out)\n");
+    assert!(c.contains("k_show_i64(") && !c.contains("rt_Str_push("), "{c}");
+}
