@@ -20,3 +20,7 @@ serde_json = "1"
 debug = false
 opt-level = 3
 strip = "symbols"
+
+[dev-dependencies]
+# Decodes the showcase golden images (tests/showcase_golden.rs).
+png = "0.18"

@@ -66,18 +66,33 @@ times in a live window were not measured. The machine was in ordinary use (load 
 
 ## Rendering against the original
 
-The showcase at `HEAD` and now looks the same as the earlier native capture, but **not** the same
-as the original. The earlier [unification report](../frontend-unification/README.md) said the
-states were captured identically; that was wrong.
+Compared with the [original captures](../frontend-unification/README.md#visual-comparison-1440900-offscreen-metal)
+on macOS (Metal). The earlier unification report said the states were captured identically; that
+was wrong.
 
-- Borders are fainter and some headings use the sans face where the original drew monospace. Both
-  follow the stylesheet (`rgba(255,255,255,0.12)`, system font stack).
-- 3D colours are more saturated and the floor darker. The newer renderer treats authored colours
-  as sRGB when a scene is tone mapped. A bug made `post.srgb: false` ineffective with `tonemap`
-  set; it is fixed, and with it the scene is much closer to the original. The floor is still
-  darker than the original's, and the cause of that remainder is not identified.
+### The darker 3D floor: cause and fix
 
-The default was left as it is.
+- **Colour pipeline.** The original renderer used authored colours as they were and gamma-encoded
+  only the output. The newer one also decodes them from sRGB when a scene is tone mapped, which
+  takes the floor's albedo of about 0.02 down to about 0.002. `post.srgb: false` was no way back:
+  it drops the output encoding too, so the floor stayed darker. `post.decodeColors: false` now
+  turns off only the decoding. It follows `post.srgb` when unset, so other scenes do not change.
+- **Background.** The original ignored the scene's `background`, so the page's gradient showed
+  behind the 3D scene. The newer renderer paints it. The showcase no longer sets it.
+
+In the studio state, a floor sample went from (49, 51, 57) to (73, 82, 111); the original is
+(70, 86, 135). The edge of the sky now matches exactly.
+
+### Differences that remain
+
+| Difference | Why it remains |
+|---|---|
+| Floor is less blue, and darker toward the right; metals are paler | The newer renderer's `studio` environment is close to neutral; the original's was a blue-tinted one written into the shader, and its lighting model differs too. Overriding the environment colours traded floor brightness for object colour, so the preset is used as it is. |
+| Cyber floor is darker, without the magenta side | The original environment drew directional neon strips, which the current environment settings cannot express. |
+| Sunset and night states | Not compared: there are no original captures. |
+| Borders are fainter | The stylesheet asks for `rgba(255,255,255,0.12)`; the original drew them much brighter. Left following the stylesheet. |
+| Fonts differ, including headings the original drew monospace | Same font stack, different face chosen. Left following the stylesheet. |
+| In the hero paragraph, the text after `<code>` starts a new line | Markup and stylesheet are identical to the original's. Text is wider in the current face; why the run after the inline element does not break partway has not been investigated. |
 
 ## Platforms
 

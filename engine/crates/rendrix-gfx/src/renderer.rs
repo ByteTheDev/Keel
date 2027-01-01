@@ -2264,7 +2264,7 @@ impl Renderer {
         let env = &scene.environment;
         let mut key = [0u32; 20];
         let fields = env.sky_color.iter().chain(&env.horizon_color).chain(&env.ground_color).chain(&env.sun_dir).chain(&env.sun_color);
-        for (k, v) in key.iter_mut().zip(fields.copied().chain([env.sun_intensity, env.clouds, env.cloud_speed, env.aurora, scene.post.srgb as u8 as f32 + env.space as u8 as f32 * 2.0])) {
+        for (k, v) in key.iter_mut().zip(fields.copied().chain([env.sun_intensity, env.clouds, env.cloud_speed, env.aurora, scene.post.decodes_colors() as u8 as f32 + env.space as u8 as f32 * 2.0])) {
             *k = v.to_bits();
         }
         let drifts = (env.clouds > 0.0 && env.cloud_speed > 0.0) || env.aurora > 0.0;
@@ -5292,7 +5292,7 @@ impl Renderer {
                 spot_color: lighting.spot_color,
                 spot_params: lighting.spot_params,
                 counts: [lighting.dir_count as f32, lighting.point_count as f32, lighting.spot_count as f32, if lighting.has_hemi { 1.0 } else { 0.0 }],
-                ambient: [lighting.ambient[0], lighting.ambient[1], lighting.ambient[2], if scene.post.srgb { 1.0 } else { 0.0 }],
+                ambient: [lighting.ambient[0], lighting.ambient[1], lighting.ambient[2], if scene.post.decodes_colors() { 1.0 } else { 0.0 }],
                 hemi_sky: [lighting.hemi_sky[0], lighting.hemi_sky[1], lighting.hemi_sky[2], env.intensity],
                 hemi_ground: [lighting.hemi_ground[0], lighting.hemi_ground[1], lighting.hemi_ground[2], if env.skybox { 1.0 } else { 0.0 }],
                 env_sky: [env.sky_color[0], env.sky_color[1], env.sky_color[2], env.sun_intensity],
@@ -5783,7 +5783,7 @@ impl Renderer {
 
             // 4. HDR (+ 4x MSAA) Forward Scene Pass 1 (opaque + skybox; plus transparent if no transmissive meshes)
             let has_transmissive = !transmissive_draws.is_empty() || !reflective_draws.is_empty();
-            let srgb_dec = |c: f32| if p.post.srgb { if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) } } else { c };
+            let srgb_dec = |c: f32| if p.post.decodes_colors() { if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) } } else { c };
             let bg = p.background;
             let clear_col = wgpu::Color {
                 r: (srgb_dec(bg[0]) * bg[3]) as f64,
