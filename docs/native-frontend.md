@@ -241,6 +241,8 @@ dev.read(data, 0, mut out)?                       // or read_async, then ready /
 
 - Rendering: `render_pipeline`, `texture`, `write_texture`, `copy_texture_to_buffer`, `render`,
   and `configure_canvas` / `canvas_texture` to draw into a `<canvas>` of the page.
+  `render` is for a pipeline without bindings; `render_with(pipeline, bind_group, target, ...)`
+  gives the draw its uniforms and textures.
 - Loss and recovery: `dev.alive()` turns false when the device is lost. The engine makes a new one
   and raises a `gpu` event with `data` "restored"; create your objects again.
 - `gpu_adapter(key)` and `win.stat("gpu.memory.bytes")` report on the adapter and live resources.

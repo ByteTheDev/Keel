@@ -1,0 +1,44 @@
+// A draw receives a uniform through a bind group, and the pixels come back.
+
+fn shader() Str {
+  `
+@group(0) @binding(0) var<uniform> colour: vec4f;
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  let p = array(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
+  return vec4f(p[i], 0.0, 1.0);
+}
+@fragment fn fs() -> @location(0) vec4f { return colour; }
+`
+}
+
+fn main() !Error +io {
+  win := frontend.window("render", "", 64, 64)?
+  device := frontend.gpu_device()?
+  target := device.texture(64, 1, "rgba8unorm", frontend.usage_render_attachment | frontend.usage_texture_copy_src)?
+  pixels := device.buffer(256, frontend.usage_copy_src | frontend.usage_copy_dst)?
+  colour := device.buffer(16, frontend.usage_uniform | frontend.usage_copy_dst)?
+  code := device.shader(shader())?
+  pipeline := device.render_pipeline(code, "vs", "fs", "rgba8unorm")?
+  b := pipeline.bindings(0)?
+  b.buffer(0, colour)?
+  inputs := device.bind_group(b)?
+  // Little-endian 32-bit floats: (0, 1, 0, 1), then (0, 0, 1, 1).
+  one := [u8(0), 0, 128, 63]
+  green := Vec<u8>.fill(16, 0)
+  blue := Vec<u8>.fill(16, 0)
+  for i in 0..4 {
+    green[4 + i] = one[i]
+    green[12 + i] = one[i]
+    blue[8 + i] = one[i]
+    blue[12 + i] = one[i]
+  }
+  out := Vec<u8>.fill(256, 0)
+  for value in [green, blue] {
+    device.write(colour, 0, value)?
+    device.render_with(pipeline, inputs, target, 3, 0.0, 0.0, 0.0, 1.0)?
+    device.copy_texture_to_buffer(target, pixels, 64, 1, 256)?
+    device.read(pixels, 0, mut out)?
+    print("{out[0]} {out[1]} {out[2]} {out[3]} {out[252]} {out[253]} {out[254]} {out[255]}")
+  }
+  win.close()?
+}
