@@ -40,6 +40,16 @@ keel app render examples/frontend_showcase --script examples/frontend_showcase/e
 keel app render examples/fullstack_notes --script examples/fullstack_notes/e2e.json
 ```
 
+The showcase also has golden images. They depend on system fonts and the GPU, and were made on
+macOS (Apple silicon), so the comparison is opt-in:
+
+```sh
+cd compiler
+KEEL_SHOWCASE_GOLDEN=1 cargo test --release --test showcase_golden
+```
+
+After an intended visual change, add `KEEL_BLESS=1` to rewrite them.
+
 ## Full-stack architecture
 
 Because frontend and backend code are both native Keel:

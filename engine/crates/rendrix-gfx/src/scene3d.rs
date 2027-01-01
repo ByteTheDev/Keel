@@ -726,12 +726,22 @@ pub struct PostProcess {
     pub vignette: f32,
     pub saturation: f32,
     pub contrast: f32,
+    /// Gamma-encode the output as sRGB.
     pub srgb: bool,
+    /// Whether authored colours are sRGB and get linearised before shading (`post.decodeColors`).
+    /// Unset follows `srgb`.
+    pub decode_colors: Option<bool>,
     /// Halvings of the picture that bloom spreads over (2..=7): each one doubles its width.
     pub bloom_levels: u32,
     pub lens: Lens,
     /// Share of the viewport's pixels per side to draw with; 0 = decide by the effects in use.
     pub resolution: f32,
+}
+
+impl PostProcess {
+    pub fn decodes_colors(&self) -> bool {
+        self.decode_colors.unwrap_or(self.srgb)
+    }
 }
 
 impl Default for PostProcess {
@@ -755,6 +765,7 @@ impl Default for PostProcess {
             bloom_levels: 4,
             lens: Lens::default(),
             resolution: 0.0,
+            decode_colors: None,
         }
     }
 }
@@ -874,7 +885,7 @@ impl Scene {
         let sun = Vec3::from(env.sun_dir);
         let color = sunlight(sun).map(|c| {
             let c = c * env.sun_light * env.sun_intensity * 1.35;
-            if !self.post.srgb { c } else if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
+            if !self.post.decodes_colors() { c } else if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
         });
         Some((-sun, color))
     }
@@ -3322,6 +3333,7 @@ fn parse_post(v: Option<&serde_json::Value>) -> Result<PostProcess, String> {
     if let Some(s) = o.get("srgb").and_then(|v| v.as_bool()) {
         post.srgb = s;
     }
+    post.decode_colors = o.get("decodeColors").and_then(|v| v.as_bool());
     if let Some(b) = o.get("bloom") {
         match b {
             serde_json::Value::Bool(en) => post.bloom_enabled = *en,
@@ -4065,6 +4077,15 @@ mod tests {
         assert!(srgb(""));
         assert!(srgb(r#","post":{"srgb":true}"#));
         assert!(!srgb(r#","post":{"srgb":false}"#));
+    }
+
+    #[test]
+    fn decoding_authored_colors_follows_srgb_unless_set() {
+        let post = |extra: &str| Scene::from_json(&format!(r#"{{"tonemap":"aces"{extra},"meshes":[]}}"#)).unwrap().post;
+        assert!(post("").decodes_colors());
+        assert!(!post(r#","post":{"srgb":false}"#).decodes_colors());
+        let raw = post(r#","post":{"decodeColors":false}"#);
+        assert!(raw.srgb && !raw.decodes_colors(), "the output stays encoded");
     }
 
     const BOX: &str = r#"{
