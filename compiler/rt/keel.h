@@ -531,6 +531,13 @@ double rt_math_ln(double x, KLoc l);
 double rt_math_exp(double x, KLoc l);
 double rt_math_sin(double x, KLoc l);
 double rt_math_cos(double x, KLoc l);
+double rt_math_tan(double x, KLoc l);
+double rt_math_asin(double x, KLoc l);
+double rt_math_acos(double x, KLoc l);
+double rt_math_atan(double x, KLoc l);
+double rt_math_log2(double x, KLoc l);
+double rt_math_log10(double x, KLoc l);
+double rt_math_atan2(double y, double x, KLoc l);
 
 KListener rt_tcp__listen(int64_t port, int64_t *err, KLoc l);
 KListener rt_tcp__listen_local(int64_t port, int64_t *err, KLoc l);

@@ -2166,6 +2166,13 @@ double rt_math_ln(double x, KLoc l) { (void)l; return log(x); }
 double rt_math_exp(double x, KLoc l) { (void)l; return exp(x); }
 double rt_math_sin(double x, KLoc l) { (void)l; return sin(x); }
 double rt_math_cos(double x, KLoc l) { (void)l; return cos(x); }
+double rt_math_tan(double x, KLoc l) { (void)l; return tan(x); }
+double rt_math_asin(double x, KLoc l) { (void)l; return asin(x); }
+double rt_math_acos(double x, KLoc l) { (void)l; return acos(x); }
+double rt_math_atan(double x, KLoc l) { (void)l; return atan(x); }
+double rt_math_log2(double x, KLoc l) { (void)l; return log2(x); }
+double rt_math_log10(double x, KLoc l) { (void)l; return log10(x); }
+double rt_math_atan2(double y, double x, KLoc l) { (void)l; return atan2(y, x); }
 
 #ifndef __wasi__
 /* ------------------------------------------------------------------ tests */

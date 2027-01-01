@@ -599,7 +599,7 @@ fn parse_port(s Str) i64 !Error {
   stem are an error (E505). A single file given to `keel run`/`keel build` is a one-module
   project whose module is `main`.
 * **No imports.** Other modules are referenced by path (`user.load(..)`, `user.User`);
-  the compiler finds them. Standard modules (`io fs net time json tcp http db os fmt math ui`) are
+  the compiler finds them. Standard modules (`io fs net time json tcp http db os fmt math ui frontend crypto compress wasm system random`) are
   always in scope. A local variable shadows a module of the same name. A user module may not
   reuse a standard module name (E503).
 * **Visibility.** Every top-level name is public, except names starting with `_`, which are
@@ -972,6 +972,12 @@ fn Str.int(self) ?i64                          // decimal, optional leading '-';
 fn Str.float(self) ?f64
 fn Str.bytes(self) Vec<u8> +alloc
 fn Str.push(mut self, s Str) +alloc            // append
+fn Str.split_once(self, sep Str) ?Vec<Str>     // [before, after] the first sep
+fn Str.strip_prefix(self, p Str) ?Str          // the rest; None if it does not start with p
+fn Str.strip_suffix(self, p Str) ?Str
+fn Str.trim_start(self) Str
+fn Str.trim_end(self) Str
+fn Str.chars(self) Vec<Str>                    // UTF-8 characters, one Str each
 // s[i] is a u8; s[a..b], s[a..], s[..b] are Str sharing storage; a + b concatenates (+alloc)
 ```
 
@@ -999,7 +1005,17 @@ fn Vec<T>.contains(self, x T) bool          // T: Eq
 fn Vec<T>.find(self, x T) ?i64              // T: Eq
 fn Vec<T>.sort(mut self) +alloc             // T: Ord
 fn Vec<T>.sorted(self) Vec<T>               // a sorted copy; T: Ord (also on []T)
-fn Vec<Str>.join(self, sep Str) Str +alloc
+fn Vec<T>.join(self, sep Str) Str +alloc     // T: Show
+// On Vec<T> and []T. Function arguments are named pure functions (there are no closures).
+fn Vec<T>.map<U>(self, f fn(T) U) Vec<U>
+fn Vec<T>.filter(self, keep fn(T) bool) Vec<T>
+fn Vec<T>.fold<U>(self, own start U, f fn(U, T) U) U
+fn Vec<T>.any(self, f fn(T) bool) bool       // also all
+fn Vec<T>.count(self, f fn(T) bool) i64
+fn Vec<i64>.sum(self) i64                     // also Vec<f64>.sum
+fn Vec<T>.min(self) ?T                        // also max; T: Ord
+fn Vec<T>.unique(self) Vec<T>                 // first of each, in order; T: Hash
+// A method you define with the same name as a standard one replaces it in your code.
 // v[i] is a place; v[a..b] is a []T view. []T has len, [i], contains, find, copy (-> Vec<T>).
 // []u8 and Vec<u8> also have: u16le u16be u32le u32be u64le u64be (self, off i64) and
 // text(self) ?Str +alloc (validates UTF-8).
@@ -1105,6 +1121,8 @@ fn list(dir Str) Vec<Str> !Error +fs
 fn now() i64 +time                          // Unix time in milliseconds
 fn mono() i64 +time                         // monotonic clock in nanoseconds
 fn sleep(ms i64) +time
+fn iso(ms i64) Str                          // "2024-03-05T14:30:00.000Z" (UTC, years 0-9999)
+fn parse_iso(s Str) ?i64                    // date, or date-time with Z or +hh:mm; Unix ms
 // fmt
 fn fixed(x f64, digits i64) Str +alloc      // fixed-point: fixed(3.14159, 2) == "3.14"
 fn pad(s Str, width i64) Str +alloc         // pads on the right with spaces
@@ -1118,6 +1136,17 @@ struct Frequency { count int, value Str }
 fn frequencies(values Vec<Str>) Vec<Frequency> // descending count, ties by ascending bytes
 fn sqrt(x f64) f64   fn floor(x f64) f64   fn ceil(x f64) f64   fn round(x f64) f64
 fn pow(x f64, y f64) f64   fn ln(x f64) f64   fn exp(x f64) f64
+fn log2(x f64) f64   fn log10(x f64) f64
+fn sin(x f64) f64   fn cos(x f64) f64   fn tan(x f64) f64
+fn asin(x f64) f64   fn acos(x f64) f64   fn atan(x f64) f64   fn atan2(y f64, x f64) f64
+// random (SplitMix64; not for secrets, see crypto.random)
+fn seeded(seed i64) Rng                     // same seed, same sequence
+fn new() Rng +time                          // seeded from the clock
+fn Rng.int(mut self, lo i64, hi i64) i64    // lo..hi, hi excluded
+fn Rng.float(mut self) f64                  // 0..1
+fn Rng.bool(mut self) bool                  // also next(): u64
+fn Rng.pick<T>(mut self, v []T) ?T
+fn Rng.shuffle<T>(mut self, mut v []T)
 // json
 enum Json { Null, Bool(bool), Num(f64), Text(Str), Arr(Vec<Json>), Obj(Map<Str, Json>) }
 fn parse(s Str) Json !Error +alloc
