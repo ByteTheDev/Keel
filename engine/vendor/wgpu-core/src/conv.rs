@@ -162,7 +162,10 @@ pub fn map_texture_usage_for_texture(
             wgt::TextureUses::COPY_DST // (set already)
         } else {
             // Use COPY_DST only if we can't use COLOR_TARGET
-            if format_features
+            // RENDRIX PATCH: on Apple GPUs, zeroing through a render pass makes the driver hold
+            // tens of MiB, so single-sampled textures nothing asked to render to are copied into.
+            if !(cfg!(target_vendor = "apple") && desc.sample_count == 1)
+                && format_features
                 .allowed_usages
                 .contains(wgt::TextureUsages::RENDER_ATTACHMENT)
                 && desc.dimension == wgt::TextureDimension::D2

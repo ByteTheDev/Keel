@@ -267,6 +267,23 @@ fn a_batch_submits_once_and_keeps_the_order() {
 }
 
 #[test]
+fn a_new_texture_reads_back_as_zeros() {
+    if open_gpu().is_none() {
+        return;
+    }
+    let device = ok(keel_gpu_device());
+    // Textures that can and cannot be render targets are zeroed in different ways.
+    // COPY_SRC | STORAGE_BINDING, then also RENDER_ATTACHMENT.
+    for usage in [0x1 | 0x8, 0x1 | 0x8 | 0x10] {
+        let texture = ok(unsafe { keel_gpu_texture(device, 320, 200, c("rgba16float").as_ptr(), usage) });
+        let pixels = buffer(device, 2560 * 200, COPY_SRC | COPY_DST);
+        ok(unsafe { keel_gpu_write(device, pixels, 0, vec![255u8; 2560 * 200].as_ptr(), 2560 * 200) });
+        ok(keel_gpu_copy_texture_to_buffer(device, texture, pixels, 320, 200, 2560));
+        assert!(read_back(device, pixels, 2560 * 200).iter().all(|&b| b == 0), "usage {usage}");
+    }
+}
+
+#[test]
 fn rendering_and_texture_uploads_reach_a_buffer() {
     if open_gpu().is_none() {
         return;
