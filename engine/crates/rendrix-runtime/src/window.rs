@@ -15,10 +15,16 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
-use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
+use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition};
 use winit::event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
+#[cfg(not(target_os = "ios"))]
+use winit::event_loop::EventLoop;
+#[cfg(not(target_os = "ios"))]
 use winit::platform::pump_events::{EventLoopExtPumpEvents, PumpStatus};
+
+/// Phone and tablet: one full-screen window, touch input, a soft keyboard on demand.
+const MOBILE: bool = cfg!(any(target_os = "android", target_os = "ios"));
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::{CursorIcon, Theme, Window, WindowAttributes, WindowId};
 
@@ -55,6 +61,9 @@ struct WindowState {
     hovered_file: bool,
     /// Whether the OS pointer is currently shown (`cursor: none` hides it).
     cursor_visible: bool,
+    /// Whether the soft keyboard is asked for (mobile shows it with a focused text control).
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    ime_on: bool,
 }
 
 /// When a window may start its frames.
@@ -134,7 +143,7 @@ fn screen(window: &Arc<Window>, surface: wgpu::Surface<'static>, config: &wgpu::
     Box::new(WindowScreen::new(surface, config.clone(), alpha_modes, Box::new(notify)))
 }
 
-struct Windows {
+pub(crate) struct Windows {
     spec: AppSpec,
     windows: HashMap<WindowId, WindowState>,
     main: Option<WindowId>,
@@ -153,10 +162,14 @@ struct Windows {
     /// `KEEL_UI_TRACE_EVENTS=1` prints every window event (debugging input).
     trace: bool,
     /// Desktop gamepads; `None` when the system has no support for them.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pads: Option<crate::gamepad::Pads>,
     /// Whether any gamepad was connected at the last poll (keeps the loop polling at ~60 Hz).
     pads_active: bool,
     styles: u64,
+    /// The debugging protocol's server, when a port was asked for.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    devtools: Option<crate::devtools_protocol::DevtoolsServer>,
 }
 
 /// What other threads tell the event loop.
@@ -179,7 +192,18 @@ impl From<accesskit_winit::Event> for UserEvent {
 }
 
 /// The application's windows and the event loop they live in.
+/// The running activity, which the event loop is built around.
+#[cfg(target_os = "android")]
+static ANDROID: std::sync::OnceLock<winit::platform::android::activity::AndroidApp> = std::sync::OnceLock::new();
+
+/// Call first thing from `android_main`.
+#[cfg(target_os = "android")]
+pub fn set_android_app(app: winit::platform::android::activity::AndroidApp) {
+    let _ = ANDROID.set(app);
+}
+
 pub struct WindowShell {
+    #[cfg(not(target_os = "ios"))]
     event_loop: EventLoop<UserEvent>,
     state: Windows,
     /// The application changed something since the last commit.
@@ -198,9 +222,23 @@ fn newest(dir: &std::path::Path) -> Option<std::time::SystemTime> {
 impl WindowShell {
     /// Create the first window. It appears with the first view.
     pub fn open(spec: AppSpec) -> Result<WindowShell, String> {
-        let event_loop = EventLoop::<UserEvent>::with_user_event().build().map_err(|e| format!("event loop: {e}"))?;
-        event_loop.set_control_flow(ControlFlow::Wait);
-        let proxy = event_loop.create_proxy();
+        #[cfg(not(target_os = "ios"))]
+        let event_loop = {
+            let mut builder = EventLoop::<UserEvent>::with_user_event();
+            #[cfg(target_os = "android")]
+            {
+                use winit::platform::android::EventLoopBuilderExtAndroid;
+                builder.with_android_app(ANDROID.get().cloned().ok_or("the activity has not started")?);
+            }
+            builder.build().map_err(|e| format!("event loop: {e}"))?
+        };
+        #[cfg(not(target_os = "ios"))]
+        let proxy = {
+            event_loop.set_control_flow(ControlFlow::Wait);
+            event_loop.create_proxy()
+        };
+        #[cfg(target_os = "ios")]
+        let proxy = crate::ios::proxy()?;
         if let Some(dir) = spec.assets.dir.clone() {
             let proxy = proxy.clone();
             let mut last = newest(&dir);
@@ -215,6 +253,8 @@ impl WindowShell {
                 }
             });
         }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        let devtools = crate::devtools_protocol::from_env(&spec.name, &spec.window_title());
         let state = Windows {
             spec,
             windows: HashMap::new(),
@@ -227,11 +267,19 @@ impl WindowShell {
             proxy,
             dump: std::env::var_os("KEEL_UI_DUMP_FRAME").map(|p| (p.into(), Instant::now() - Duration::from_secs(1))),
             trace: std::env::var_os("KEEL_UI_TRACE_EVENTS").is_some(),
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             pads: None,
             pads_active: false,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            devtools,
             styles: 0,
         };
-        let mut shell = WindowShell { event_loop, state, dirty: true };
+        let mut shell = WindowShell {
+            #[cfg(not(target_os = "ios"))]
+            event_loop,
+            state,
+            dirty: true,
+        };
         let end = Instant::now() + Duration::from_secs(10);
         while shell.state.main.is_none() {
             shell.pump(Some(Duration::from_millis(5)));
@@ -242,13 +290,23 @@ impl WindowShell {
                 return Err("the system did not start the application".into());
             }
         }
-        shell.state.pads = crate::gamepad::Pads::new();
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            shell.state.pads = crate::gamepad::Pads::new();
+        }
         Ok(shell)
     }
 
     fn pump(&mut self, timeout: Option<Duration>) {
+        #[cfg(not(target_os = "ios"))]
         if let PumpStatus::Exit(_) = self.event_loop.pump_app_events(timeout, &mut self.state) {
             self.state.quit = true;
+        }
+        // The system's loop runs the clock: `about_to_wait` already asked it to wake us.
+        #[cfg(target_os = "ios")]
+        {
+            let _ = timeout;
+            crate::ios::wait(&mut self.state);
         }
     }
 }
@@ -259,7 +317,7 @@ impl Shell for WindowShell {
             if let Some(e) = self.state.error.take() {
                 return Err(e);
             }
-            if self.state.quit {
+            if self.state.quit || self.state.windows.values().any(|w| w.session.app.reload_requested) {
                 return Ok(Next::Quit);
             }
             if let Some(d) = self.state.next_event() {
@@ -364,7 +422,7 @@ mod key_tests {
 /// Compositors match it to a `.desktop` file to pick the icon, name and taskbar grouping; winit
 /// sets no `app_id` at all unless asked, which leaves every Wayland window anonymous. Restricted to
 /// the characters a desktop-file id allows.
-#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+#[cfg_attr(not(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")))), allow(dead_code))]
 fn desktop_app_id(name: &str) -> String {
     let id: String = name.trim().chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '-' }).collect();
     let id = id.trim_matches('-');
@@ -472,8 +530,52 @@ fn recover_gpu(state: &mut WindowState) -> Result<(), String> {
 }
 
 /// Match the surface and session to the window's current size.
+/// The size of what is drawn into. On iOS the view covers the whole screen, and `inner_size` is
+/// only its safe part.
+fn surface_size(window: &Window) -> winit::dpi::PhysicalSize<u32> {
+    if cfg!(target_os = "ios") {
+        window.outer_size()
+    } else {
+        window.inner_size()
+    }
+}
+
+/// System insets (notch, bars) as top, right, bottom, left, in physical pixels.
+#[cfg(target_os = "ios")]
+fn window_insets(window: &Window) -> [f64; 4] {
+    let (Ok(inner), Ok(outer)) = (window.inner_position(), window.outer_position()) else { return [0.0; 4] };
+    let (safe, full) = (window.inner_size(), window.outer_size());
+    let (top, left) = ((inner.y - outer.y) as f64, (inner.x - outer.x) as f64);
+    [top, full.width as f64 - left - safe.width as f64, full.height as f64 - top - safe.height as f64, left]
+}
+
+#[cfg(target_os = "android")]
+fn window_insets(window: &Window) -> [f64; 4] {
+    use winit::platform::android::WindowExtAndroid;
+    let r = window.content_rect();
+    // An empty rectangle means the activity has not reported its content area yet.
+    if r.right <= r.left || r.bottom <= r.top {
+        return [0.0; 4];
+    }
+    let full = window.inner_size();
+    [r.top as f64, full.width as f64 - r.right as f64, full.height as f64 - r.bottom as f64, r.left as f64]
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn window_insets(_window: &Window) -> [f64; 4] {
+    [0.0; 4]
+}
+
+/// Give CSS `env(safe-area-inset-*)` the current insets. Android does not report changes, so this
+/// also runs with every frame there; nothing happens when they are the same.
+fn refresh_safe_area(window: &Window, session: &mut Session) {
+    let scale = window.scale_factor();
+    let [t, r, b, l] = window_insets(window).map(|v| (v / scale) as f32);
+    session.set_safe_area(t, r, b, l);
+}
+
 fn resize_window_state(state: &mut WindowState) {
-    let size = state.window.inner_size();
+    let size = surface_size(&state.window);
     let empty = size.width == 0 || size.height == 0;
     // The last frame has the old size (or was cleared on minimize): nothing but a new one may be shown.
     state.presenter.pause(true);
@@ -568,7 +670,7 @@ impl Windows {
     fn create_window_state(&mut self, event_loop: &ActiveEventLoop, (width, height): (u32, u32), title: &str, key: Option<String>) -> Result<WindowId, String> {
         // AccessKit requires the adapter to exist before the window is shown for the first time.
         let attrs = WindowAttributes::default().with_visible(false).with_title(title).with_inner_size(LogicalSize::new(width as f64, height as f64));
-        #[cfg(all(unix, not(target_os = "macos")))]
+        #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
         let attrs = {
             use winit::platform::wayland::WindowAttributesExtWayland;
             let id = desktop_app_id(&self.spec.name);
@@ -576,13 +678,13 @@ impl Windows {
         };
         let window = Arc::new(event_loop.create_window(attrs).map_err(|e| format!("create window: {e}"))?);
         let id = window.id();
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor { backends: rendrix_gfx::context::default_backends(), ..Default::default() });
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor { backends: rendrix_gfx::context::default_backends(), flags: wgpu::InstanceFlags::from_build_config().with_env(), ..Default::default() });
         let surface = instance.create_surface(window.clone()).map_err(|e| format!("create surface: {e}"))?;
         let ctx = GpuContext::new(Some(&surface), Some(instance.clone()))?;
         let caps = surface.get_capabilities(&ctx.adapter);
         // Blend in sRGB space like CSS does: use a non-sRGB surface format.
         let format = caps.formats.iter().find(|f| !f.is_srgb()).copied().unwrap_or(caps.formats[0]);
-        let size = window.inner_size();
+        let size = surface_size(&window);
         let alpha_modes = caps.alpha_modes.clone();
         let alpha_mode = alpha_modes.iter().copied().find(|m| *m == wgpu::CompositeAlphaMode::Opaque).unwrap_or(alpha_modes[0]);
         let config = wgpu::SurfaceConfiguration {
@@ -606,9 +708,11 @@ impl Windows {
             }, format);
         }
         let rendering = self.spec.rendering.resolve();
-        let mut session = Session::new(&self.spec, Box::new(SystemClipboard::new()), (lw as f32, lh as f32, scale as f32));
+        let mut session = Session::new(&self.spec, Box::new(SystemClipboard::default()), (lw as f32, lh as f32, scale as f32));
         {
             let mut host = session.app.host.borrow_mut();
+            // Android has no desktop services: the host refuses those calls there.
+            #[cfg(not(target_os = "android"))]
             host.set_desktop_backend(Box::new(crate::desktop_native::NativeDesktop::new()));
             host.set_media_output(rendrix_host::MediaOutput::Device);
             let proxy = std::sync::Mutex::new(self.proxy.clone());
@@ -629,6 +733,7 @@ impl Windows {
             Box::new(move || waker.request_redraw())
         };
         apply_theme(&mut session, window.theme());
+        crate::devtools::attach_from_env(&mut session);
         let presenter = Presenter::new(renderer, screen(&window, surface, &config, alpha_modes.clone()), (config.width, config.height), THREADED && rendering.render_thread, wake);
         {
             let mut engine = session.engine.borrow_mut();
@@ -643,10 +748,11 @@ impl Windows {
         let refresh = refresh_interval(&window);
         presenter.set_interval(refresh);
         let pace = Pace { last: Instant::now(), not_before: None, refresh, limit: rendering.frame_interval, hidden: false, blank: true };
-        window.set_ime_allowed(true);
+        window.set_ime_allowed(!MOBILE);
+        refresh_safe_area(&window, &mut session);
         // The screen-reader bridge has to exist before the window is first shown.
         let a11y = Some(Adapter::with_event_loop_proxy(event_loop, &window, self.proxy.clone()));
-        self.windows.insert(id, WindowState { frame_wake: None, mods: ModifiersState::empty(), window, presenter, instance, config, alpha_modes, session, pace, placement: None, cursor_pos: PhysicalPosition::new(0.0, 0.0), key, pending: false, resized: false, visible: false, hovered_file: false, cursor_visible: true, a11y, a11y_cache: None });
+        self.windows.insert(id, WindowState { frame_wake: None, mods: ModifiersState::empty(), window, presenter, instance, config, alpha_modes, session, pace, placement: None, cursor_pos: PhysicalPosition::new(0.0, 0.0), key, pending: false, resized: false, visible: false, hovered_file: false, cursor_visible: true, #[cfg(any(target_os = "android", target_os = "ios"))] ime_on: false, a11y, a11y_cache: None });
         Ok(id)
     }
 
@@ -724,6 +830,9 @@ impl Windows {
     fn draw(&mut self, id: WindowId) {
         let Some(state) = self.windows.get_mut(&id) else { return };
         state.pending = false;
+        if MOBILE {
+            refresh_safe_area(&state.window, &mut state.session);
+        }
         let info = state.session.finish_frame();
         if info.quit {
             self.quit = true;
@@ -815,7 +924,7 @@ impl Windows {
                     })
                 })
                 .collect();
-            let ws = state.window.inner_size();
+            let ws = surface_size(&state.window);
             let sf = state.window.scale_factor();
             let pos = state.window.outer_position().ok();
             let wstate = serde_json::json!({
@@ -841,10 +950,17 @@ impl Windows {
                 state.window.set_cursor(cursor_icon(c));
             }
         }
+        // Mobile: the soft keyboard is up exactly while a text control has focus. Desktop keeps the
+        // input method on, so composition works from the first keystroke.
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        if info.text_input != state.ime_on {
+            state.ime_on = info.text_input;
+            state.window.set_ime_allowed(info.text_input);
+        }
         if let Some(r) = state.session.caret_rect() {
             state.window.set_ime_cursor_area(LogicalPosition::new(r[0] as f64, r[1] as f64), LogicalSize::new(r[2] as f64, r[3] as f64));
         }
-        let size = state.window.inner_size();
+        let size = surface_size(&state.window);
         if size.width == 0 || size.height == 0 {
             return;
         }
@@ -887,8 +1003,30 @@ impl Windows {
 
 impl Windows {
     /// Run timers, ask for the frames that are due, and say when to look again.
+    /// Answer the debugging protocol, which drives the first window.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn serve_devtools(&mut self) {
+        let Some(server) = self.devtools.as_mut() else { return };
+        let Some(state) = self.main.and_then(|id| self.windows.get_mut(&id)) else { return };
+        let presenter = &mut state.presenter;
+        let size = (state.config.width, state.config.height);
+        let scale = state.window.scale_factor() as f32;
+        let outcome = server.poll(&mut state.session, &mut |session| {
+            session.finish_frame();
+            let pixels = presenter.capture(session, size, scale);
+            crate::devtools_protocol::encode_png(&pixels, size.0, size.1)
+        });
+        if outcome.handled {
+            state.want_frame();
+        }
+        if outcome.close_requested {
+            self.quit = true;
+        }
+    }
+
     fn schedule(&mut self) -> Option<Instant> {
         // The system does not wake us for gamepads: poll, and keep going while one is connected.
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         if let Some(pads) = self.pads.as_mut() {
             let snapshot = pads.poll();
             self.pads_active = snapshot.iter().any(|(_, s)| s.is_some());
@@ -898,13 +1036,24 @@ impl Windows {
                 }
             }
         }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        self.serve_devtools();
         let now = Instant::now();
         let mut earliest = self.pads_active.then(|| now + Duration::from_millis(16));
         let mut at_latest = |at: Instant| earliest = Some(earliest.map_or(at, |e: Instant| e.min(at)));
         if self.quit || self.error.is_some() || !self.opening.is_empty() {
             at_latest(now);
         }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if self.devtools.is_some() {
+            at_latest(now + crate::devtools_protocol::POLL);
+        }
         for state in self.windows.values_mut() {
+            if let Some(shown) = state.session.with_devtools(|d, s| (d.tick(s), d.visible())) {
+                if shown.1 {
+                    at_latest(now + crate::devtools::REFRESH);
+                }
+            }
             let next = state.session.pump();
             let tick = state.session.app.tick_info();
             if state.session.app.has_events() {
@@ -936,8 +1085,34 @@ impl Windows {
 }
 
 impl ApplicationHandler<UserEvent> for Windows {
+    fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
+        // Android destroys the native window here; the surface must not outlive it.
+        if cfg!(target_os = "android") {
+            for state in self.windows.values_mut() {
+                state.presenter.set_screen(None);
+            }
+        }
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.main.is_some() {
+            // Back from suspension: the application's state survived, the native surface did not.
+            for state in self.windows.values_mut() {
+                if state.presenter.has_screen() {
+                    continue;
+                }
+                match state.instance.create_surface(state.window.clone()) {
+                    Ok(surface) => state.presenter.set_screen(Some(screen(&state.window, surface, &state.config, state.alpha_modes.clone()))),
+                    Err(e) => {
+                        self.error = Some(format!("recreate surface: {e}"));
+                        return;
+                    }
+                }
+                resize_window_state(state);
+                // The new surface holds nothing yet: present even if nothing changed.
+                state.pace.blank = true;
+                state.window.request_redraw();
+            }
             return;
         }
         let (size, title) = ((self.spec.width, self.spec.height), self.spec.window_title());
@@ -1092,6 +1267,13 @@ impl ApplicationHandler<UserEvent> for Windows {
                     if event.state == ElementState::Released {
                         s.session.key_up(k);
                     } else {
+                        // Android's back button leaves the app unless the view claims it.
+                        if cfg!(target_os = "android") && matches!(k.key.as_str(), "GoBack" | "BrowserBack") {
+                            if s.session.back_requested() {
+                                self.close_window(id);
+                            }
+                            return;
+                        }
                         let shortcut = mac_window_shortcut(&k);
                         if s.session.key_down(k) && !event.repeat {
                             match shortcut {

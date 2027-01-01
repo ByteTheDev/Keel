@@ -1,0 +1,22 @@
+[package]
+name = "keel-native"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# What `net`, `crypto` and `compress` in Keel's standard library are made of. Apart from the
+# frontend: a server or a command-line program uses these without a renderer.
+[lib]
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[dependencies]
+ureq = { version = "2", default-features = false, features = ["tls", "cookies"] }
+tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "tls12", "std"] }
+ring = "0.17"
+flate2 = "1.1"
+wasmi = { version = "2.0.6", default-features = false, features = ["std", "validate", "auto-dispatch"] }
+serde_json = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

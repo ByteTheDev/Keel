@@ -82,6 +82,9 @@ pub enum Opq {
     Conn,
     Listener,
     Db,
+    /// A handle owned by a native library, declared with `resource` in the standard library:
+    /// its type name and the C function that releases it.
+    Native(&'static str, &'static str),
 }
 
 impl Opq {
@@ -90,6 +93,7 @@ impl Opq {
             Opq::Conn => "Conn",
             Opq::Listener => "Listener",
             Opq::Db => "Db",
+            Opq::Native(name, _) => name,
         }
     }
 }

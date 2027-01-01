@@ -40,17 +40,21 @@ pub struct KeyInput {
 }
 
 /// The system's clipboard.
+#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
 pub struct SystemClipboard(Option<arboard::Clipboard>);
+#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
 impl SystemClipboard {
     pub fn new() -> Self {
         SystemClipboard(arboard::Clipboard::new().ok())
     }
 }
+#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
 impl Default for SystemClipboard {
     fn default() -> Self {
         Self::new()
     }
 }
+#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
 impl Clipboard for SystemClipboard {
     fn get(&mut self) -> String {
         self.0.as_mut().and_then(|c| c.get_text().ok()).unwrap_or_default()
@@ -61,6 +65,9 @@ impl Clipboard for SystemClipboard {
         }
     }
 }
+/// Android and iOS have no system-clipboard backend here: copy and paste stay inside the app.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub type SystemClipboard = rendrix_host::MemoryClipboard;
 
 #[derive(Debug, Clone, Default)]
 pub struct FrameInfo {
@@ -189,6 +196,8 @@ pub struct Session {
     pub rendered: Option<(rendrix_gfx::renderer::FrameStats, u64)>,
     /// Bounded ring buffer of recent frame timings (populated only while `measure_gpu` is set).
     pub timeline: std::collections::VecDeque<TimelineSample>,
+    /// The developer-tools panel, when devtools were asked for.
+    pub devtools: Option<Box<crate::devtools::Devtools>>,
 }
 
 /// Does this element act as a control through `role` alone (a `<div role=button>` and friends)?
@@ -222,7 +231,16 @@ impl Session {
             measure_gpu: false,
             rendered: None,
             timeline: std::collections::VecDeque::new(),
+            devtools: None,
         }
+    }
+
+    /// Run `f` on the devtools panel, if there is one.
+    pub fn with_devtools<R>(&mut self, f: impl FnOnce(&mut crate::devtools::Devtools, &mut Session) -> R) -> Option<R> {
+        let mut panel = self.devtools.take()?;
+        let out = f(&mut panel, self);
+        self.devtools = Some(panel);
+        Some(out)
     }
 
     /// Note what the renderer drew last, if anyone is looking.
@@ -307,6 +325,12 @@ impl Session {
         self.app.dispatch(ty, target, data)
     }
 
+    /// A `touch*` event for one finger; `detail` says how many fingers are down.
+    fn dispatch_touch(&mut self, ty: &str, target: Option<NodeId>, id: u32) -> bool {
+        let data = EventData { pointer_id: id + 2, detail: self.input.touches.len() as u32, ..self.base() };
+        self.app.dispatch(ty, target, data)
+    }
+
     /// Files dragged over or dropped on the window at the pointer.
     pub fn files(&mut self, ty: &str, x: f32, y: f32, paths: &[String]) -> bool {
         self.input.pos = (x, y);
@@ -331,16 +355,20 @@ impl Session {
         let (old_path, new_path) = (self.elements_on_path(old), self.elements_on_path(new));
         if let Some(o) = old {
             self.dispatch("pointerout", Some(o));
+            self.dispatch("mouseout", Some(o));
             for n in old_path.iter().filter(|n| !new_path.contains(n)) {
                 self.dispatch("pointerleave", Some(*n));
+                self.dispatch("mouseleave", Some(*n));
             }
         }
         self.engine.borrow_mut().doc.set_hover_chain(new);
         self.input.hover = new;
         if let Some(n) = new {
             self.dispatch("pointerover", Some(n));
+            self.dispatch("mouseover", Some(n));
             for e in new_path.iter().rev().filter(|e| !old_path.contains(e)) {
                 self.dispatch("pointerenter", Some(*e));
+                self.dispatch("mouseenter", Some(*e));
             }
         }
     }
@@ -351,11 +379,17 @@ impl Session {
 
     fn pointer_move_inner(&mut self, x: f32, y: f32, emit_pointer: bool) {
         self.input.pos = (x, y);
+        if self.with_devtools(|d, s| d.pointer_move(s, x, y)) == Some(true) {
+            return;
+        }
         self.engine.borrow_mut().set_pointer(x, y);
         let target = self.engine.borrow().hit_test(x, y);
         self.set_hover(target);
-        if let Some(t) = target.filter(|_| emit_pointer) {
-            self.dispatch("pointermove", Some(t));
+        if let Some(t) = target {
+            if emit_pointer {
+                self.dispatch("pointermove", Some(t));
+            }
+            self.dispatch("mousemove", Some(t));
         }
         if let Some(id) = self.input.range_drag.as_ref().map(|d| d.0) {
             self.slide_range(id, x, y);
@@ -447,6 +481,9 @@ impl Session {
 
     fn pointer_down_inner(&mut self, x: f32, y: f32, button: u32, emit_pointer: bool) {
         self.input.pos = (x, y);
+        if self.with_devtools(|d, s| d.pointer_down(s, x, y)) == Some(true) {
+            return;
+        }
         let target = self.engine.borrow().hit_test(x, y);
         self.set_hover(target);
         let bit = match button {
@@ -479,8 +516,10 @@ impl Session {
         } else {
             1
         };
-        let allowed = !emit_pointer || self.dispatch_button("pointerdown", Some(t), button, count);
-        if !allowed || button != 0 {
+        // Both are delivered even when the first prevents the default, as in a browser.
+        let ok_pointer = !emit_pointer || self.dispatch_button("pointerdown", Some(t), button, count);
+        let ok_mouse = self.dispatch_button("mousedown", Some(t), button, count);
+        if !(ok_pointer && ok_mouse) || button != 0 {
             return;
         }
         // The `resize` grip takes the drag before focus or text selection see it.
@@ -524,6 +563,9 @@ impl Session {
 
     fn pointer_up_inner(&mut self, x: f32, y: f32, button: u32, emit_pointer: bool) {
         self.input.pos = (x, y);
+        if self.with_devtools(|d, _| d.pointer_up()) == Some(true) {
+            return;
+        }
         let target = self.engine.borrow().hit_test(x, y);
         let bit = match button {
             0 => 1,
@@ -544,6 +586,7 @@ impl Session {
             if emit_pointer {
                 self.dispatch_button("pointerup", Some(t), button, up_count);
             }
+            self.dispatch_button("mouseup", Some(t), button, up_count);
         }
         if button == 0 {
             if let Some((id, start)) = self.input.range_drag.take() {
@@ -643,7 +686,9 @@ impl Session {
                 self.engine.borrow_mut().doc.set_active_chain(Some(t));
                 self.input.pressed = Some(t);
             }
-            if !self.dispatch_finger("pointerdown", Some(t), id) {
+            let ok_pointer = self.dispatch_finger("pointerdown", Some(t), id);
+            let ok_touch = self.dispatch_touch("touchstart", Some(t), id);
+            if !(ok_pointer && ok_touch) {
                 if let Some(tp) = self.input.touches.iter_mut().find(|t| t.id == id) {
                     tp.prevented = true;
                 }
@@ -677,6 +722,9 @@ impl Session {
         };
         if let Some(t) = target {
             if !cancelled && !self.dispatch_finger("pointermove", Some(t), id) {
+                self.input.touches[i].prevented = true;
+            }
+            if !self.dispatch_touch("touchmove", Some(t), id) {
                 self.input.touches[i].prevented = true;
             }
         }
@@ -747,6 +795,10 @@ impl Session {
             Some(t) => self.dispatch_finger(if cancelled { "pointercancel" } else { "pointerup" }, Some(t), id),
             None => true,
         };
+        let ended = match tp.target {
+            Some(t) => self.dispatch_touch(if cancelled { "touchcancel" } else { "touchend" }, Some(t), id),
+            None => true,
+        };
         if let (true, Some(t), Some(start)) = (tp.sliding, tp.target, tp.range_start.as_deref()) {
             self.commit_range(t, start);
         }
@@ -757,9 +809,10 @@ impl Session {
             self.engine.borrow_mut().doc.set_active_chain(None);
             self.input.pressed = None;
         }
-        let is_tap = !cancelled && last && !tp.panning && !tp.prevented && !tp.long_press_fired && released && !moved;
+        let is_tap = !cancelled && last && !tp.panning && !tp.prevented && !tp.long_press_fired && released && ended && !moved;
         if is_tap {
-            // Focus, caret and `click`; the pointer events were sent while the finger was down.
+            // Focus, caret, `click` and the compatibility mouse events; the pointer events were
+            // sent while the finger was down.
             self.pointer_move_inner(x, y, false);
             self.pointer_down_inner(x, y, 0, false);
             self.pointer_up_inner(x, y, 0, false);
@@ -906,12 +959,22 @@ impl Session {
 
     /// Returns whether the application let the default action happen.
     pub fn key_down(&mut self, k: KeyInput) -> bool {
+        if self.with_devtools(|d, s| d.key(s, &k.key, k.mods.ctrl || k.mods.meta, k.mods.shift)) == Some(true) {
+            return false;
+        }
         let target = self.key_target();
         let allowed = self.key_event("keydown", &k, target);
         if allowed {
             self.default_key_action(&k, target);
         }
         allowed
+    }
+
+    /// The system's back gesture or button. It reaches `keydown` and `windowkey` listeners as
+    /// the key `GoBack`; returns whether the application should leave, which is when none of
+    /// them claimed it.
+    pub fn back_requested(&mut self) -> bool {
+        self.key_down(KeyInput { key: "GoBack".into(), code: "GoBack".into(), text: None, repeat: false, mods: self.input.mods })
     }
 
     pub fn key_up(&mut self, k: KeyInput) {

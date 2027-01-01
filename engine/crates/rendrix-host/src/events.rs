@@ -125,20 +125,20 @@ pub struct Delivery {
 /// Events that belong to the window rather than to an element: every listener hears them,
 /// wherever it is in the tree.
 pub fn is_global(kind: &str) -> bool {
-    matches!(kind, "frame" | "every" | "resize" | "signal" | "theme" | "windowkey" | "closerequest" | "gamepadconnected" | "gamepaddisconnected" | "shortcut" | "trayclick" | "trayselect" | "notification" | "windowfocus" | "windowblur")
+    matches!(kind, "frame" | "every" | "resize" | "signal" | "theme" | "windowkey" | "closerequest" | "gamepadconnected" | "gamepaddisconnected" | "shortcut" | "trayclick" | "trayselect" | "notification" | "windowfocus" | "windowblur" | "gpu")
 }
 
 pub fn bubbles(kind: &str) -> bool {
     !matches!(
         kind,
-        "pointerenter" | "pointerleave" | "focus" | "blur" | "scroll" | "toggle" | "beforetoggle" | "close" | "cancel" | "invalid" | "elementresize" | "visible" | "hidden" | "load" | "error" | "finish" | "pointercancel"
+        "pointerenter" | "pointerleave" | "mouseenter" | "mouseleave" | "focus" | "blur" | "scroll" | "toggle" | "beforetoggle" | "close" | "cancel" | "invalid" | "elementresize" | "visible" | "hidden" | "load" | "error" | "finish" | "pointercancel"
             | "loadstart" | "loadedmetadata" | "canplay" | "canplaythrough" | "play" | "pause" | "ended" | "seeking" | "seeked" | "timeupdate"
     )
 }
 
 /// Whether a listener can prevent the default action at all.
 pub fn cancelable(kind: &str) -> bool {
-    !matches!(kind, "pointerenter" | "pointerleave" | "focus" | "blur" | "focusin" | "focusout" | "input" | "change" | "scroll" | "toggle" | "close")
+    !matches!(kind, "pointerenter" | "pointerleave" | "mouseenter" | "mouseleave" | "touchcancel" | "focus" | "blur" | "focusin" | "focusout" | "input" | "change" | "scroll" | "toggle" | "close")
 }
 
 /// Does the key event match `combos`: `"ctrl+s, escape"`? `mod` is Command on a Mac and Control

@@ -41,6 +41,8 @@ struct Observed {
 }
 
 pub struct App {
+    /// A newer build of the application is waiting to take over.
+    pub reload_requested: bool,
     pub host: Rc<RefCell<Host>>,
     pub engine: Rc<RefCell<Engine>>,
     pub(crate) listeners: HashMap<NodeId, Vec<Listener>>,
@@ -85,6 +87,7 @@ impl App {
             globals: Vec::new(),
             observed: HashMap::new(),
             queue: VecDeque::new(),
+            reload_requested: false,
             timers: Vec::new(),
             last_frame: None,
             root: None,
@@ -329,6 +332,11 @@ impl App {
         }
         let signals = self.host.borrow().signals.take();
         for s in signals {
+            // Posted by the development runner when a new build is ready.
+            if s.name == "\u{1}reload" {
+                self.reload_requested = true;
+                continue;
+            }
             if self.file_answer(&s) {
                 continue;
             }
@@ -355,12 +363,22 @@ impl App {
         }
         self.report_images();
         self.report_animations();
-        {
+        self.poll_gpu();
+        self.tick_info()
+    }
+
+    /// Record finished asynchronous GPU work and tell whoever listens for `gpu` events.
+    pub fn poll_gpu(&mut self) {
+        let finished = {
             let host = self.host.borrow();
             let ctx = host.engine.borrow().gpu.clone();
-            host.gpu.borrow_mut().poll(ctx.as_ref());
+            let finished = host.gpu.borrow_mut().poll(ctx.as_ref());
+            finished
+        };
+        for (token, ok) in finished {
+            self.host.borrow_mut().gpu_completions.insert(token, ok);
+            self.announce("gpu", EventData { name: token.to_string(), data: if ok { "done" } else { "failed" }.into(), ..Default::default() });
         }
-        self.tick_info()
     }
 
     pub fn tick_info(&self) -> TickInfo {
@@ -619,8 +637,12 @@ impl App {
             h.gpu.borrow_mut().reset();
             h.shaders.reset();
             self.engine.borrow_mut().clear_effects();
+            h.gpu_completions.clear();
         }
         self.restore_drawing(replaced);
+        if replaced {
+            self.announce("gpu", EventData { data: "restored".into(), ..Default::default() });
+        }
     }
 
     /// Put what the application drew with the GPU API into its canvases.

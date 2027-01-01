@@ -8,7 +8,7 @@ use crate::types::*;
 use crate::map::{HashMap, HashSet, NodeMap};
 
 pub const PRELUDE: &str = "prelude";
-pub const STD_MODULES: &[&str] = &["io", "fs", "time", "json", "tcp", "http", "db", "os", "fmt", "math", "net", "ui", "frontend"];
+pub const STD_MODULES: &[&str] = &["io", "fs", "time", "json", "tcp", "http", "db", "os", "fmt", "math", "net", "ui", "frontend", "crypto", "compress", "wasm", "system"];
 pub const BUILTIN_TYPES: &[&str] = &["Str", "Vec", "Map", "Set", "Lock", "Chan", "Tx", "Task", "Conn", "Listener", "Db", "Option", "Result"];
 
 #[derive(Clone, Debug)]
@@ -643,7 +643,13 @@ impl<'a> Collector<'a> {
                     if let Some(TypeDef::Alias(id)) = self.p.modules[&module].types.get(&a.name.name).copied() {
                         let params = self.p.aliases[id as usize].params.clone();
                         let gs: GScope = a.generics.iter().map(|g| g.name.name.clone()).zip(params).collect();
-                        let t = self.resolve_ty(&module, &a.ty, &gs);
+                        let t = match &a.resource {
+                            Some(drop) => {
+                                let leak = |s: &str| -> &'static str { Box::leak(s.to_string().into_boxed_str()) };
+                                Ty::Opaque(Opq::Native(leak(&a.name.name), leak(&drop.name)))
+                            }
+                            None => self.resolve_ty(&module, &a.ty, &gs),
+                        };
                         self.p.aliases[id as usize].ty = t;
                     }
                 }
@@ -850,6 +856,11 @@ impl<'a> Collector<'a> {
                                 } else {
                                     Some((TyKey::Adt(id), Ty::Adt(id, args.clone())))
                                 }
+                            }
+                            // a `resource`: methods belong to its handle type
+                            Some(TypeDef::Alias(id)) if matches!(self.p.aliases[id as usize].ty, Ty::Opaque(Opq::Native(..))) => {
+                                let t = self.p.aliases[id as usize].ty.clone();
+                                t.key().map(|k| (k, t))
                             }
                             _ => {
                                 self.unknown_type(module, &o.name);

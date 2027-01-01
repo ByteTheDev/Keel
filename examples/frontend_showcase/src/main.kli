@@ -11,6 +11,13 @@ fn replace_text(mut node Json, value Str)
 
 fn uniform(mut node Json, name Str, number f64)
 
+// The showcase's view is data (content.kl): turn it into typed nodes.
+fn build(data Json) frontend.Node
+
+fn build_shader(data Json) frontend.Shader
+
+fn build_drawing(data Json) frontend.Canvas2d
+
 fn scene(env i64) Json !Error
 
 fn render(node Json, state Studio) Json !Error

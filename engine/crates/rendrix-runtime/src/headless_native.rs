@@ -29,6 +29,8 @@ pub struct HeadlessShell {
     wait_until: Option<Instant>,
     dirty: bool,
     error: Option<String>,
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    devtools: Option<crate::devtools_protocol::DevtoolsServer>,
 }
 
 impl HeadlessShell {
@@ -40,7 +42,30 @@ impl HeadlessShell {
         let size = (spec.width, spec.height);
         let mut session = Session::new(&spec, Box::new(MemoryClipboard::default()), (size.0 as f32, size.1 as f32, 1.0));
         session.app.attach_gpu(ctx);
-        Ok(Self { session, renderer, size, steps, wait_until: None, dirty: true, error: None })
+        crate::devtools::attach_from_env(&mut session);
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        let devtools = crate::devtools_protocol::from_env(&spec.name, &spec.window_title());
+        Ok(Self { session, renderer, size, steps, wait_until: None, dirty: true, error: None,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            devtools,
+        })
+    }
+
+    /// Answer the debugging protocol; true when it asked the application to close.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn serve_devtools(&mut self) -> bool {
+        let Some(server) = self.devtools.as_mut() else { return false };
+        let (renderer, size) = (&mut self.renderer, self.size);
+        server
+            .poll(&mut self.session, &mut |session| {
+                session.finish_frame();
+                let engine = session.engine.borrow();
+                rendrix_host::canvas_ops::flush_uploads(&engine, renderer);
+                let mut text = engine.text_borrow();
+                let pixels = renderer.render_to_rgba(engine.display_list(), &mut text, size, 1.0);
+                crate::devtools_protocol::encode_png(&pixels, size.0, size.1)
+            })
+            .close_requested
     }
 
     fn screenshot(&mut self, path: &Path) -> Result<(), String> {
@@ -58,6 +83,9 @@ impl Shell for HeadlessShell {
     fn next(&mut self) -> Result<Next, String> {
         loop {
             if let Some(error) = self.error.take() { return Err(error); }
+            if self.session.app.reload_requested { return Ok(Next::Quit); }
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            if self.serve_devtools() { return Ok(Next::Quit); }
             if let Some(event) = self.session.app.next_event() {
                 self.dirty = true;
                 return Ok(Next::Event(event));

@@ -1,0 +1,81 @@
+// Archives, checksums, a client, messages between processes, logs and the machine.
+
+// Calls whose answers depend on the machine: they only have to work.
+fn machine() !Error +io +fs +net {
+  system.uptime_ms()
+  system.cpu_ticks()
+  system.load_average()
+  system.battery()
+  system.cpu_model()?
+  system.host_name()?
+  system.kernel_version()?
+  system.online()
+  if system.platform()? != "linux" {
+    print("{system.starts_at_login("keel-test")?}")
+    match system.register_url_scheme("keel-test", "keeltest") {
+      Ok(_) => print("registered")
+      Err(_) => print("not here")
+    }
+  } else {
+    print("false")
+    print("not here")
+  }
+  match system.check_update("http://example.invalid/feed.json", "1.0.0") {
+    Ok(u) => print("{u.newer}")
+    Err(_) => print("no feed")
+  }
+  match system.install_update("/nonexistent") {
+    Ok(_) => print("installed")
+    Err(_) => print("refused")
+  }
+  c := net.client()
+  c.proxy("http://127.0.0.1:9")?
+}
+
+fn run(dir Str) !Error +io +fs +net {
+  machine()?
+  source := "{dir}/src"
+  system.make_dir(source)?
+  system.write_atomic("{source}/a.txt", "abc".bytes())?
+  packed := compress.archive(compress.Zip, source, "{dir}/a.zip")?
+  compress.archive(compress.TarGz, source, "{dir}/a.tgz")?
+  for e in compress.list(compress.Zip, "{dir}/a.zip")? { print("{packed} {e.name} {e.size}") }
+  for e in compress.extract(compress.TarGz, "{dir}/a.tgz", "{dir}/out")? { print("{e.name} {e.is_dir}") }
+  print(crypto.hash_file(crypto.Sha256, "{dir}/out/a.txt")?)
+  print(crypto.crc32_file("{dir}/out/a.txt")?)
+
+  server := system.ipc_listen("keel-compiler-test")?
+  caller := system.ipc_connect("keel-compiler-test")?
+  caller.send("hello")?
+  match server.accept(1000)? {
+    Some(peer) => print(peer.receive(1000)? ?? "nothing")
+    None => print("nobody")
+  }
+
+  log := system.logger("{dir}/logs/app.log", system.Information, false, 4096, 2)?
+  log.log(system.Debugging, "test", "skipped")?
+  log.log(system.Warning, "test", "kept")?
+  report := system.crash_report("{dir}/logs", "demo", "boom")?
+  print("{report.ends_with(".json")}")
+
+  memory := system.memory()
+  print("{(memory.total ?? 0) > 0} {system.disk_space(dir)?.total > 0}")
+  print("{system.interfaces()?.len() > 0}")
+
+  client := net.client()
+  r := client.request("GET", "http://127.0.0.1:1/")?
+  match r.send() {
+    Ok(_) => print("answered")
+    Err(_) => print("refused")
+  }
+
+  gone := system.trash("{dir}/a.zip")?
+  print("{system.stat(gone)?.is_some()} {system.stat("{dir}/a.zip")?.is_none()}")
+}
+
+fn main() {
+  match run(os.env("KEEL_TEST_DIR") ?? "") {
+    Ok(_) => print("done")
+    Err(e) => print("failed: {e}")
+  }
+}

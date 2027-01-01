@@ -383,7 +383,23 @@ impl<'a> Parser<'a> {
                 let generics = self.gparams_opt()?;
                 self.expect(T::Eq)?;
                 let ty = self.ty()?;
-                ItemKind::Alias(AliasDecl { name, generics, ty })
+                ItemKind::Alias(AliasDecl { name, generics, ty, resource: None })
+            }
+            T::Ident(ref word) if self.is_std && word == "resource" => {
+                self.bump();
+                let name = self.tname()?;
+                match self.peek().clone() {
+                    T::Ident(word) if word == "drop" => {
+                        self.bump();
+                    }
+                    _ => {
+                        self.err_expected("`drop`", "drop ");
+                        return Err(());
+                    }
+                }
+                let drop = self.ident()?;
+                let ty = TypeExpr::Unit(drop.span);
+                ItemKind::Alias(AliasDecl { name, generics: vec![], ty, resource: Some(drop) })
             }
             T::Extern => {
                 self.bump();

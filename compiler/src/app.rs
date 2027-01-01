@@ -5,7 +5,8 @@ use std::process::{exit, Command};
 
 pub const USAGE: &str = "usage: keel app <command> [dir]\n\
   new <dir> [--name NAME]  create a native Keel application\n\
-  run [dir]                build and run the application\n\
+  run [dir] [--devtools[=PORT]]  build and run the application\n\
+  dev [dir] [--devtools[=PORT]]  run, rebuilding and reloading when files change\n\
   build [dir]              build the application in its project directory\n\
   test [dir]               run the application's Keel tests\n\
   check [dir]              type-check the application\n\
@@ -115,6 +116,11 @@ fn package(path: &Path) -> Result<(), String> {
         let library_dir = keel::driver::frontend_library_dir()?;
         let library = if cfg!(target_os = "macos") { "libkeel_frontend.dylib" } else { "libkeel_frontend.so" };
         fs::copy(library_dir.join(library), temp.join(library)).map_err(|e| format!("copy frontend library: {e}"))?;
+        // Present when the application uses `net`, `crypto` or `compress`.
+        let native = keel::driver::library_file("keel_native");
+        if library_dir.join(&native).is_file() {
+            fs::copy(library_dir.join(&native), temp.join(&native)).map_err(|e| format!("copy {native}: {e}"))?;
+        }
         fs::rename(&temp, &dest).map_err(|e| format!("publish package: {e}"))?;
         Ok(())
     })();
@@ -124,13 +130,116 @@ fn package(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// `--devtools` turns on the in-app panel (F12); `--devtools=PORT` also serves the debugging
+/// protocol on 127.0.0.1. The application reads these from its environment.
+fn devtools_flags(args: &[String]) -> Result<Vec<String>, String> {
+    let mut rest = Vec::new();
+    for arg in args {
+        if arg == "--devtools" {
+            std::env::set_var("KEEL_DEVTOOLS", "1");
+        } else if let Some(port) = arg.strip_prefix("--devtools=") {
+            port.parse::<u16>().map_err(|_| format!("--devtools needs a port number, not '{port}'"))?;
+            std::env::set_var("KEEL_DEVTOOLS", "1");
+            std::env::set_var("KEEL_DEVTOOLS_PORT", port);
+        } else {
+            rest.push(arg.clone());
+        }
+    }
+    Ok(rest)
+}
+
+/// Modification times of the project's files: what `dev` rebuilds on.
+fn snapshot(dir: &Path, skip: &str, out: &mut std::collections::BTreeMap<PathBuf, std::time::SystemTime>) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') || name == "dist" || name == skip || name.ends_with('~') {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        if meta.is_dir() {
+            snapshot(&entry.path(), skip, out);
+        } else if let Ok(modified) = meta.modified() {
+            out.insert(entry.path(), modified);
+        }
+    }
+}
+
+/// Run the application, and replace it with a new build whenever its files change. A build that
+/// fails leaves the running one alone. Ends when the application's window is closed.
+fn dev(path: &Path) -> Result<(), String> {
+    let name = app_name(path)?;
+    let work = std::env::temp_dir().join(format!("keel-dev-{}-{}", name, std::process::id()));
+    fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
+    let (state, marker) = (work.join("state.json"), work.join("reload"));
+    let files = || {
+        let mut out = Default::default();
+        snapshot(path, &name, &mut out);
+        out
+    };
+    let mut build = 0u32;
+    let mut compile = || -> Result<PathBuf, String> {
+        build += 1;
+        let out = work.join(format!("{name}-{build}{}", std::env::consts::EXE_SUFFIX));
+        invoke("build", path, Some(&out))?;
+        Ok(out)
+    };
+    let start = |binary: &Path| {
+        Command::new(binary)
+            .current_dir(path)
+            .env("KEEL_DEV_STATE", &state)
+            .env("KEEL_DEV_RELOAD", &marker)
+            .spawn()
+            .map_err(|e| format!("start {}: {e}", binary.display()))
+    };
+    let mut seen = files();
+    let binary = compile()?;
+    let mut child = start(&binary)?;
+    eprintln!("dev: watching {} (close the window to stop)", path.display());
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            let _ = fs::remove_dir_all(&work);
+            return if status.success() { Ok(()) } else { Err(format!("the application stopped ({status})")) };
+        }
+        let now = files();
+        if now == seen {
+            continue;
+        }
+        seen = now;
+        let next = match compile() {
+            Ok(next) => next,
+            Err(e) => {
+                eprintln!("dev: {e}; still running the last good build");
+                continue;
+            }
+        };
+        fs::write(&marker, b"").map_err(|e| format!("{}: {e}", marker.display()))?;
+        let asked = std::time::Instant::now();
+        while child.try_wait().map_err(|e| e.to_string())?.is_none() {
+            if asked.elapsed() > std::time::Duration::from_secs(10) {
+                // Busy or stuck: replace it anyway, without its state.
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = fs::remove_file(&state);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let _ = fs::remove_file(&marker);
+        child = start(&next)?;
+        eprintln!("dev: reloaded");
+    }
+}
+
 pub fn main(args: &[String]) -> ! {
     let Some((command, rest)) = args.split_first() else { eprintln!("{USAGE}"); exit(2) };
     let result = match command.as_str() {
         "new" => create(rest),
-        "run" | "build" | "test" | "check" => project(rest).and_then(|path| invoke(command, &path, None)),
+        "run" => devtools_flags(rest).and_then(|rest| project(&rest)).and_then(|path| invoke(command, &path, None)),
+        "build" | "test" | "check" => project(rest).and_then(|path| invoke(command, &path, None)),
         "package" => project(rest).and_then(|path| package(&path)),
         "render" => render(rest),
+        "dev" => devtools_flags(rest).and_then(|rest| project(&rest)).and_then(|path| dev(&path)),
         "help" | "-h" | "--help" => { println!("{USAGE}"); Ok(()) },
         _ => Err(format!("unknown app command '{command}'\n{USAGE}")),
     };

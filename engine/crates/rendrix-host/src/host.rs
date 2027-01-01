@@ -8,7 +8,7 @@ use crate::val::Val;
 use rendrix_core::Engine;
 use rendrix_dom::NodeId;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{VecDeque, BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
@@ -103,8 +103,9 @@ pub struct DialogOptions {
     pub filters: Vec<(String, Vec<String>)>,
 }
 
+const MAX_CONSOLE_ENTRIES: usize = 2000;
+
 pub struct Host {
-    pub(crate) lifetime: crate::lifetime::Lifetime,
     pub(crate) paths: RefCell<rendrix_gfx::canvas::PathStore>,
     pub gpu: RefCell<crate::webgpu::Gpu>,
     pub shaders: crate::shaders::Shaders,
@@ -119,10 +120,16 @@ pub struct Host {
     pub gamepads: Vec<Option<GamepadState>>,
     /// Touch points the device supports (0 without a touch screen).
     pub max_touch_points: u32,
+    /// Finished asynchronous GPU operations by token: whether they succeeded.
+    pub gpu_completions: BTreeMap<u32, bool>,
     /// Work finished on other threads, and messages they post.
     pub signals: Arc<Signals>,
     /// Problems worth showing the developer, newest last.
     pub errors: Vec<String>,
+    /// What the developer tools show: everything logged, newest last, bounded.
+    pub console: VecDeque<(String, String)>,
+    /// Entries ever logged, so a reader can tell which ones it has not seen.
+    pub console_seq: u64,
     /// File dialogs asked for and not shown yet.
     dialogs: Vec<(String, DialogOptions)>,
     dialog_mock: Option<Option<Vec<String>>>,
@@ -147,7 +154,6 @@ impl Host {
             e.set_reduced_motion(reduced_motion);
         }
         Host {
-            lifetime: Default::default(),
             paths: RefCell::default(),
             gpu: RefCell::default(),
             shaders: Default::default(),
@@ -159,8 +165,11 @@ impl Host {
             window_state_json: "{}".to_string(),
             gamepads: Vec::new(),
             max_touch_points: 0,
+            gpu_completions: BTreeMap::new(),
             signals: Arc::default(),
             errors: Vec::new(),
+            console: VecDeque::new(),
+            console_seq: 0,
             dialogs: Vec::new(),
             dialog_mock: None,
             desktop: None,
@@ -180,10 +189,29 @@ impl Host {
         if self.errors.last() != Some(&message) {
             eprintln!("ui: {message}");
         }
+        self.record("error", message.clone());
         self.errors.push(message);
         if self.errors.len() > 500 {
             self.errors.drain(..250);
         }
+    }
+
+    /// Log for the developer: printed to standard error and kept for the developer tools.
+    /// `level` is `log`, `info`, `debug`, `warn` or `error`; `error` also counts as a problem.
+    pub fn log(&mut self, level: &str, message: String) {
+        if level == "error" {
+            return self.error(message);
+        }
+        eprintln!("ui {level}: {message}");
+        self.record(level, message);
+    }
+
+    fn record(&mut self, level: &str, message: String) {
+        if self.console.len() == MAX_CONSOLE_ENTRIES {
+            self.console.pop_front();
+        }
+        self.console.push_back((level.to_string(), message));
+        self.console_seq += 1;
     }
 
     /// A media element that just got a `src` (or entered the document) starts loading.

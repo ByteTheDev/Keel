@@ -1166,22 +1166,27 @@ fn ok(j Json) Resp                          // 200 with j as JSON
 fn error(status i64, msg Str) Resp          // {"error": msg}
 fn body(req Req) Json !Error                // the request body parsed as JSON
 // frontend (native GPU frontend powered by Rendrix; see docs/native-frontend.md)
-struct Window { active bool }
+// Objects are owned resources: dropping one releases it. `keel guide frontend` lists everything.
+resource Window, Node, Shader, Canvas2d, Scene, Material, Tray, Submenu, FileDialog,
+         GpuDevice, GpuBuffer, GpuTexture, GpuShader, GpuPipeline, GpuBindGroup, GpuRead
 struct Event { handler i64, kind Str, value Str, checked bool, key Str, code Str, ... }
 enum Step { Quit, Draw, Event(Event) }
-struct Node { data Json }
-struct Shader { data Json }
-struct Canvas2d { words Json, strings Json, keep bool }
-struct Scene { data Json }
-struct Material { data Json }
+struct Poster                               // copyable; post(name, data) wakes the window
 fn window(title Str, css Str, width i64, height i64) Window !Error +io
 fn window_in(title Str, css Str, assets Str, width i64, height i64) Window !Error +io
 fn Window.step(self) Step !Error +io
-fn Window.show(self, tree Node) !Error +io
+fn Window.show(self, own tree Node) !Error +io
 fn Window.animate(self, selector Str, from Str, to Str, duration f64, easing Str) !Error +io
-fn Window.pick(self, selector Str, x f64, y f64) Json !Error +io
-fn Window.close(mut self) !Error +io
+fn Window.pick(self, selector Str, x f64, y f64) Vec<Hit> !Error +io
+fn Window.close(own self) !Error +io
 fn liquid_glass() Shader                    // + holographic, spotlight, aurora, mesh_gradient,
                                             //   chromatic_ripple, neon_bloom, crt, preset, wgsl
-fn gpu_adapter() Json !Error +io            // + gpu_device, gpu_buffer, gpu_device_destroy, gpu_stats
+fn gpu_device() GpuDevice !Error +io
+fn GpuDevice.buffer(self, size i64, usage i64) GpuBuffer !Error +io
+
+// net: HTTP(S), WebSockets, UDP        // crypto: hashes, HMAC, AES-GCM, PBKDF2, Ed25519
+// compress: gzip, zlib, deflate, ZIP and TAR
+// wasm: sandboxed WebAssembly modules   // system: processes, files, watching, IPC, logs,
+//                                          updates, desktop registration, machine figures
+// `keel guide <module>` lists each.
 ```

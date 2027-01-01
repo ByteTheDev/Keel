@@ -106,7 +106,7 @@ parse_qty ensures result >= 0
 `extern "c:z" fn crc32(c u64, b []u8, n u32) u64 +unsafe`, called as `unsafe { crc32(0, buf, n) } reason "zlib"` inside a `+unsafe` fn. `keel audit` lists each use.
 
 ## Apps
-`keel app new|run|test|render|package <dir>` (`keel-app.json`, Rendrix GPU engine). Native UI: `frontend.window`, `win.step`, `win.show`. HTTP: `ui.serve(own st, h)?`, `ui.ok(j)`.
+`keel app new|run|dev|test|package <dir>`. Native UI: `frontend.window`, `win.step`, `win.show`. HTTP: `ui.serve(own st, h)?`, `ui.ok(j)`. Also `net`, `system`.
 
 ## Habits that fail
 | Don't write | Write |

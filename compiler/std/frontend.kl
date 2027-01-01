@@ -1,22 +1,160 @@
 // Native Keel frontend powered by the Rendrix rendering engine.
-// All window operations belong to the thread that opened the window and carry `+io`.
-// Resource safety, thread checks, and error propagation are handled by the runtime bridge.
+//
+// Everything here is a direct, typed call into the engine: there is no serialized bridge. Values
+// that hold native state (windows, view nodes, drawings, GPU objects) are resources: they have
+// one owner, cannot be copied, and are released when dropped.
+//
+// Building views is pure. Operations on a window, the desktop or the GPU carry `+io` and belong
+// to the thread that opened the window.
 
-extern "c:keel_frontend" fn keel_ui_open(title Str, css Str, width i64, height i64) i64
-extern "c:keel_frontend" fn keel_ui_open_in(title Str, css Str, assets Str, width i64, height i64) i64
-extern "c:keel_frontend" fn keel_ui_pick(selector Str, x f64, y f64) i64
-extern "c:keel_frontend" fn keel_ui_animate(selector Str, from Str, to Str, duration f64, easing Str) i64
-extern "c:keel_frontend" fn keel_ui_next() i64
-extern "c:keel_frontend" fn keel_ui_commit(tree Str) i64
-extern "c:keel_frontend" fn keel_ui_event() Str
 extern "c:keel_frontend" fn keel_ui_error() Str
-extern "c:keel_frontend" fn keel_ui_close() i64
-extern "c:keel_frontend" fn keel_ui_call(op Str, args Str) i64
-extern "c:keel_frontend" fn keel_ui_result() Str
-extern "c:keel_frontend" fn keel_ui_errors() i64
-extern "c:keel_frontend" fn keel_ui_stats() i64
+extern "c:keel_frontend" fn keel_ui_release(id i64)
+extern "c:keel_frontend" fn keel_ui_window_drop(id i64)
+extern "c:keel_frontend" fn keel_ui_open(title Str, css Str, assets Str, width i64, height i64) i64 +io
+extern "c:keel_frontend" fn keel_ui_next() i64 +io
+extern "c:keel_frontend" fn keel_ui_show(node i64) i64 +io
+extern "c:keel_frontend" fn keel_ui_event_text(field i64) Str +io
+extern "c:keel_frontend" fn keel_ui_event_num(field i64) f64 +io
+extern "c:keel_frontend" fn keel_ui_event_file(index i64) Str +io
+extern "c:keel_frontend" fn keel_ui_event_field(index i64, value bool) Str +io
+extern "c:keel_frontend" fn keel_ui_element(tag Str) i64
+extern "c:keel_frontend" fn keel_ui_node_get(id i64, what i64, name Str) Str
+extern "c:keel_frontend" fn keel_ui_node_count(id i64, what i64) i64
+extern "c:keel_frontend" fn keel_ui_text_node(value Str) i64
+extern "c:keel_frontend" fn keel_ui_node_key(id i64, key Str) i64
+extern "c:keel_frontend" fn keel_ui_node_attr(id i64, name Str, value Str) i64
+extern "c:keel_frontend" fn keel_ui_node_on(id i64, kind Str, filter Str, flags i64, handler i64) i64
+extern "c:keel_frontend" fn keel_ui_node_html(id i64, html Str) i64
+extern "c:keel_frontend" fn keel_ui_node_child(id i64, child i64) i64
+extern "c:keel_frontend" fn keel_ui_node_shader(id i64, source i64) i64
+extern "c:keel_frontend" fn keel_ui_node_drawing(id i64, source i64) i64
+extern "c:keel_frontend" fn keel_ui_node_scene(id i64, source i64) i64
+extern "c:keel_frontend" fn keel_ui_node_scene_json(id i64, json Str) i64
+extern "c:keel_frontend" fn keel_ui_shader(preset Str, code Str) i64
+extern "c:keel_frontend" fn keel_ui_shader_num(id i64, name Str, value f64) i64
+extern "c:keel_frontend" fn keel_ui_shader_vec(id i64, name Str, values []f64, len i64) i64
+extern "c:keel_frontend" fn keel_ui_shader_color(id i64, name Str, css Str) i64
+extern "c:keel_frontend" fn keel_ui_shader_texture(id i64, name Str, source Str) i64
+extern "c:keel_frontend" fn keel_ui_shader_set(id i64, what i64, value f64) i64
+extern "c:keel_frontend" fn keel_ui_canvas(keep i64) i64
+extern "c:keel_frontend" fn keel_ui_canvas_words(id i64, words []f64, len i64) i64
+extern "c:keel_frontend" fn keel_ui_canvas_string(id i64, value Str) i64
+extern "c:keel_frontend" fn keel_ui_canvas_gradient(id i64, stroke bool, radial bool, x0 f64, y0 f64, r0 f64, x1 f64, y1 f64, r1 f64) i64
+extern "c:keel_frontend" fn keel_ui_canvas_stop(id i64, offset f64, color Str) i64
+extern "c:keel_frontend" fn keel_ui_canvas_op(id i64, op i64, count i64, a f64, b f64, c f64, d f64, e f64, f f64) i64
+extern "c:keel_frontend" fn keel_ui_canvas_str(id i64, op i64, s Str, count i64, a f64, b f64, c f64, d f64) i64
+extern "c:keel_frontend" fn keel_ui_canvas_image(id i64, src Str, sx f64, sy f64, sw f64, sh f64, dx f64, dy f64, dw f64, dh f64) i64
+extern "c:keel_frontend" fn keel_ui_spec() i64
+extern "c:keel_frontend" fn keel_ui_spec_num(id i64, path Str, key Str, v f64) i64
+extern "c:keel_frontend" fn keel_ui_spec_bool(id i64, path Str, key Str, v bool) i64
+extern "c:keel_frontend" fn keel_ui_spec_str(id i64, path Str, key Str, v Str) i64
+extern "c:keel_frontend" fn keel_ui_spec_vec(id i64, path Str, key Str, v []f64, len i64) i64
+extern "c:keel_frontend" fn keel_ui_spec_child(id i64, path Str, key Str, child i64) i64
+extern "c:keel_frontend" fn keel_ui_window(op i64, a f64, b f64) i64 +io
+extern "c:keel_frontend" fn keel_ui_title(title Str) i64 +io
+extern "c:keel_frontend" fn keel_ui_badge(badge Str) i64 +io
+extern "c:keel_frontend" fn keel_ui_progress(mode Str, value f64) i64 +io
+extern "c:keel_frontend" fn keel_ui_window_state(key Str) f64 +io
+extern "c:keel_frontend" fn keel_ui_clipboard_read() Str +io
+extern "c:keel_frontend" fn keel_ui_clipboard_write(value Str) i64 +io
+extern "c:keel_frontend" fn keel_ui_open_url(url Str) i64 +io
+extern "c:keel_frontend" fn keel_ui_notify(id i64, title Str, body Str, tag Str, icon Str, silent bool) i64 +io
+extern "c:keel_frontend" fn keel_ui_notify_close(id i64) i64 +io
+extern "c:keel_frontend" fn keel_ui_shortcut(accelerator Str) Str +io
+extern "c:keel_frontend" fn keel_ui_shortcut_remove(accelerator Str) i64 +io
+extern "c:keel_frontend" fn keel_ui_tray_set(menu i64) i64 +io
+extern "c:keel_frontend" fn keel_ui_tray_remove() i64 +io
+extern "c:keel_frontend" fn keel_ui_dialog(name Str, spec i64) i64 +io
+extern "c:keel_frontend" fn keel_ui_animate(selector Str, from Str, to Str, duration f64, easing Str) i64 +io
+extern "c:keel_frontend" fn keel_ui_pick(selector Str, x f64, y f64) i64 +io
+extern "c:keel_frontend" fn keel_ui_hit_name(index i64) Str +io
+extern "c:keel_frontend" fn keel_ui_hit_num(index i64, what i64) f64 +io
+extern "c:keel_frontend" fn keel_ui_scene_update(selector Str, what i64, index i64, spec i64) i64 +io
+extern "c:keel_frontend" fn keel_ui_scene_visible(selector Str, index i64, visible bool) i64 +io
+extern "c:keel_frontend" fn keel_ui_scene_gltf(selector Str, source Str) i64 +io
+extern "c:keel_frontend" fn keel_ui_scene_play(selector Str, animation i64) i64 +io
+extern "c:keel_frontend" fn keel_ui_scene_stop(selector Str) i64 +io
+extern "c:keel_frontend" fn keel_ui_error_count() i64 +io
+extern "c:keel_frontend" fn keel_ui_error_at(index i64) Str +io
+extern "c:keel_frontend" fn keel_ui_stat(path Str) i64 +io
+extern "c:keel_frontend" fn keel_ui_element_action(op i64, selector Str) i64 +io
+extern "c:keel_frontend" fn keel_ui_transition() i64 +io
+extern "c:keel_frontend" fn keel_ui_log(level Str, message Str) i64 +io
+extern "c:keel_frontend" fn keel_ui_poster() i64 +io
+extern "c:keel_frontend" fn keel_ui_post(poster i64, name Str, data Str) i64 +io
+extern "c:keel_frontend" fn keel_ui_saved_state() Str +io
+extern "c:keel_frontend" fn keel_ui_keep_state(state Str) i64 +io
+extern "c:keel_frontend" fn keel_ui_canvas_read(selector Str, x i64, y i64, w i64, h i64, mut out []u8, len i64) i64 +io
+extern "c:keel_frontend" fn keel_ui_canvas_write(selector Str, data []u8, len i64, w i64, h i64, x i64, y i64) i64 +io
+extern "c:keel_frontend" fn keel_ui_canvas_data_url(selector Str) Str +io
+extern "c:keel_frontend" fn keel_gpu_canvas_configure(device i64, selector Str, format Str) i64 +io
+extern "c:keel_frontend" fn keel_gpu_canvas_texture(device i64, selector Str) i64 +io
+extern "c:keel_frontend" fn keel_gpu_device_drop(device i64)
+extern "c:keel_frontend" fn keel_gpu_release(handle i64)
+extern "c:keel_frontend" fn keel_gpu_read_drop(token i64)
+extern "c:keel_frontend" fn keel_gpu_device() i64 +io
+extern "c:keel_frontend" fn keel_gpu_adapter(key Str) Str +io
+extern "c:keel_frontend" fn keel_gpu_alive(device i64) i64 +io
+extern "c:keel_frontend" fn keel_gpu_buffer(device i64, size i64, usage i64) i64 +io
+extern "c:keel_frontend" fn keel_gpu_write(device i64, buffer i64, offset i64, data []u8, len i64) i64 +io
+extern "c:keel_frontend" fn keel_gpu_copy(device i64, src i64, src_offset i64, dst i64, dst_offset i64, size i64) i64 +io
+extern "c:keel_frontend" fn keel_gpu_shader(device i64, code Str) i64 +io
+extern "c:keel_frontend" fn keel_gpu_compute_pipeline(device i64, shader i64, entry Str) i64 +io
+extern "c:keel_frontend" fn keel_gpu_render_pipeline(device i64, shader i64, vertex Str, fragment Str, format Str) i64 +io
+extern "c:keel_frontend" fn keel_gpu_bindings(pipeline i64, group i64) i64 +io
+extern "c:keel_frontend" fn keel_gpu_bind_group_entry(bindings i64, binding i64, object i64, is_buffer bool) i64 +io
+extern "c:keel_frontend" fn keel_gpu_bind_group(device i64, bindings i64) i64 +io
+extern "c:keel_frontend" fn keel_gpu_dispatch(device i64, pipeline i64, bind_group i64, x i64, y i64, z i64) i64 +io
+extern "c:keel_frontend" fn keel_gpu_render(device i64, pipeline i64, bind_group i64, target i64, vertices i64, r f64, g f64, b f64, a f64) i64 +io
+extern "c:keel_frontend" fn keel_gpu_texture(device i64, width i64, height i64, format Str, usage i64) i64 +io
+extern "c:keel_frontend" fn keel_gpu_write_texture(device i64, texture i64, width i64, height i64, bytes_per_row i64, data []u8, len i64) i64 +io
+extern "c:keel_frontend" fn keel_gpu_copy_texture_to_buffer(device i64, texture i64, buffer i64, width i64, height i64, bytes_per_row i64) i64 +io
+extern "c:keel_frontend" fn keel_gpu_read(device i64, buffer i64, offset i64, size i64) i64 +io
+extern "c:keel_frontend" fn keel_gpu_read_ready(token i64, wait bool) i64 +io
+extern "c:keel_frontend" fn keel_gpu_read_into(token i64, mut out []u8, len i64) i64 +io
 
-// ---------- Typed events and lifecycle ----------
+// ---------- Owned native handles ----------
+
+resource Window drop keel_ui_window_drop
+resource Node drop keel_ui_release
+resource Shader drop keel_ui_release
+resource Canvas2d drop keel_ui_release
+resource Material drop keel_ui_release
+resource Geometry drop keel_ui_release
+resource Light drop keel_ui_release
+resource Scene drop keel_ui_release
+resource Spec drop keel_ui_release
+resource Tray drop keel_ui_release
+resource Submenu drop keel_ui_release
+resource FileDialog drop keel_ui_release
+resource GpuDevice drop keel_gpu_device_drop
+resource GpuBuffer drop keel_gpu_release
+resource GpuTexture drop keel_gpu_release
+resource GpuShader drop keel_gpu_release
+resource GpuPipeline drop keel_gpu_release
+resource GpuBindings drop keel_ui_release
+resource GpuBindGroup drop keel_gpu_release
+resource GpuRead drop keel_gpu_read_drop
+
+fn error() Str { keel_ui_error() }
+
+// A builder call fails only on misuse (a value used after it was moved), which is a bug.
+fn _must(n i64) {
+  if n < 0 { panic(error()) }
+}
+
+fn _ok(n i64) !Error {
+  if n < 0 { return Err(Other(error())) }
+}
+
+fn _handle(n i64) i64 !Error {
+  if n < 0 { return Err(Other(error())) }
+  n
+}
+
+// ---------- Events and lifecycle ----------
+
+struct Field { name Str, value Str }
 
 struct Event {
   handler i64,
@@ -30,11 +168,17 @@ struct Event {
   target Str,
   x f64,
   y f64,
+  offset_x f64,
+  offset_y f64,
   dx f64,
   dy f64,
   width f64,
   height f64,
   button i64,
+  buttons i64,
+  detail i64,
+  pointer_id i64,
+  touch bool,
   ctrl bool,
   shift bool,
   alt bool,
@@ -42,108 +186,239 @@ struct Event {
   repeat bool,
   time f64,
   dt f64,
-  raw Json,
+  files Vec<Str>,
+  fields Vec<Field>,
+}
+
+// The value of a submitted form field, or "".
+fn Event.field(self, name Str) Str {
+  for f in self.fields {
+    if f.name == name { return f.value.copy() }
+  }
+  ""
 }
 
 enum Step { Quit, Draw, Event(Event) }
 
-struct Window { active bool }
+fn _text(field i64) Str +io { keel_ui_event_text(field) }
+fn _num(field i64) f64 +io { keel_ui_event_num(field) }
+fn _flag(field i64) bool +io { keel_ui_event_num(field) != 0.0 }
+fn _int(field i64) i64 +io { i64(keel_ui_event_num(field)) }
 
-fn _str_field(obj Json, name Str) Str {
-  match obj.get(name) {
-    Some(v) => v.text().or("")
-    None => ""
-  }
-}
-
-fn _num_field(obj Json, name Str) f64 {
-  match obj.get(name) {
-    Some(v) => v.num().or(0.0)
-    None => 0.0
-  }
-}
-
-fn _int_field(obj Json, name Str) i64 {
-  match obj.get(name) {
-    Some(v) => v.int().or(0)
-    None => 0
-  }
-}
-
-fn _bool_field(obj Json, name Str) bool {
-  match obj.get(name) {
-    Some(v) => match v {
-      Bool(b) => b
-      _ => false
-    }
-    None => false
-  }
-}
-
-fn parse_event(raw Str) Event !Error {
-  obj := json.parse(raw)?
+fn _event() Event +io {
+  files := Vec<Str>.new()
+  for i in 0.._int(22) { files.push(keel_ui_event_file(i)) }
+  fields := Vec<Field>.new()
+  for i in 0.._int(23) { fields.push(Field{name: keel_ui_event_field(i, false), value: keel_ui_event_field(i, true)}) }
   Event{
-    handler: _int_field(obj, "handler"),
-    kind: _str_field(obj, "kind"),
-    value: _str_field(obj, "value"),
-    checked: _bool_field(obj, "checked"),
-    key: _str_field(obj, "key"),
-    code: _str_field(obj, "code"),
-    data: _str_field(obj, "data"),
-    name: _str_field(obj, "name"),
-    target: _str_field(obj, "target"),
-    x: _num_field(obj, "x"),
-    y: _num_field(obj, "y"),
-    dx: _num_field(obj, "dx"),
-    dy: _num_field(obj, "dy"),
-    width: _num_field(obj, "width"),
-    height: _num_field(obj, "height"),
-    button: _int_field(obj, "button"),
-    ctrl: _bool_field(obj, "ctrl"),
-    shift: _bool_field(obj, "shift"),
-    alt: _bool_field(obj, "alt"),
-    meta: _bool_field(obj, "meta"),
-    repeat: _bool_field(obj, "repeat"),
-    time: _num_field(obj, "time"),
-    dt: _num_field(obj, "dt"),
-    raw: obj,
+    handler: _int(0), checked: _flag(1), x: _num(2), y: _num(3), dx: _num(4), dy: _num(5),
+    width: _num(6), height: _num(7), button: _int(8), ctrl: _flag(9), shift: _flag(10),
+    alt: _flag(11), meta: _flag(12), repeat: _flag(13), time: _num(14), dt: _num(15),
+    offset_x: _num(16), offset_y: _num(17), buttons: _int(18), detail: _int(19),
+    pointer_id: _int(20), touch: _flag(21),
+    kind: _text(0), value: _text(1), key: _text(2), code: _text(3), data: _text(4),
+    name: _text(5), target: _text(6), files: files, fields: fields,
   }
 }
 
-fn Event.field(self, name Str) Str {
-  match self.raw.get("fields") {
-    Some(fields) => {
-      for i in 0..fields.len() {
-        pair := fields.at(i).unwrap()
-        if pair.at(0).unwrap().text().or("") == name {
-          return pair.at(1).unwrap().text().or("")
-        }
-      }
-      ""
-    }
-    None => ""
+// Open a window. One window may be open per thread; further windows are `window` elements.
+fn window(title Str, css Str, width i64, height i64) Window !Error +io {
+  window_in(title, css, "", width, height)?
+}
+
+// A window whose relative image, font and media paths are read from `assets`.
+fn window_in(title Str, css Str, assets Str, width i64, height i64) Window !Error +io {
+  w := keel_ui_open(title, css, assets, width, height)
+  if w < 0 { return Err(Other(error())) }
+  _window(w)
+}
+
+extern "c:keel_frontend" fn keel_ui_adopt(id i64) Window
+
+fn _window(id i64) Window { keel_ui_adopt(id) }
+
+fn Window.step(self) Step !Error +io {
+  code := keel_ui_next()
+  if code < 0 { return Err(Other(error())) }
+  if code == 0 { return Quit }
+  if code == 2 { return Draw }
+  Event(_event())
+}
+
+// Show a view. The engine diffs it against the one on screen.
+fn Window.show(self, own tree Node) !Error +io { _ok(keel_ui_show(tree._id()))? }
+
+// Close the window and release everything it holds.
+fn Window.close(own self) !Error +io {}
+
+// ---------- Window management ----------
+
+fn _win(op i64, a f64, b f64) !Error +io { _ok(keel_ui_window(op, a, b))? }
+fn _on(v bool) f64 { if v { 1.0 } else { 0.0 } }
+
+fn Window.request_close(self) !Error +io { _win(0, 0.0, 0.0)? }
+fn Window.resize(self, width f64, height f64) !Error +io { _win(1, width, height)? }
+fn Window.min_size(self, width f64, height f64) !Error +io { _win(2, width, height)? }
+fn Window.max_size(self, width f64, height f64) !Error +io { _win(3, width, height)? }
+fn Window.position(self, x f64, y f64) !Error +io { _win(4, x, y)? }
+fn Window.always_on_top(self, on bool) !Error +io { _win(5, _on(on), 0.0)? }
+fn Window.decorations(self, on bool) !Error +io { _win(6, _on(on), 0.0)? }
+fn Window.resizable(self, on bool) !Error +io { _win(7, _on(on), 0.0)? }
+fn Window.click_through(self, on bool) !Error +io { _win(8, _on(on), 0.0)? }
+fn Window.fullscreen(self, on bool) !Error +io { _win(9, _on(on), 0.0)? }
+fn Window.minimize(self) !Error +io { _win(10, 0.0, 0.0)? }
+fn Window.maximize(self) !Error +io { _win(11, 0.0, 0.0)? }
+fn Window.unmaximize(self) !Error +io { _win(12, 0.0, 0.0)? }
+fn Window.focus(self) !Error +io { _win(13, 0.0, 0.0)? }
+fn Window.center(self) !Error +io { _win(14, 0.0, 0.0)? }
+fn Window.title(self, title Str) !Error +io { _ok(keel_ui_title(title))? }
+fn Window.badge(self, text Str) !Error +io { _ok(keel_ui_badge(text))? }
+// Taskbar or dock progress: mode "normal", "error", "paused" or "none", value 0 to 1.
+fn Window.progress(self, mode Str, value f64) !Error +io { _ok(keel_ui_progress(mode, value))? }
+
+struct Monitor { name Str, width f64, height f64, x f64, y f64, scale f64, refresh f64, primary bool }
+
+extern "c:keel_frontend" fn keel_ui_monitor_count() i64 +io
+extern "c:keel_frontend" fn keel_ui_monitor_value(index i64, key Str) f64 +io
+extern "c:keel_frontend" fn keel_ui_monitor_name(index i64) Str +io
+
+// The attached screens, in physical pixels. Empty when running without a window.
+fn Window.monitors(self) Vec<Monitor> +io {
+  out := Vec<Monitor>.new()
+  for i in 0..keel_ui_monitor_count() {
+    out.push(Monitor{
+      name: keel_ui_monitor_name(i), width: keel_ui_monitor_value(i, "width"), height: keel_ui_monitor_value(i, "height"),
+      x: keel_ui_monitor_value(i, "x"), y: keel_ui_monitor_value(i, "y"), scale: keel_ui_monitor_value(i, "scale"),
+      refresh: keel_ui_monitor_value(i, "refresh"), primary: keel_ui_monitor_value(i, "primary") != 0.0,
+    })
   }
+  out
+}
+
+struct WindowInfo { width f64, height f64, x f64, y f64, scale f64, maximized bool, minimized bool, fullscreen bool }
+
+fn Window.info(self) WindowInfo +io {
+  WindowInfo{
+    width: keel_ui_window_state("width"), height: keel_ui_window_state("height"),
+    x: keel_ui_window_state("x"), y: keel_ui_window_state("y"), scale: keel_ui_window_state("scale"),
+    maximized: keel_ui_window_state("maximized") != 0.0, minimized: keel_ui_window_state("minimized") != 0.0,
+    fullscreen: keel_ui_window_state("fullscreen") != 0.0,
+  }
+}
+
+// ---------- Desktop services (need an open window) ----------
+
+fn clipboard_read() Str +io { keel_ui_clipboard_read() }
+fn clipboard_write(value Str) !Error +io { _ok(keel_ui_clipboard_write(value))? }
+fn open_url(url Str) !Error +io { _ok(keel_ui_open_url(url))? }
+
+// Clicks and dismissals arrive as `notification` events with `name` set to the id.
+fn notify(id i64, title Str, body Str) !Error +io { _ok(keel_ui_notify(id, title, body, "", "", false))? }
+fn notify_with(id i64, title Str, body Str, tag Str, icon Str, silent bool) !Error +io {
+  _ok(keel_ui_notify(id, title, body, tag, icon, silent))?
+}
+fn close_notification(id i64) !Error +io { _ok(keel_ui_notify_close(id))? }
+
+// Register a system-wide shortcut such as "CommandOrControl+Shift+K". Returns the canonical
+// name carried by `shortcut` events.
+fn register_shortcut(accelerator Str) Str !Error +io {
+  name := keel_ui_shortcut(accelerator)
+  if name.len() == 0 { return Err(Other(error())) }
+  name
+}
+fn unregister_shortcut(accelerator Str) !Error +io { _ok(keel_ui_shortcut_remove(accelerator))? }
+
+// ---------- System tray ----------
+
+fn tray(tooltip Str) Tray {
+  id := keel_ui_spec()
+  _must(keel_ui_spec_str(id, "", "tooltip", tooltip))
+  _tray(id)
+}
+extern "c:keel_frontend" fn keel_ui_adopt_tray(id i64) Tray
+fn _tray(id i64) Tray { keel_ui_adopt_tray(id) }
+
+fn Tray.icon(mut self, path Str) { _must(keel_ui_spec_str(self._id(), "", "icon", path)) }
+
+fn _menu_item(menu i64, path Str, key Str, label Str, kind Str, checked bool) {
+  item := keel_ui_spec()
+  _must(keel_ui_spec_str(item, "", "id", key))
+  _must(keel_ui_spec_str(item, "", "label", label))
+  _must(keel_ui_spec_str(item, "", "type", kind))
+  _must(keel_ui_spec_bool(item, "", "checked", checked))
+  _must(keel_ui_spec_child(menu, path, "[]", item))
+  keel_ui_release(item)
+}
+
+// Choosing an item raises `trayselect` with `name` set to `key`.
+fn Tray.item(mut self, key Str, label Str) { _menu_item(self._id(), "menu", key, label, "normal", false) }
+fn Tray.checkbox(mut self, key Str, label Str, checked bool) { _menu_item(self._id(), "menu", key, label, "checkbox", checked) }
+fn Tray.separator(mut self) { _menu_item(self._id(), "menu", "", "", "separator", false) }
+
+// An item that opens a further menu. Fill it, then add it to the tray or to another submenu.
+fn submenu(key Str, label Str) Submenu {
+  id := keel_ui_spec()
+  _must(keel_ui_spec_str(id, "", "id", key))
+  _must(keel_ui_spec_str(id, "", "label", label))
+  _submenu(id)
+}
+extern "c:keel_frontend" fn keel_ui_adopt_submenu(id i64) Submenu
+fn _submenu(id i64) Submenu { keel_ui_adopt_submenu(id) }
+extern "c:keel_frontend" fn keel_ui_id_submenu(h Submenu) i64
+fn Submenu._id(self) i64 { keel_ui_id_submenu(self) }
+
+fn Submenu.item(mut self, key Str, label Str) { _menu_item(self._id(), "submenu", key, label, "normal", false) }
+fn Submenu.checkbox(mut self, key Str, label Str, checked bool) { _menu_item(self._id(), "submenu", key, label, "checkbox", checked) }
+fn Submenu.separator(mut self) { _menu_item(self._id(), "submenu", "", "", "separator", false) }
+fn Submenu.submenu(mut self, child Submenu) { _must(keel_ui_spec_child(self._id(), "submenu", "[]", child._id())) }
+fn Tray.submenu(mut self, child Submenu) { _must(keel_ui_spec_child(self._id(), "menu", "[]", child._id())) }
+
+fn Tray.show(self) !Error +io { _ok(keel_ui_tray_set(self._id()))? }
+fn remove_tray() !Error +io { _ok(keel_ui_tray_remove())? }
+
+// ---------- File dialogs ----------
+
+// The answer arrives as a `signal` event: listen with `node.on_signal(name, handler)` and read
+// `ev.files`, which is empty when the user cancels.
+fn file_dialog(title Str) FileDialog {
+  id := keel_ui_spec()
+  _must(keel_ui_spec_str(id, "", "title", title))
+  _dialog(id)
+}
+extern "c:keel_frontend" fn keel_ui_adopt_dialog(id i64) FileDialog
+fn _dialog(id i64) FileDialog { keel_ui_adopt_dialog(id) }
+
+fn FileDialog.file_name(mut self, name Str) { _must(keel_ui_spec_str(self._id(), "", "fileName", name)) }
+// Extensions are comma separated: "png,jpg".
+fn FileDialog.filter(mut self, name Str, extensions Str) {
+  f := keel_ui_spec()
+  _must(keel_ui_spec_str(f, "", "name", name))
+  _must(keel_ui_spec_str(f, "", "extensions", extensions))
+  _must(keel_ui_spec_child(self._id(), "filters", "[]", f))
+  keel_ui_release(f)
+}
+fn FileDialog.multiple(mut self) { _must(keel_ui_spec_bool(self._id(), "", "multiple", true)) }
+fn FileDialog.open(self, name Str) !Error +io { _ok(keel_ui_dialog(name, self._id()))? }
+fn FileDialog.save(mut self, name Str) !Error +io {
+  _must(keel_ui_spec_bool(self._id(), "", "save", true))
+  _ok(keel_ui_dialog(name, self._id()))?
+}
+fn FileDialog.folder(mut self, name Str) !Error +io {
+  _must(keel_ui_spec_bool(self._id(), "", "directory", true))
+  _ok(keel_ui_dialog(name, self._id()))?
 }
 
 // ---------- Built-in and custom shaders ----------
 
-struct Shader { data Json }
-
-fn preset(name Str) Shader {
-  data := json.obj()
-  data.set("preset", Text(name.copy()))
-  data.set("uniforms", json.arr())
-  data.set("textures", json.arr())
-  Shader{data: data}
+extern "c:keel_frontend" fn keel_ui_adopt_shader(id i64) Shader
+fn _shader(preset Str, code Str) Shader {
+  id := keel_ui_shader(preset, code)
+  _must(id)
+  keel_ui_adopt_shader(id)
 }
 
-fn wgsl(code Str) Shader {
-  data := json.obj()
-  data.set("code", Text(code.copy()))
-  data.set("uniforms", json.arr())
-  data.set("textures", json.arr())
-  Shader{data: data}
-}
+fn preset(name Str) Shader { _shader(name, "") }
+fn wgsl(code Str) Shader { _shader("", code) }
 
 fn liquid_glass() Shader { preset("liquidGlass") }
 fn holographic() Shader { preset("holographic") }
@@ -154,598 +429,573 @@ fn chromatic_ripple() Shader { preset("chromaticRipple") }
 fn neon_bloom() Shader { preset("neonBloom") }
 fn crt() Shader { preset("crt") }
 
-fn Shader.num(mut self, name Str, value f64) {
-  pair := json.arr()
-  pair.push(Text(name.copy()))
-  pair.push(Num(value))
-  u := self.data.get("uniforms").unwrap()
-  u.push(own pair)
-  self.data.set("uniforms", own u)
+fn Shader.num(mut self, name Str, value f64) { _must(keel_ui_shader_num(self._id(), name, value)) }
+fn Shader.vec(mut self, name Str, values []f64) { _must(keel_ui_shader_vec(self._id(), name, values, values.len())) }
+fn Shader.color(mut self, name Str, css Str) { _must(keel_ui_shader_color(self._id(), name, css)) }
+fn Shader.texture(mut self, name Str, source Str) { _must(keel_ui_shader_texture(self._id(), name, source)) }
+fn Shader.blur(mut self, radius f64) { _must(keel_ui_shader_set(self._id(), 0, radius)) }
+fn Shader.margin(mut self, px f64) { _must(keel_ui_shader_set(self._id(), 1, px)) }
+fn Shader.animate(mut self, on bool) { _must(keel_ui_shader_set(self._id(), 2, _on(on))) }
+
+// ---------- Canvas 2D ----------
+
+extern "c:keel_frontend" fn keel_ui_adopt_canvas(id i64) Canvas2d
+fn canvas2d() Canvas2d { keel_ui_adopt_canvas(keel_ui_canvas(0)) }
+// Draw on top of what the canvas already holds instead of starting clear.
+fn canvas2d_keep() Canvas2d { keel_ui_adopt_canvas(keel_ui_canvas(1)) }
+
+// A recorded command stream (opcodes and arguments, with strings by index), for drawings
+// that are data.
+fn canvas_stream(words []f64, strings []Str, keep bool) Canvas2d {
+  id := keel_ui_canvas(if keep { 1 } else { 0 })
+  _must(keel_ui_canvas_words(id, words, words.len()))
+  for s in strings { _must(keel_ui_canvas_string(id, s)) }
+  keel_ui_adopt_canvas(id)
 }
 
-fn Shader.vec(mut self, name Str, values []f64) {
-  arr := json.arr()
-  for v in values { arr.push(Num(v)) }
-  pair := json.arr()
-  pair.push(Text(name.copy()))
-  pair.push(own arr)
-  u := self.data.get("uniforms").unwrap()
-  u.push(own pair)
-  self.data.set("uniforms", own u)
+fn Canvas2d._op(mut self, op i64) { _must(keel_ui_canvas_op(self._id(), op, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)) }
+fn Canvas2d._op1(mut self, op i64, a f64) { _must(keel_ui_canvas_op(self._id(), op, 1, a, 0.0, 0.0, 0.0, 0.0, 0.0)) }
+fn Canvas2d._op2(mut self, op i64, a f64, b f64) { _must(keel_ui_canvas_op(self._id(), op, 2, a, b, 0.0, 0.0, 0.0, 0.0)) }
+fn Canvas2d._op4(mut self, op i64, a f64, b f64, c f64, d f64) { _must(keel_ui_canvas_op(self._id(), op, 4, a, b, c, d, 0.0, 0.0)) }
+fn Canvas2d._op6(mut self, op i64, a f64, b f64, c f64, d f64, e f64, f f64) { _must(keel_ui_canvas_op(self._id(), op, 6, a, b, c, d, e, f)) }
+fn Canvas2d._str(mut self, op i64, s Str) { _must(keel_ui_canvas_str(self._id(), op, s, 0, 0.0, 0.0, 0.0, 0.0)) }
+
+fn Canvas2d.save(mut self) { self._op(1) }
+fn Canvas2d.restore(mut self) { self._op(2) }
+fn Canvas2d.begin_path(mut self) { self._op(3) }
+fn Canvas2d.close_path(mut self) { self._op(4) }
+fn Canvas2d.move_to(mut self, x f64, y f64) { self._op2(5, x, y) }
+fn Canvas2d.line_to(mut self, x f64, y f64) { self._op2(6, x, y) }
+fn Canvas2d.rect(mut self, x f64, y f64, w f64, h f64) { self._op4(7, x, y, w, h) }
+fn Canvas2d.arc(mut self, x f64, y f64, r f64, a0 f64, a1 f64) { self._op6(8, x, y, r, a0, a1, 0.0) }
+fn Canvas2d.arc_ccw(mut self, x f64, y f64, r f64, a0 f64, a1 f64) { self._op6(8, x, y, r, a0, a1, 1.0) }
+fn Canvas2d.ellipse(mut self, x f64, y f64, rx f64, ry f64, rotation f64, a0 f64, a1 f64) {
+  words := [9.0, x, y, rx, ry, rotation, a0, a1, 0.0]
+  _must(keel_ui_canvas_words(self._id(), words, words.len()))
 }
-
-fn Shader.color(mut self, name Str, css Str) {
-  pair := json.arr()
-  pair.push(Text(name.copy()))
-  pair.push(Text(css.copy()))
-  u := self.data.get("uniforms").unwrap()
-  u.push(own pair)
-  self.data.set("uniforms", own u)
+// A rectangle with rounded corners, added to the current path.
+fn Canvas2d.round_rect(mut self, x f64, y f64, w f64, h f64, radius f64) {
+  half := if w < h { w / 2.0 } else { h / 2.0 }
+  r := if radius < half { radius } else { half }
+  self.move_to(x + r, y)
+  self.line_to(x + w - r, y)
+  self.quadratic_to(x + w, y, x + w, y + r)
+  self.line_to(x + w, y + h - r)
+  self.quadratic_to(x + w, y + h, x + w - r, y + h)
+  self.line_to(x + r, y + h)
+  self.quadratic_to(x, y + h, x, y + h - r)
+  self.line_to(x, y + r)
+  self.quadratic_to(x, y, x + r, y)
+  self.close_path()
 }
-
-fn Shader.blur(mut self, radius f64) { self.data.set("backdrop_blur", Num(radius)) }
-fn Shader.margin(mut self, px f64) { self.data.set("margin", Num(px)) }
-fn Shader.animate(mut self, on bool) { self.data.set("animate", Bool(on)) }
-
-// ---------- Canvas 2D drawing stream ----------
-
-struct Canvas2d { words Json, strings Json, keep bool }
-
-fn canvas2d() Canvas2d {
-  Canvas2d{words: json.arr(), strings: json.arr(), keep: false}
+fn Canvas2d.quadratic_to(mut self, cx f64, cy f64, x f64, y f64) { self._op4(10, cx, cy, x, y) }
+fn Canvas2d.cubic_to(mut self, ax f64, ay f64, bx f64, by f64, x f64, y f64) { self._op6(11, ax, ay, bx, by, x, y) }
+fn Canvas2d.transform(mut self, a f64, b f64, c f64, d f64, e f64, f f64) { self._op6(12, a, b, c, d, e, f) }
+fn Canvas2d.set_transform(mut self, a f64, b f64, c f64, d f64, e f64, f f64) { self._op6(13, a, b, c, d, e, f) }
+fn Canvas2d.fill_color(mut self, r f64, g f64, b f64, a f64) { self._op4(14, r, g, b, a) }
+fn Canvas2d.stroke_color(mut self, r f64, g f64, b f64, a f64) { self._op4(15, r, g, b, a) }
+// Paint with a gradient: name its geometry, then add its colour stops.
+fn Canvas2d.fill_linear_gradient(mut self, x0 f64, y0 f64, x1 f64, y1 f64) {
+  _must(keel_ui_canvas_gradient(self._id(), false, false, x0, y0, 0.0, x1, y1, 0.0))
 }
-
-fn Canvas2d._str(mut self, s Str) f64 {
-  idx := self.strings.len()
-  self.strings.push(Text(s.copy()))
-  f64(idx)
+fn Canvas2d.stroke_linear_gradient(mut self, x0 f64, y0 f64, x1 f64, y1 f64) {
+  _must(keel_ui_canvas_gradient(self._id(), true, false, x0, y0, 0.0, x1, y1, 0.0))
 }
-
-fn Canvas2d._op(mut self, code f64) { self.words.push(Num(code)) }
-fn Canvas2d._w(mut self, v f64) { self.words.push(Num(v)) }
-
-fn Canvas2d.save(mut self) { self._op(1.0) }
-fn Canvas2d.restore(mut self) { self._op(2.0) }
-fn Canvas2d.begin_path(mut self) { self._op(3.0) }
-fn Canvas2d.close_path(mut self) { self._op(4.0) }
-
-fn Canvas2d.move_to(mut self, x f64, y f64) {
-  self._op(5.0)
-  self._w(x)
-  self._w(y)
+fn Canvas2d.fill_radial_gradient(mut self, x0 f64, y0 f64, r0 f64, x1 f64, y1 f64, r1 f64) {
+  _must(keel_ui_canvas_gradient(self._id(), false, true, x0, y0, r0, x1, y1, r1))
 }
-
-fn Canvas2d.line_to(mut self, x f64, y f64) {
-  self._op(6.0)
-  self._w(x)
-  self._w(y)
+fn Canvas2d.stroke_radial_gradient(mut self, x0 f64, y0 f64, r0 f64, x1 f64, y1 f64, r1 f64) {
+  _must(keel_ui_canvas_gradient(self._id(), true, true, x0, y0, r0, x1, y1, r1))
 }
-
-fn Canvas2d.arc(mut self, x f64, y f64, r f64, a0 f64, a1 f64) {
-  self._op(8.0)
-  self._w(x)
-  self._w(y)
-  self._w(r)
-  self._w(a0)
-  self._w(a1)
-  self._w(0.0)
-}
-
-fn Canvas2d.fill_color(mut self, r f64, g f64, b f64, a f64) {
-  self._op(14.0)
-  self._w(r)
-  self._w(g)
-  self._w(b)
-  self._w(a)
-}
-
-fn Canvas2d.stroke_color(mut self, r f64, g f64, b f64, a f64) {
-  self._op(15.0)
-  self._w(r)
-  self._w(g)
-  self._w(b)
-  self._w(a)
-}
-
-fn Canvas2d.fill_gradient(mut self, spec Str) {
-  idx := self._str(spec)
-  self._op(16.0)
-  self._w(idx)
-}
-
-fn Canvas2d.line_width(mut self, w f64) {
-  self._op(18.0)
-  self._w(w)
-}
-
-fn Canvas2d.line_cap(mut self, cap i64) {
-  self._op(19.0)
-  self._w(f64(cap))
-}
-
+// A colour of the gradient named last, `offset` running from 0 to 1.
+fn Canvas2d.color_stop(mut self, offset f64, color Str) { _must(keel_ui_canvas_stop(self._id(), offset, color)) }
+fn Canvas2d.line_width(mut self, w f64) { self._op1(18, w) }
+// 0 butt, 1 round, 2 square.
+fn Canvas2d.line_cap(mut self, cap i64) { self._op1(19, f64(cap)) }
+// 0 miter, 1 round, 2 bevel.
+fn Canvas2d.line_join(mut self, join i64) { self._op1(20, f64(join)) }
+fn Canvas2d.alpha(mut self, a f64) { self._op1(21, a) }
+fn Canvas2d.composite(mut self, mode Str) { self._str(22, mode) }
 fn Canvas2d.shadow(mut self, r f64, g f64, b f64, a f64, blur f64) {
-  self._op(23.0)
-  self._w(r)
-  self._w(g)
-  self._w(b)
-  self._w(a)
-  self._op(24.0)
-  self._w(blur)
+  self._op4(23, r, g, b, a)
+  self._op1(24, blur)
 }
-
-fn Canvas2d.fill(mut self) {
-  self._op(29.0)
-  self._w(0.0)
-  self._w(0.0)
-}
-
-fn Canvas2d.stroke(mut self) {
-  self._op(30.0)
-  self._w(0.0)
-}
-
-fn Canvas2d.fill_rect(mut self, x f64, y f64, w f64, h f64) {
-  self._op(32.0)
-  self._w(x)
-  self._w(y)
-  self._w(w)
-  self._w(h)
-}
-
-fn Canvas2d.stroke_rect(mut self, x f64, y f64, w f64, h f64) {
-  self._op(33.0)
-  self._w(x)
-  self._w(y)
-  self._w(w)
-  self._w(h)
-}
-
-fn Canvas2d.clear_rect(mut self, x f64, y f64, w f64, h f64) {
-  self._op(34.0)
-  self._w(x)
-  self._w(y)
-  self._w(w)
-  self._w(h)
-}
-
+fn Canvas2d.shadow_offset(mut self, x f64, y f64) { self._op2(25, x, y) }
+fn Canvas2d.font(mut self, css Str) { self._str(26, css) }
+fn Canvas2d.text_align(mut self, align Str) { self._str(27, align) }
+fn Canvas2d.text_baseline(mut self, baseline Str) { self._str(28, baseline) }
+fn Canvas2d.fill(mut self) { self._op2(29, 0.0, 0.0) }
+fn Canvas2d.stroke(mut self) { self._op1(30, 0.0) }
+fn Canvas2d.clip(mut self) { self._op2(31, 0.0, 0.0) }
+// Fill or clip leaving the holes of nested shapes (the even-odd rule).
+fn Canvas2d.fill_evenodd(mut self) { self._op2(29, 0.0, 1.0) }
+fn Canvas2d.clip_evenodd(mut self) { self._op2(31, 0.0, 1.0) }
+fn Canvas2d.fill_rect(mut self, x f64, y f64, w f64, h f64) { self._op4(32, x, y, w, h) }
+fn Canvas2d.stroke_rect(mut self, x f64, y f64, w f64, h f64) { self._op4(33, x, y, w, h) }
+fn Canvas2d.clear_rect(mut self, x f64, y f64, w f64, h f64) { self._op4(34, x, y, w, h) }
+// 0.0/0.0 is not available, so text is never squeezed: `max_width` is large when unlimited.
+fn Canvas2d.fill_text(mut self, value Str, x f64, y f64) { _must(keel_ui_canvas_str(self._id(), 35, value, 4, x, y, 1000000.0, 0.0)) }
+fn Canvas2d.stroke_text(mut self, value Str, x f64, y f64) { _must(keel_ui_canvas_str(self._id(), 35, value, 4, x, y, 1000000.0, 1.0)) }
+fn Canvas2d.filter(mut self, css Str) { self._str(39, css) }
 fn Canvas2d.line_dash(mut self, pattern Str, offset f64) {
-  idx := self._str(pattern)
-  self._op(40.0)
-  self._w(idx)
-  self._op(41.0)
-  self._w(offset)
+  self._str(40, pattern)
+  self._op1(41, offset)
+}
+fn Canvas2d.path_svg(mut self, d Str) { self._str(42, d) }
+// Draw a source rectangle of an image into a destination rectangle.
+fn Canvas2d.draw_image(mut self, src Str, sx f64, sy f64, sw f64, sh f64, dx f64, dy f64, dw f64, dh f64) {
+  _must(keel_ui_canvas_image(self._id(), src, sx, sy, sw, sh, dx, dy, dw, dh))
 }
 
-fn Canvas2d.path_svg(mut self, d Str) {
-  idx := self._str(d)
-  self._op(42.0)
-  self._w(idx)
-}
+// ---------- Descriptions ----------
 
-fn Canvas2d.to_json(self) Json {
-  obj := json.obj()
-  obj.set("words", self.words.copy())
-  obj.set("strings", self.strings.copy())
-  obj.set("keep", Bool(self.keep))
-  obj
-}
+extern "c:keel_frontend" fn keel_ui_adopt_spec(id i64) Spec
+// A nested description for engine settings: camera, fog, post effects, transforms.
+fn spec() Spec { keel_ui_adopt_spec(keel_ui_spec()) }
+fn Spec.num(mut self, key Str, v f64) { _must(keel_ui_spec_num(self._id(), "", key, v)) }
+fn Spec.flag(mut self, key Str, v bool) { _must(keel_ui_spec_bool(self._id(), "", key, v)) }
+fn Spec.str(mut self, key Str, v Str) { _must(keel_ui_spec_str(self._id(), "", key, v)) }
+fn Spec.vec(mut self, key Str, v []f64) { _must(keel_ui_spec_vec(self._id(), "", key, v, v.len())) }
+fn Spec.child(mut self, key Str, value Spec) { _must(keel_ui_spec_child(self._id(), "", key, value._id())) }
 
 // ---------- 3D PBR scenes ----------
 
-struct Material { data Json }
+fn _set(id i64, path Str, key Str, v f64) { _must(keel_ui_spec_num(id, path, key, v)) }
+fn _set_str(id i64, path Str, key Str, v Str) { _must(keel_ui_spec_str(id, path, key, v)) }
+fn _set_vec(id i64, path Str, key Str, v []f64) { _must(keel_ui_spec_vec(id, path, key, v, v.len())) }
 
+extern "c:keel_frontend" fn keel_ui_adopt_material(id i64) Material
 fn material(r f64, g f64, b f64, a f64) Material {
-  col := json.arr()
-  col.push(Num(r))
-  col.push(Num(g))
-  col.push(Num(b))
-  col.push(Num(a))
-  data := json.obj()
-  data.set("color", own col)
-  Material{data: data}
+  id := keel_ui_spec()
+  _set_vec(id, "", "color", [r, g, b, a])
+  keel_ui_adopt_material(id)
 }
-
 fn Material.pbr(mut self, metal f64, rough f64) {
-  self.data.set("metal", Num(metal))
-  self.data.set("rough", Num(rough))
+  _set(self._id(), "", "metal", metal)
+  _set(self._id(), "", "rough", rough)
 }
-
 fn Material.clearcoat(mut self, coat f64, rough f64) {
-  self.data.set("clearcoat", Num(coat))
-  self.data.set("clearcoatRoughness", Num(rough))
+  _set(self._id(), "", "clearcoat", coat)
+  _set(self._id(), "", "clearcoatRoughness", rough)
 }
-
 fn Material.rim(mut self, r f64, g f64, b f64, power f64) {
-  col := json.arr()
-  col.push(Num(r))
-  col.push(Num(g))
-  col.push(Num(b))
-  self.data.set("rimColor", own col)
-  self.data.set("rimPower", Num(power))
+  _set_vec(self._id(), "", "rimColor", [r, g, b])
+  _set(self._id(), "", "rimPower", power)
 }
-
-struct Scene { data Json }
-
-fn scene() Scene {
-  data := json.obj()
-  data.set("lights", json.arr())
-  data.set("meshes", json.arr())
-  Scene{data: data}
+fn Material.emissive(mut self, r f64, g f64, b f64) { _set_vec(self._id(), "", "emissive", [r, g, b]) }
+fn Material.transmission(mut self, amount f64, ior f64) {
+  _set(self._id(), "", "transmission", amount)
+  _set(self._id(), "", "ior", ior)
 }
+fn Material.num(mut self, key Str, v f64) { _set(self._id(), "", key, v) }
+fn Material.texture(mut self, slot Str, source Str) { _set_str(self._id(), "", slot, source) }
 
-fn _vec3(x f64, y f64, z f64) Json {
-  v := json.arr()
-  v.push(Num(x))
-  v.push(Num(y))
-  v.push(Num(z))
-  v
-}
+extern "c:keel_frontend" fn keel_ui_adopt_scene(id i64) Scene
+fn scene() Scene { keel_ui_adopt_scene(keel_ui_spec()) }
 
 fn Scene.camera(mut self, fov f64, px f64, py f64, pz f64, lx f64, ly f64, lz f64) {
-  cam := json.obj()
-  cam.set("fovY", Num(fov))
-  cam.set("near", Num(0.1))
-  cam.set("far", Num(100.0))
-  cam.set("position", _vec3(px, py, pz))
-  cam.set("lookAt", _vec3(lx, ly, lz))
-  self.data.set("camera", own cam)
+  _set(self._id(), "camera", "fovY", fov)
+  _set(self._id(), "camera", "near", 0.1)
+  _set(self._id(), "camera", "far", 100.0)
+  _set_vec(self._id(), "camera", "position", [px, py, pz])
+  _set_vec(self._id(), "camera", "lookAt", [lx, ly, lz])
 }
-
-fn Scene.background(mut self, color Str) { self.data.set("background", Text(color.copy())) }
-fn Scene.tonemap(mut self, mode Str) { self.data.set("tonemap", Text(mode.copy())) }
-
+fn Scene.background(mut self, color Str) { _set_str(self._id(), "", "background", color) }
+fn Scene.tonemap(mut self, mode Str) { _set_str(self._id(), "", "tonemap", mode) }
 fn Scene.environment(mut self, preset Str, intensity f64, skybox bool) {
-  env := json.obj()
-  env.set("preset", Text(preset.copy()))
-  env.set("intensity", Num(intensity))
-  env.set("skybox", Bool(skybox))
-  self.data.set("environment", own env)
+  _set_str(self._id(), "environment", "preset", preset)
+  _set(self._id(), "environment", "intensity", intensity)
+  _must(keel_ui_spec_bool(self._id(), "environment", "skybox", skybox))
 }
+fn Scene.shadows(mut self, on bool) { _must(keel_ui_spec_bool(self._id(), "", "shadows", on)) }
+fn Scene.setting(mut self, key Str, value Spec) { _must(keel_ui_spec_child(self._id(), "", key, value._id())) }
 
+fn _light(kind Str, r f64, g f64, b f64, intensity f64) i64 {
+  id := keel_ui_spec()
+  _set_str(id, "", "kind", kind)
+  _set_vec(id, "", "color", [r, g, b])
+  _set(id, "", "intensity", intensity)
+  id
+}
+fn _add(scene i64, list Str, item i64) {
+  _must(keel_ui_spec_child(scene, list, "[]", item))
+  keel_ui_release(item)
+}
 fn Scene.dir_light(mut self, dx f64, dy f64, dz f64, r f64, g f64, b f64, intensity f64) {
-  l := json.obj()
-  l.set("kind", Text("dir"))
-  l.set("dir", _vec3(dx, dy, dz))
-  l.set("color", _vec3(r, g, b))
-  l.set("intensity", Num(intensity))
-  lights := self.data.get("lights").unwrap()
-  lights.push(own l)
-  self.data.set("lights", own lights)
+  l := _light("dir", r, g, b, intensity)
+  _set_vec(l, "", "dir", [dx, dy, dz])
+  _add(self._id(), "lights", l)
+}
+fn Scene.ambient_light(mut self, r f64, g f64, b f64, intensity f64) {
+  _add(self._id(), "lights", _light("ambient", r, g, b, intensity))
+}
+fn Scene.point_light(mut self, x f64, y f64, z f64, r f64, g f64, b f64, intensity f64, range f64) {
+  l := _light("point", r, g, b, intensity)
+  _set_vec(l, "", "pos", [x, y, z])
+  _set(l, "", "range", range)
+  _add(self._id(), "lights", l)
+}
+fn Scene.spot_light(mut self, x f64, y f64, z f64, dx f64, dy f64, dz f64, r f64, g f64, b f64, intensity f64, range f64, inner_deg f64, outer_deg f64) {
+  l := _light("spot", r, g, b, intensity)
+  _set_vec(l, "", "pos", [x, y, z])
+  _set_vec(l, "", "dir", [dx, dy, dz])
+  _set(l, "", "range", range)
+  _set(l, "", "innerConeDeg", inner_deg)
+  _set(l, "", "outerConeDeg", outer_deg)
+  _add(self._id(), "lights", l)
 }
 
 fn Scene.mesh(mut self, name Str, kind Str, mat Material, px f64, py f64, pz f64, rx f64, ry f64, rz f64, scale f64) {
-  geo := json.obj()
-  geo.set("kind", Text(kind.copy()))
-  xf := json.obj()
-  xf.set("pos", _vec3(px, py, pz))
-  xf.set("rotEulerDeg", _vec3(rx, ry, rz))
-  xf.set("scale", Num(scale))
-  m := json.obj()
-  m.set("name", Text(name.copy()))
-  m.set("geo", own geo)
-  m.set("material", mat.data.copy())
-  m.set("transform", own xf)
-  meshes := self.data.get("meshes").unwrap()
-  meshes.push(own m)
-  self.data.set("meshes", own meshes)
+  m := keel_ui_spec()
+  _set_str(m, "", "name", name)
+  _set_str(m, "geo", "kind", kind)
+  _must(keel_ui_spec_child(m, "", "material", mat._id()))
+  _set_vec(m, "transform", "pos", [px, py, pz])
+  _set_vec(m, "transform", "rotEulerDeg", [rx, ry, rz])
+  _set(m, "transform", "scale", scale)
+  _add(self._id(), "meshes", m)
 }
 
-// ---------- Declarative UI views ----------
+// ---------- Declarative views ----------
 
-// A native view value. Rebuild it when application state changes; the engine diffs it.
-struct Node { data Json }
-
+// A view node. Build a new tree when application state changes; the engine diffs it.
+extern "c:keel_frontend" fn keel_ui_adopt_node(id i64) Node
 fn element(tag Str) Node {
-  data := json.obj()
-  data.set("tag", Text(tag.copy()))
-  data.set("attrs", json.arr())
-  data.set("on", json.arr())
-  data.set("kids", json.arr())
-  Node{data: data}
+  id := keel_ui_element(tag)
+  _must(id)
+  keel_ui_adopt_node(id)
 }
-
 fn text(value Str) Node {
-  data := json.obj()
-  data.set("text", Text(value.copy()))
-  Node{data: data}
+  id := keel_ui_text_node(value)
+  _must(id)
+  keel_ui_adopt_node(id)
 }
 
 fn div() Node { element("div") }
-fn span(value Str) Node {
-  n := element("span")
+fn _labelled(tag Str, value Str) Node {
+  n := element(tag)
   n.child(text(value))
   n
 }
-
-fn h1(value Str) Node {
-  n := element("h1")
-  n.child(text(value))
-  n
-}
-
-fn h2(value Str) Node {
-  n := element("h2")
-  n.child(text(value))
-  n
-}
-
-fn p(value Str) Node {
-  n := element("p")
-  n.child(text(value))
-  n
-}
-
+fn span(value Str) Node { _labelled("span", value) }
+fn h1(value Str) Node { _labelled("h1", value) }
+fn h2(value Str) Node { _labelled("h2", value) }
+fn p(value Str) Node { _labelled("p", value) }
 fn button(label Str, handler u32) Node {
-  n := element("button")
+  n := _labelled("button", label)
   n.on("click", handler)
-  n.child(text(label))
   n
 }
-
 fn input(kind Str, value Str) Node {
   n := element("input")
   n.attr("type", kind)
   n.attr("value", value)
   n
 }
-
 fn canvas(width i64, height i64) Node {
   n := element("canvas")
   n.attr("width", "{width}")
   n.attr("height", "{height}")
   n
 }
-
 fn dialog(modal bool) Node {
   n := element("dialog")
   n.attr("modal", if modal { "true" } else { "false" })
   n
 }
-
-fn audio(src Str, playing bool) Node {
-  n := element("audio")
+fn _media(tag Str, src Str, playing bool) Node {
+  n := element(tag)
   n.attr("src", src)
   n.attr("playing", if playing { "true" } else { "false" })
   n
 }
+fn audio(src Str, playing bool) Node { _media("audio", src, playing) }
+fn video(src Str, playing bool) Node { _media("video", src, playing) }
 
-fn video(src Str, playing bool) Node {
-  n := element("video")
-  n.attr("src", src)
-  n.attr("playing", if playing { "true" } else { "false" })
-  n
-}
+// Reading a view back, for tests.
+fn Node.tag_name(self) Str { keel_ui_node_get(self._id(), 0, "") }
+fn Node.text_content(self) Str { keel_ui_node_get(self._id(), 1, "") }
+fn Node.get_attr(self, name Str) Str { keel_ui_node_get(self._id(), 2, name) }
+fn Node.child_count(self) i64 { keel_ui_node_count(self._id(), 0) }
+fn Node.listener_count(self) i64 { keel_ui_node_count(self._id(), 1) }
 
-fn Node.key(mut self, value Str) { self.data.set("key", Text(value.copy())) }
-
-fn Node.attr(mut self, name Str, value Str) {
-  pair := json.arr()
-  pair.push(Text(name.copy()))
-  pair.push(Text(value.copy()))
-  attrs := self.data.get("attrs").unwrap()
-  attrs.push(own pair)
-  self.data.set("attrs", own attrs)
-}
-
+fn Node.key(mut self, value Str) { _must(keel_ui_node_key(self._id(), value)) }
+fn Node.attr(mut self, name Str, value Str) { _must(keel_ui_node_attr(self._id(), name, value)) }
 fn Node.id(mut self, value Str) { self.attr("id", value) }
 fn Node.class(mut self, value Str) { self.attr("class", value) }
 fn Node.style(mut self, css Str) { self.attr("style", css) }
-
-fn Node.html(mut self, markup Str) { self.data.set("html", Text(markup.copy())) }
-
-fn Node.on(mut self, kind Str, handler u32) {
-  item := json.obj()
-  item.set("kind", Text(kind.copy()))
-  item.set("handler", Num(f64(handler)))
-  listeners := self.data.get("on").unwrap()
-  listeners.push(own item)
-  self.data.set("on", own listeners)
-}
-
+// Accessibility: the role, accessible name and description announced to assistive technology.
+fn Node.role(mut self, value Str) { self.attr("role", value) }
+fn Node.label(mut self, value Str) { self.attr("aria-label", value) }
+fn Node.description(mut self, value Str) { self.attr("aria-description", value) }
+fn Node.html(mut self, markup Str) { _must(keel_ui_node_html(self._id(), markup)) }
+fn Node.on(mut self, kind Str, handler u32) { _must(keel_ui_node_on(self._id(), kind, "", 0, i64(handler))) }
+// Flags: 1 prevent the default action, 2 stop propagation, 4 only on the element itself.
 fn Node.on_flags(mut self, kind Str, handler u32, flags u32) {
-  item := json.obj()
-  item.set("kind", Text(kind.copy()))
-  item.set("handler", Num(f64(handler)))
-  item.set("flags", Num(f64(flags)))
-  listeners := self.data.get("on").unwrap()
-  listeners.push(own item)
-  self.data.set("on", own listeners)
+  _must(keel_ui_node_on(self._id(), kind, "", i64(flags), i64(handler)))
 }
-
-fn Node.child(mut self, child Node) {
-  kids := self.data.get("kids").unwrap()
-  kids.push(child.data.copy())
-  self.data.set("kids", own kids)
+// A listener with a filter: key combinations for key events, milliseconds for "every".
+fn Node.on_filter(mut self, kind Str, filter Str, handler u32) {
+  _must(keel_ui_node_on(self._id(), kind, filter, 0, i64(handler)))
 }
-
+fn Node.on_signal(mut self, name Str, handler u32) { self.on_filter("signal", name, handler) }
+fn Node.child(mut self, own child Node) { _must(keel_ui_node_child(self._id(), child._id())) }
 fn Node.text_child(mut self, value Str) { self.child(text(value)) }
+fn Node.shader(mut self, s Shader) { _must(keel_ui_node_shader(self._id(), s._id())) }
+fn Node.drawing(mut self, c Canvas2d) { _must(keel_ui_node_drawing(self._id(), c._id())) }
+fn Node.scene(mut self, s Scene) { _must(keel_ui_node_scene(self._id(), s._id())) }
+// A scene kept as JSON data (a file or a server response).
+fn Node.scene_json(mut self, source Str) { _must(keel_ui_node_scene_json(self._id(), source)) }
 
-fn Node.shader(mut self, s Shader) {
-  shaders := self.data.get("shaders").or(json.arr())
-  shaders.push(s.data.copy())
-  self.data.set("shaders", own shaders)
-}
+// ---------- Animation, picking, live scenes, diagnostics ----------
 
-fn Node.drawing(mut self, c Canvas2d) { self.data.set("drawing", c.to_json()) }
-fn Node.scene(mut self, s Scene) { self.data.set("scene", s.data.copy()) }
-fn Node.scene_json(mut self, raw Json) { self.data.set("scene", raw.copy()) }
-
-// ---------- Safe runtime bridge (+io) ----------
-
-fn error() Str +io {
-  unsafe { keel_ui_error() } reason "the returned string is copied before another frontend call"
-}
-
-fn open(title Str, css Str, width i64, height i64) !Error +io {
-  n := unsafe { keel_ui_open(title, css, width, height) } reason "strings are borrowed for the call; this thread owns the window"
-  if n < 0 { return Err(Other(error())) }
-}
-
-fn open_in(title Str, css Str, assets Str, width i64, height i64) !Error +io {
-  n := unsafe { keel_ui_open_in(title, css, assets, width, height) } reason "strings are copied, and this thread owns the window"
-  if n < 0 { return Err(Other(error())) }
-}
-
-fn window(title Str, css Str, width i64, height i64) Window !Error +io {
-  open(title, css, width, height)?
-  Window{active: true}
-}
-
-fn window_in(title Str, css Str, assets Str, width i64, height i64) Window !Error +io {
-  open_in(title, css, assets, width, height)?
-  Window{active: true}
-}
-
-fn next() i64 !Error +io {
-  n := unsafe { keel_ui_next() } reason "called on the window's owning thread"
-  if n < 0 { return Err(Other(error())) }
-  n
-}
-
-fn event() Str +io {
-  unsafe { keel_ui_event() } reason "the returned string is copied before another frontend call"
-}
-
-fn read_event() Event !Error +io { parse_event(event()) }
-
-fn step() Step !Error +io {
-  code := next()?
-  if code == 0 { return Quit }
-  if code == 2 { return Draw }
-  Event(parse_event(event())?)
-}
-
-fn commit(tree Str) !Error +io {
-  n := unsafe { keel_ui_commit(tree) } reason "the view is copied during the call, on the owning thread"
-  if n < 0 { return Err(Other(error())) }
-}
-
-fn show(tree Node) !Error +io { commit(json.encode(tree.data)) }
-
-fn pick(selector Str, x f64, y f64) Str !Error +io {
-  n := unsafe { keel_ui_pick(selector, x, y) } reason "the selector is copied, on the window's owning thread"
-  if n < 0 { return Err(Other(error())) }
-  unsafe { keel_ui_result() } reason "the result is copied before another frontend call"
-}
-
-fn animate(selector Str, from Str, to Str, duration f64, easing Str) !Error +io {
-  n := unsafe { keel_ui_animate(selector, from, to, duration, easing) } reason "strings are copied, on the window's owning thread"
-  if n < 0 { return Err(Other(error())) }
-}
-
-fn errors() Str !Error +io {
-  n := unsafe { keel_ui_errors() } reason "called on the window's owning thread"
-  if n < 0 { return Err(Other(error())) }
-  unsafe { keel_ui_result() } reason "the result is copied before another frontend call"
-}
-
-fn stats() Str !Error +io {
-  n := unsafe { keel_ui_stats() } reason "called on the window's owning thread"
-  if n < 0 { return Err(Other(error())) }
-  unsafe { keel_ui_result() } reason "the result is copied before another frontend call"
-}
-
-fn close() !Error +io {
-  n := unsafe { keel_ui_close() } reason "called on the window's owning thread"
-  if n < 0 { return Err(Other(error())) }
-}
-
-// Invoke a native engine operation. Arguments are a JSON array; the result is JSON.
-fn call(op Str, args Str) Str !Error +io {
-  n := unsafe { keel_ui_call(op, args) } reason "arguments are copied during the call, on the owning thread"
-  if n < 0 { return Err(Other(error())) }
-  unsafe { keel_ui_result() } reason "the result is copied before another frontend call"
-}
-
-fn set_title(title Str) !Error +io {
-  args := json.arr()
-  args.push(Text(title.copy()))
-  res := call("window_title", json.encode(args))?
-  if res.len() < 0 { return Err(Other("window_title failed")) }
-}
-
-fn clipboard_read() Str !Error +io {
-  raw := call("clipboard_read", "[]")?
-  json.parse(raw)?.text().or("")
-}
-
-fn clipboard_write(value Str) !Error +io {
-  args := json.arr()
-  args.push(Text(value.copy()))
-  res := call("clipboard_write", json.encode(args))?
-  if res.len() < 0 { return Err(Other("clipboard_write failed")) }
-}
-
-fn gpu_adapter() Json !Error +io {
-  raw := call("gpu_adapter", "[]")?
-  match json.parse(raw)? {
-    Text(s) => json.parse(s)
-    other => other
-  }
-}
-
-fn gpu_device() i64 !Error +io {
-  args := json.arr()
-  args.push(Text(json.encode(json.obj())))
-  raw := call("gpu_device", json.encode(args))?
-  json.parse(raw)?.int().ok_or(Other("invalid GPU device handle"))
-}
-
-fn gpu_buffer(device i64, size i64, usage i64) i64 !Error +io {
-  desc := json.obj()
-  desc.set("size", Num(f64(size)))
-  desc.set("usage", Num(f64(usage)))
-  args := json.arr()
-  args.push(Num(f64(device)))
-  args.push(Text(json.encode(desc)))
-  raw := call("gpu_buffer", json.encode(args))?
-  res := json.parse(raw)?
-  h := res.at(0).ok_or(Other("invalid GPU buffer response"))?.int().ok_or(Other("invalid GPU buffer handle"))?
-  if h == 0 {
-    msg := match res.at(2) {
-      Some(v) => v.text().or("GPU buffer allocation failed")
-      None => "GPU buffer allocation failed"
-    }
-    return Err(Other(msg))
-  }
-  h
-}
-
-fn gpu_device_destroy(device i64) !Error +io {
-  args := json.arr()
-  args.push(Num(f64(device)))
-  res := call("gpu_device_destroy", json.encode(args))?
-  if res.len() < 0 { return Err(Other("gpu_device_destroy failed")) }
-}
-
-fn gpu_stats() Json !Error +io {
-  raw := call("gpu_stats", "[]")?
-  match json.parse(raw)? {
-    Text(s) => json.parse(s)
-    other => other
-  }
-}
-
-// ---------- Window methods ----------
-
-fn Window.step(self) Step !Error +io {
-  if !self.active { return Quit }
-  step()
-}
-
-fn Window.show(self, tree Node) !Error +io { show(tree) }
-fn Window.commit(self, tree Str) !Error +io { commit(tree) }
-fn Window.title(self, title Str) !Error +io { set_title(title) }
 fn Window.animate(self, selector Str, from Str, to Str, duration f64, easing Str) !Error +io {
-  animate(selector, from, to, duration, easing)
+  _ok(keel_ui_animate(selector, from, to, duration, easing))?
 }
-fn Window.pick(self, selector Str, x f64, y f64) Json !Error +io { json.parse(pick(selector, x, y)?) }
-fn Window.errors(self) Json !Error +io { json.parse(errors()?) }
-fn Window.stats(self) Json !Error +io { json.parse(stats()?) }
-fn Window.gpu_adapter(self) Json !Error +io { gpu_adapter() }
-fn Window.close(mut self) !Error +io {
-  if self.active {
-    self.active = false
-    close()?
+
+struct Hit { name Str, distance f64, x f64, y f64, z f64 }
+
+// Raycast a 3D element at a window-space point; nearest first.
+fn Window.pick(self, selector Str, x f64, y f64) Vec<Hit> !Error +io {
+  n := keel_ui_pick(selector, x, y)
+  if n < 0 { return Err(Other(error())) }
+  hits := Vec<Hit>.new()
+  for i in 0..n {
+    hits.push(Hit{name: keel_ui_hit_name(i), distance: keel_ui_hit_num(i, 0), x: keel_ui_hit_num(i, 1), y: keel_ui_hit_num(i, 2), z: keel_ui_hit_num(i, 3)})
   }
+  hits
 }
+
+fn _update(selector Str, what i64, index i64, value Spec) i64 !Error +io {
+  _handle(keel_ui_scene_update(selector, what, index, value._id()))?
+}
+fn Window.set_camera(self, selector Str, value Spec) !Error +io { _ok(keel_ui_scene_update(selector, 0, 0, value._id()))? }
+fn Window.set_mesh_transform(self, selector Str, mesh i64, value Spec) !Error +io { _ok(keel_ui_scene_update(selector, 1, mesh, value._id()))? }
+fn Window.set_mesh_material(self, selector Str, mesh i64, value Material) !Error +io {
+  _ok(keel_ui_scene_update(selector, 2, mesh, value._id()))?
+}
+fn Window.set_light(self, selector Str, light i64, value Spec) !Error +io { _ok(keel_ui_scene_update(selector, 3, light, value._id()))? }
+fn Window.set_environment(self, selector Str, value Spec) !Error +io { _ok(keel_ui_scene_update(selector, 4, 0, value._id()))? }
+fn Window.set_post(self, selector Str, value Spec) !Error +io { _ok(keel_ui_scene_update(selector, 5, 0, value._id()))? }
+fn Window.set_fog(self, selector Str, value Spec) !Error +io { _ok(keel_ui_scene_update(selector, 6, 0, value._id()))? }
+fn Window.add_mesh(self, selector Str, value Spec) i64 !Error +io { _update(selector, 7, 0, value)? }
+fn Window.set_mesh_visible(self, selector Str, mesh i64, visible bool) !Error +io {
+  _ok(keel_ui_scene_visible(selector, mesh, visible))?
+}
+fn Window.load_gltf(self, selector Str, source Str) !Error +io { _ok(keel_ui_scene_gltf(selector, source))? }
+fn Window.play_animation(self, selector Str, animation i64) !Error +io { _ok(keel_ui_scene_play(selector, animation))? }
+fn Window.stop_animation(self, selector Str) !Error +io { _ok(keel_ui_scene_stop(selector))? }
+
+// Problems the engine reported: bad shaders, scenes, styles or operations.
+fn Window.errors(self) Vec<Str> +io {
+  out := Vec<Str>.new()
+  for i in 0..keel_ui_error_count() { out.push(keel_ui_error_at(i)) }
+  out
+}
+
+// A live resource count such as "gpu.memory.bytes", "gpu.resources" or "notifications".
+fn Window.stat(self, path Str) i64 !Error +io { _handle(keel_ui_stat(path))? }
+
+// Cross-fade from what is on screen to the next view shown. Elements with the same
+// `view-transition-name` move between their two places.
+fn Window.transition_next_update(self) !Error +io { _ok(keel_ui_transition())? }
+
+// Hot reload under `keel app dev`: control values, focus, scrolling and the window's place carry
+// over by themselves. Application state is whatever text the application keeps here; read it
+// back with `saved_state` when starting. Both do nothing in a normal run.
+fn Window.keep_state(self, state Str) !Error +io { _ok(keel_ui_keep_state(state))? }
+fn Window.saved_state(self) Str +io { keel_ui_saved_state() }
+
+// A copyable way for other tasks to reach this window: `post` wakes it and arrives as a
+// `signal` event. Listen with `node.on_signal(name, handler)` and read `name` and `data`.
+//
+//   spawn download(win.poster()?, url)
+struct Poster { _id i64 }
+
+// The number native code passes to `keel_ui_post` (see keel_ui.h).
+fn Poster.handle(self) i64 { self._id }
+
+fn Window.poster(self) Poster !Error +io {
+  id := keel_ui_poster()
+  if id < 0 { return Err(Other(error())) }
+  Poster{_id: id}
+}
+fn Poster.post(self, name Str, data Str) !Error +io { _ok(keel_ui_post(self._id, name, data))? }
+
+// Log for the developer: standard error and the developer tools (`keel app run --devtools`).
+// `level` is "log", "info", "debug", "warn" or "error".
+fn Window.log(self, level Str, message Str) !Error +io { _ok(keel_ui_log(level, message))? }
+
+// Pixels of a 2D canvas, four bytes (red, green, blue, alpha) each.
+fn Window.canvas_read(self, selector Str, x i64, y i64, width i64, height i64, mut out []u8) !Error +io {
+  _ok(keel_ui_canvas_read(selector, x, y, width, height, mut out, out.len()))?
+}
+fn Window.canvas_write(self, selector Str, data []u8, width i64, height i64, x i64, y i64) !Error +io {
+  _ok(keel_ui_canvas_write(selector, data, data.len(), width, height, x, y))?
+}
+// The canvas as a PNG data URL.
+fn Window.canvas_data_url(self, selector Str) Str +io { keel_ui_canvas_data_url(selector) }
+
+// Show this device's drawing in a canvas element: configure it once, then each frame take its
+// texture and render into it.
+fn GpuDevice.configure_canvas(self, selector Str, format Str) !Error +io {
+  _ok(keel_gpu_canvas_configure(self._id(), selector, format))?
+}
+fn GpuDevice.canvas_texture(self, selector Str) GpuTexture !Error +io {
+  id := _handle(keel_gpu_canvas_texture(self._id(), selector))?
+  keel_ui_adopt_texture(id)
+}
+
+// Acting on one element, named by a CSS selector.
+fn Window.focus_element(self, selector Str) !Error +io { _ok(keel_ui_element_action(0, selector))? }
+fn Window.blur_element(self, selector Str) !Error +io { _ok(keel_ui_element_action(1, selector))? }
+// Open the chooser of a select, date or file input.
+fn Window.show_picker(self, selector Str) !Error +io { _ok(keel_ui_element_action(2, selector))? }
+// Check a form or control, showing the first problem next to it. False when something is invalid.
+fn Window.report_validity(self, selector Str) bool !Error +io { _handle(keel_ui_element_action(3, selector))? != 0 }
+fn Window.scroll_into_view(self, selector Str) !Error +io { _ok(keel_ui_element_action(4, selector))? }
+
+// ---------- GPU compute and rendering (needs an open window) ----------
+
+usage_map_read := 1
+usage_map_write := 2
+usage_copy_src := 4
+usage_copy_dst := 8
+usage_index := 16
+usage_vertex := 32
+usage_uniform := 64
+usage_storage := 128
+usage_indirect := 256
+usage_texture_copy_src := 1
+usage_texture_copy_dst := 2
+usage_texture_binding := 4
+usage_storage_binding := 8
+usage_render_attachment := 16
+
+// An adapter property: "backend", "description", "vendor" or "type".
+fn gpu_adapter(key Str) Str +io { keel_gpu_adapter(key) }
+
+extern "c:keel_frontend" fn keel_ui_adopt_device(id i64) GpuDevice
+extern "c:keel_frontend" fn keel_ui_adopt_buffer(id i64) GpuBuffer
+extern "c:keel_frontend" fn keel_ui_adopt_texture(id i64) GpuTexture
+extern "c:keel_frontend" fn keel_ui_adopt_gpu_shader(id i64) GpuShader
+extern "c:keel_frontend" fn keel_ui_adopt_pipeline(id i64) GpuPipeline
+extern "c:keel_frontend" fn keel_ui_adopt_bindings(id i64) GpuBindings
+extern "c:keel_frontend" fn keel_ui_adopt_bind_group(id i64) GpuBindGroup
+extern "c:keel_frontend" fn keel_ui_adopt_read(id i64) GpuRead
+
+fn gpu_device() GpuDevice !Error +io {
+  id := _handle(keel_gpu_device())?
+  keel_ui_adopt_device(id)
+}
+
+// False once the device is lost or destroyed. After a loss the engine makes a new device and
+// raises a `gpu` event with `data` "restored"; make your objects again.
+fn GpuDevice.alive(self) bool +io { keel_gpu_alive(self._id()) == 1 }
+
+fn GpuDevice.buffer(self, size i64, usage i64) GpuBuffer !Error +io {
+  id := _handle(keel_gpu_buffer(self._id(), size, usage))?
+  keel_ui_adopt_buffer(id)
+}
+fn GpuDevice.write(self, buffer GpuBuffer, offset i64, data []u8) !Error +io {
+  _ok(keel_gpu_write(self._id(), buffer._id(), offset, data, data.len()))?
+}
+fn GpuDevice.copy(self, src GpuBuffer, src_offset i64, dst GpuBuffer, dst_offset i64, size i64) !Error +io {
+  _ok(keel_gpu_copy(self._id(), src._id(), src_offset, dst._id(), dst_offset, size))?
+}
+// Compile WGSL. The error carries the compiler's message.
+fn GpuDevice.shader(self, code Str) GpuShader !Error +io {
+  id := _handle(keel_gpu_shader(self._id(), code))?
+  keel_ui_adopt_gpu_shader(id)
+}
+fn GpuDevice.compute_pipeline(self, shader GpuShader, entry Str) GpuPipeline !Error +io {
+  id := _handle(keel_gpu_compute_pipeline(self._id(), shader._id(), entry))?
+  keel_ui_adopt_pipeline(id)
+}
+fn GpuDevice.render_pipeline(self, shader GpuShader, vertex Str, fragment Str, format Str) GpuPipeline !Error +io {
+  id := _handle(keel_gpu_render_pipeline(self._id(), shader._id(), vertex, fragment, format))?
+  keel_ui_adopt_pipeline(id)
+}
+fn GpuPipeline.bindings(self, group i64) GpuBindings !Error +io {
+  id := _handle(keel_gpu_bindings(self._id(), group))?
+  keel_ui_adopt_bindings(id)
+}
+fn GpuBindings.buffer(mut self, binding i64, buffer GpuBuffer) !Error +io {
+  _ok(keel_gpu_bind_group_entry(self._id(), binding, buffer._id(), true))?
+}
+fn GpuBindings.texture(mut self, binding i64, texture GpuTexture) !Error +io {
+  _ok(keel_gpu_bind_group_entry(self._id(), binding, texture._id(), false))?
+}
+fn GpuDevice.bind_group(self, bindings GpuBindings) GpuBindGroup !Error +io {
+  id := _handle(keel_gpu_bind_group(self._id(), bindings._id()))?
+  keel_ui_adopt_bind_group(id)
+}
+fn GpuDevice.dispatch(self, pipeline GpuPipeline, bind_group GpuBindGroup, x i64, y i64, z i64) !Error +io {
+  _ok(keel_gpu_dispatch(self._id(), pipeline._id(), bind_group._id(), x, y, z))?
+}
+// Clear `target` to a colour and draw `vertices` vertices into it.
+fn GpuDevice.render(self, pipeline GpuPipeline, target GpuTexture, vertices i64, r f64, g f64, b f64, a f64) !Error +io {
+  _ok(keel_gpu_render(self._id(), pipeline._id(), 0, target._id(), vertices, r, g, b, a))?
+}
+fn GpuDevice.texture(self, width i64, height i64, format Str, usage i64) GpuTexture !Error +io {
+  id := _handle(keel_gpu_texture(self._id(), width, height, format, usage))?
+  keel_ui_adopt_texture(id)
+}
+fn GpuDevice.write_texture(self, texture GpuTexture, width i64, height i64, bytes_per_row i64, data []u8) !Error +io {
+  _ok(keel_gpu_write_texture(self._id(), texture._id(), width, height, bytes_per_row, data, data.len()))?
+}
+// `bytes_per_row` must be a multiple of 256.
+fn GpuDevice.copy_texture_to_buffer(self, texture GpuTexture, buffer GpuBuffer, width i64, height i64, bytes_per_row i64) !Error +io {
+  _ok(keel_gpu_copy_texture_to_buffer(self._id(), texture._id(), buffer._id(), width, height, bytes_per_row))?
+}
+
+// Start reading a buffer without blocking. Completion raises a `gpu` event.
+fn GpuDevice.read_async(self, buffer GpuBuffer, offset i64, size i64) GpuRead !Error +io {
+  id := _handle(keel_gpu_read(self._id(), buffer._id(), offset, size))?
+  keel_ui_adopt_read(id)
+}
+fn GpuRead.ready(self) bool !Error +io { _handle(keel_gpu_read_ready(self._id(), false))? == 1 }
+fn GpuRead.wait(self) !Error +io { _ok(keel_gpu_read_ready(self._id(), true))? }
+// Copy a finished read into `out`, whose length must equal the size asked for.
+fn GpuRead.into(self, mut out []u8) !Error +io { _ok(keel_gpu_read_into(self._id(), mut out, out.len()))? }
+// Read and wait.
+fn GpuDevice.read(self, buffer GpuBuffer, offset i64, mut out []u8) !Error +io {
+  pending := self.read_async(buffer, offset, out.len())?
+  pending.wait()?
+  pending.into(mut out)?
+}
+
+// ---------- Handle numbers ----------
+
+extern "c:keel_frontend" fn keel_ui_id_node(h Node) i64
+fn Node._id(self) i64 { keel_ui_id_node(self) }
+extern "c:keel_frontend" fn keel_ui_id_shader(h Shader) i64
+fn Shader._id(self) i64 { keel_ui_id_shader(self) }
+extern "c:keel_frontend" fn keel_ui_id_canvas2d(h Canvas2d) i64
+fn Canvas2d._id(self) i64 { keel_ui_id_canvas2d(self) }
+extern "c:keel_frontend" fn keel_ui_id_material(h Material) i64
+fn Material._id(self) i64 { keel_ui_id_material(self) }
+extern "c:keel_frontend" fn keel_ui_id_scene(h Scene) i64
+fn Scene._id(self) i64 { keel_ui_id_scene(self) }
+extern "c:keel_frontend" fn keel_ui_id_spec(h Spec) i64
+fn Spec._id(self) i64 { keel_ui_id_spec(self) }
+extern "c:keel_frontend" fn keel_ui_id_tray(h Tray) i64
+fn Tray._id(self) i64 { keel_ui_id_tray(self) }
+extern "c:keel_frontend" fn keel_ui_id_file_dialog(h FileDialog) i64
+fn FileDialog._id(self) i64 { keel_ui_id_file_dialog(self) }
+extern "c:keel_frontend" fn keel_ui_id_gpu_device(h GpuDevice) i64
+fn GpuDevice._id(self) i64 { keel_ui_id_gpu_device(self) }
+extern "c:keel_frontend" fn keel_ui_id_gpu_buffer(h GpuBuffer) i64
+fn GpuBuffer._id(self) i64 { keel_ui_id_gpu_buffer(self) }
+extern "c:keel_frontend" fn keel_ui_id_gpu_texture(h GpuTexture) i64
+fn GpuTexture._id(self) i64 { keel_ui_id_gpu_texture(self) }
+extern "c:keel_frontend" fn keel_ui_id_gpu_shader(h GpuShader) i64
+fn GpuShader._id(self) i64 { keel_ui_id_gpu_shader(self) }
+extern "c:keel_frontend" fn keel_ui_id_gpu_pipeline(h GpuPipeline) i64
+fn GpuPipeline._id(self) i64 { keel_ui_id_gpu_pipeline(self) }
+extern "c:keel_frontend" fn keel_ui_id_gpu_bindings(h GpuBindings) i64
+fn GpuBindings._id(self) i64 { keel_ui_id_gpu_bindings(self) }
+extern "c:keel_frontend" fn keel_ui_id_gpu_bind_group(h GpuBindGroup) i64
+fn GpuBindGroup._id(self) i64 { keel_ui_id_gpu_bind_group(self) }
+extern "c:keel_frontend" fn keel_ui_id_gpu_read(h GpuRead) i64
+fn GpuRead._id(self) i64 { keel_ui_id_gpu_read(self) }

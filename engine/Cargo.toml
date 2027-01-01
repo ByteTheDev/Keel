@@ -2,6 +2,7 @@
 resolver = "2"
 exclude = ["vendor"]
 members = [
+    "crates/keel-native",
     "crates/rendrix-sched",
     "crates/rendrix-css",
     "crates/rendrix-dom",

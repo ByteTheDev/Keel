@@ -1,0 +1,68 @@
+fn echo(own server net.WebSocketServer) !Error +net +io {
+  match server.accept(5000)? {
+    Some(peer) => {
+      while true {
+        match peer.receive(5000)? {
+          Text(s) => peer.send("echo {s}")?
+          Binary(b) => peer.send_bytes(b)?
+          Closed => break
+          Timeout => break
+        }
+      }
+    }
+    None => print("nobody")
+  }
+}
+
+fn run_wasm() !Error +io {
+  // (func (export "add") (param i32 i32) (result i32) local.get 0 local.get 1 i32.add)
+  words := [0, 97, 115, 109, 1, 0, 0, 0, 1, 7, 1, 96, 2, 127, 127, 1, 127, 3, 2, 1, 0, 7, 7, 1, 3, 97, 100, 100, 0, 0, 10, 9, 1, 7, 0, 32, 0, 32, 1, 106, 11]
+  module := Vec<u8>.new()
+  for w in words { module.push(u8(w)) }
+  adder := wasm.load(module)?
+  print(adder.call("add", [2, 40])?[0])
+}
+
+fn run_system() !Error +io +fs +net {
+  c := system.command("echo")?
+  c.arg("from a process")?
+  out := c.output()?
+  print("{out.status} {out.stdout.trim()}")
+  dir := "{system.temp_dir()?}/keel-module-test"
+  system.make_dir(dir)?
+  system.write_atomic("{dir}/f", "abc".bytes())?
+  match system.stat("{dir}/f")? {
+    Some(info) => print("{info.size} {info.is_file}")
+    None => print("missing")
+  }
+  system.remove_all(dir)?
+  u := net.udp_bind_local(0)?
+  u.send_to("127.0.0.1", u.port(), "dgram".bytes())?
+  match u.receive(5000)? {
+    Some(d) => print(d.data.text() ?? "?")
+    None => print("nothing")
+  }
+}
+
+fn main() !Error {
+  run_system()?
+  run_wasm()?
+  server := net.websocket_listen_local(0)?
+  port := server.port()
+  t := spawn echo(own server)
+  ws := net.websocket("ws://127.0.0.1:{port}/")?
+  ws.send("hi")?
+  match ws.receive(5000)? {
+    Text(s) => print(s)
+    _ => print("?")
+  }
+  ws.close()?
+  key := crypto.random(32)?
+  sealed := crypto.seal(key, "secret".bytes(), "ctx".bytes())?
+  print(crypto.open(key, sealed, "ctx".bytes())?.text() ?? "bad")
+  k := crypto.generate_signing_key()?
+  print(crypto.verify(k.public, "m".bytes(), crypto.sign(k.private, "m".bytes())?))
+  print(crypto.digest(crypto.Sha256, "abc".bytes())?[0])
+  z := compress.compress(compress.Gzip, "keel keel keel keel".bytes(), 6)?
+  print(compress.decompress(compress.Gzip, z, 1000)?.text() ?? "bad")
+}

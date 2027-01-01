@@ -12,10 +12,14 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      # Tests open many GPU devices at once, and the Vulkan loader can segfault while
+      # several of them attach debug labels.
+      WGPU_DEBUG: "0"
     steps:
       - uses: actions/checkout@v4
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev libasound2-dev libx11-dev libxkbcommon-dev libwayland-dev
+        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev libasound2-dev libx11-dev libxkbcommon-dev libwayland-dev libudev-dev mesa-vulkan-drivers gdb
       - if: runner.os == 'Windows'
         uses: msys2/setup-msys2@v2
         id: msys2
@@ -27,15 +31,48 @@ jobs:
         run: |
           "${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin" >> $env:GITHUB_PATH
           "KEEL_CC=${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin\gcc.exe" >> $env:GITHUB_ENV
+      - if: runner.os == 'Windows'
+        run: rustup target add x86_64-pc-windows-gnu
       - name: Test Keel compiler
         working-directory: compiler
-        run: cargo test --release
+        run: cargo test --release --no-fail-fast
       - name: Test Rendrix native engine
+        if: ${{ !cancelled() }}
         working-directory: engine
-        run: cargo test --workspace
-      - if: runner.os == 'Linux'
+        run: cargo test --workspace --no-fail-fast
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: ${{ github.workspace }}/tools/ci/backtrace-on-crash.sh
+          # One at a time: the runners' software GPUs crash, and timing tests starve,
+          # when many tests draw at once.
+          RUST_TEST_THREADS: "1"
+      - if: ${{ !cancelled() && runner.os == 'Linux' }}
         name: Run compiler tests under ASan and UBSan
         working-directory: compiler
         run: cargo test --release --test run
         env:
           KEEL_SANITIZE: 1
+
+  # Phones: the application builds and links. Nothing here runs it on a device or emulator.
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add aarch64-linux-android
+      - name: Build an APK
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          (cd compiler && cargo build --release)
+          compiler/target/release/keel app new "$RUNNER_TEMP/demo"
+          tools/mobile/build-android.sh "$RUNNER_TEMP/demo"
+
+  ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add aarch64-apple-ios-sim aarch64-apple-ios
+      - name: Build for the simulator and for devices
+        run: |
+          (cd compiler && cargo build --release)
+          compiler/target/release/keel app new "$RUNNER_TEMP/demo"
+          tools/mobile/build-ios.sh "$RUNNER_TEMP/demo" sim
+          tools/mobile/build-ios.sh "$RUNNER_TEMP/demo" device

@@ -64,6 +64,71 @@ fn uniform(mut node Json, name Str, number f64) {
   node.set("shaders", own result)
 }
 
+// The showcase's view is data (content.kl): turn it into typed nodes.
+fn build(data Json) frontend.Node {
+  if value := data.get("text") { return frontend.text(value.text().or("")) }
+  node := frontend.element(data.get("tag").or(Text("div")).text().or("div"))
+  if key := data.get("key") { node.key(key.text().or("")) }
+  if attrs := data.get("attrs") {
+    for i in 0..attrs.len() {
+      pair := attrs.at(i).unwrap()
+      node.attr(pair.at(0).unwrap().text().or(""), pair.at(1).unwrap().text().or(""))
+    }
+  }
+  if listeners := data.get("on") {
+    for i in 0..listeners.len() {
+      listener := listeners.at(i).unwrap()
+      node.on_flags(listener.get("kind").unwrap().text().or(""), u32(listener.get("handler").unwrap().int().or(0)), u32(listener.get("flags").or(Num(0.0)).int().or(0)))
+    }
+  }
+  if html := data.get("html") { node.html(html.text().or("")) }
+  if shaders := data.get("shaders") {
+    for i in 0..shaders.len() { node.shader(build_shader(shaders.at(i).unwrap())) }
+  }
+  if drawing := data.get("drawing") { node.drawing(build_drawing(drawing)) }
+  if scene := data.get("scene") { node.scene_json(json.encode(scene)) }
+  if kids := data.get("kids") {
+    for i in 0..kids.len() { node.child(build(kids.at(i).unwrap())) }
+  }
+  node
+}
+
+fn build_shader(data Json) frontend.Shader {
+  shader := match data.get("preset") {
+    Some(name) => frontend.preset(name.text().or(""))
+    None => frontend.wgsl(data.get("code").or(Text("")).text().or(""))
+  }
+  if uniforms := data.get("uniforms") {
+    for i in 0..uniforms.len() {
+      pair := uniforms.at(i).unwrap()
+      name := pair.at(0).unwrap().text().or("")
+      value := pair.at(1).unwrap()
+      match value {
+        Text(css) => shader.color(name, css)
+        Arr(items) => {
+          values := Vec<f64>.new()
+          for item in items { values.push(item.num().or(0.0)) }
+          shader.vec(name, values)
+        }
+        _ => shader.num(name, value.num().or(0.0))
+      }
+    }
+  }
+  if blur := data.get("backdrop_blur") { shader.blur(blur.num().or(0.0)) }
+  if margin := data.get("margin") { shader.margin(margin.num().or(0.0)) }
+  shader
+}
+
+fn build_drawing(data Json) frontend.Canvas2d {
+  words := data.get("words").or(json.arr())
+  strings := data.get("strings").or(json.arr())
+  values := Vec<f64>.new()
+  for i in 0..words.len() { values.push(words.at(i).unwrap().num().or(0.0)) }
+  texts := Vec<Str>.new()
+  for i in 0..strings.len() { texts.push(strings.at(i).unwrap().text().or("")) }
+  frontend.canvas_stream(values, texts, false)
+}
+
 fn scene(env i64) Json !Error {
   data := match env {
     1 => content.scene_cyber()
@@ -136,7 +201,7 @@ fn main() !Error {
   while true {
     match win.step()? {
       Quit => break
-      Draw => win.commit(json.encode(render(tree, state)?))?
+      Draw => win.show(build(render(tree, state)?))?
       Event(ev) => {
         if ev.handler >= 1 && ev.handler <= 4 { state.env = ev.handler - 1 }
         if ev.handler == 5 { state.refract = ev.value.float().or(state.refract) }
@@ -146,9 +211,7 @@ fn main() !Error {
         if ev.handler == 9 {
           hits := win.pick("#hero-scene", ev.x, ev.y)?
           if hits.len() > 0 {
-            hit := hits.at(0).unwrap()
-            name := hit.get("name").unwrap().text().or("mesh")
-            state.pick = "Hit: {name}"
+            state.pick = "Hit: {hits[0].name}"
           } else { state.pick = "Missed — click any 3D mesh to raycast" }
         }
         if ev.handler == 10 {
@@ -156,13 +219,9 @@ fn main() !Error {
           state.forward = !state.forward
         }
         if ev.handler == 11 && state.initial {
-          errs := win.errors()?
-          adapter := win.gpu_adapter()?
-          state.backend = match adapter.get("backend") {
-            Some(v) => v.text().or("unavailable").upper()
-            None => "unavailable"
-          }
-          state.status = if errs.len() == 0 && state.backend != "unavailable" { "ready · {state.backend} · 0 errors" } else { "renderer: {errs.len()} errors · {state.backend}" }
+          errs := win.errors()
+          state.backend = frontend.gpu_adapter("backend").upper()
+          state.status = if errs.len() == 0 && state.backend.len() > 0 { "ready · {state.backend} · 0 errors" } else { "renderer: {errs.len()} errors · {state.backend}" }
           state.initial = false
           initial_motion(win)?
         }

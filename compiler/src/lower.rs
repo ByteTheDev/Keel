@@ -245,6 +245,8 @@ impl<'a> Lo<'a> {
                 self.uses_db = true;
                 "KDb".into()
             }
+            // A generation-checked id: releasing a stale one is a no-op in the library.
+            Ty::Opaque(Opq::Native(..)) => "int64_t".into(),
             Ty::Fn(ft) => {
                 if let Some(n) = self.cnames.get(t) {
                     return n.clone();
@@ -407,6 +409,10 @@ impl<'a> Lo<'a> {
             Ty::Opaque(Opq::Conn) => format!("k_conn_drop({});", lv),
             Ty::Opaque(Opq::Listener) => format!("k_listener_drop({});", lv),
             Ty::Opaque(Opq::Db) => format!("k_db_drop({});", lv),
+            Ty::Opaque(Opq::Native(_, drop)) => {
+                let f = self.native_drop(drop);
+                format!("if ({lv}) {{ {f}({lv}); {lv} = 0; }}")
+            }
             _ => format!("{}(&{});", self.glue_name(G_DROP, t), lv),
         })
     }
@@ -826,6 +832,16 @@ impl<'a> Lo<'a> {
         n
     }
 
+    /// C name of the function that releases a native resource handle.
+    fn native_drop(&mut self, symbol: &'static str) -> String {
+        let name = format!("kxd_{symbol}");
+        let proto = format!("extern void {name}(int64_t) K_SYM({});", c_str_lit(symbol.as_bytes()));
+        if !self.protos.contains(&proto) {
+            self.protos.push(proto);
+        }
+        name
+    }
+
     fn extern_c(&mut self, fid: FnId) -> String {
         if let Some(n) = self.externs.get(&fid) {
             return n.clone();
@@ -1223,7 +1239,7 @@ impl<'l, 'a> Fx<'l, 'a> {
         let c = self.cty(t);
         match t {
             Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Unit | Ty::Never | Ty::Err => "0".into(),
-            Ty::Ptr | Ty::Fn(_) | Ty::Vec(_) | Ty::Map(..) | Ty::Set(_) | Ty::Lock(_) | Ty::Chan(_) | Ty::Tx(_) | Ty::Task(_) | Ty::Opaque(Opq::Db) => format!("({})0", c),
+            Ty::Ptr | Ty::Fn(_) | Ty::Vec(_) | Ty::Map(..) | Ty::Set(_) | Ty::Lock(_) | Ty::Chan(_) | Ty::Tx(_) | Ty::Task(_) | Ty::Opaque(Opq::Db | Opq::Native(..)) => format!("({})0", c),
             _ => format!("({}){{0}}", c),
         }
     }
