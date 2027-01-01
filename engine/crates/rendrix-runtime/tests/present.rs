@@ -184,21 +184,30 @@ fn a_slow_display_does_not_hold_the_page_up() {
 
 #[test]
 fn motion_goes_on_while_the_page_is_busy_and_never_backwards() {
-    let css = "@keyframes m{to{transform:translateX(150px)}} div{width:10px;height:120px;background:#000;animation:m 1.5s linear infinite}";
+    // Travel at 100px/s, then hold the end position beyond the wait timeout.
+    // A slow display must not wrap the animation back to the start.
+    let css = "@keyframes m{12.5%,to{transform:translateX(150px)}} div{width:10px;height:120px;background:#000;animation:m 12s linear forwards}";
     let Some(mut p) = page(css, "<div></div>", true) else { return };
     let left = |p: &Page| p.shown().chunks(4).take(SIZE.0 as usize).position(|c| c[0] < 40).unwrap() as i32;
     p.frame();
     p.presenter.wait();
     let first = left(&p);
-    // As a long script would: nothing is submitted for a while.
-    std::thread::sleep(Duration::from_millis(400));
+    // Submit nothing, as during a long script. Check progress on new frames
+    // without assuming how many refreshes fit into a fixed wall-clock window.
+    let mut checked = 0;
+    until("five autonomous frames and 20px of motion", || {
+        let advanced = p.presenter.stats().advanced;
+        if advanced < 5 || advanced == checked {
+            return false;
+        }
+        checked = advanced;
+        left(&p) >= first + 20
+    });
     p.presenter.pause(true);
-    let stats = p.presenter.stats();
-    assert!(stats.advanced >= 5, "{stats:?}");
     std::thread::sleep(Duration::from_millis(50));
     let later = left(&p);
     assert!(later >= first + 20, "moved from {first} to {later}");
-    // A frame begun before what is on screen now must not jump back.
+    // Once paused, the presenter must leave the screen alone.
     let count = p.screen.presented.load(SeqCst);
     std::thread::sleep(Duration::from_millis(50));
     assert_eq!(p.screen.presented.load(SeqCst), count, "a paused presenter leaves the screen alone");
