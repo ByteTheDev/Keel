@@ -1,0 +1,171 @@
+// Fjord in Keel: the frames are drawn off the screen with the GPU part of `frontend`.
+// Run it in the folder that holds `shaders`, with KEEL_UI_SCRIPT naming an empty script (`[]`)
+// so that no window opens.
+//
+//   fjord bench WIDTH HEIGHT FRAMES BATCH        time frames, a wait after every BATCH
+//   fjord film WIDTH HEIGHT FIRST COUNT FPS      write raw RGBA frames to standard output
+
+hdr := "rgba16float"
+screen := "rgba8unorm"
+
+struct Pass { pipeline frontend.GpuPipeline, inputs frontend.GpuBindGroup, width i64, height i64 }
+
+struct Studio {
+  device frontend.GpuDevice,
+  frame frontend.GpuBuffer,
+  params frontend.GpuBuffer,
+  fence frontend.GpuBuffer,
+  pixels frontend.GpuBuffer,
+  film frontend.GpuTexture,
+  passes Vec<Pass>,
+  width i64,
+  height i64,
+}
+
+// The world module draws with a fragment entry; the same call as a kernel lets both programs compute alike.
+fn world_kernel() Str {
+  `
+@group(0) @binding(4) var world_out: texture_storage_2d<rgba16float, write>;
+@compute @workgroup_size(8, 8)
+fn world(@builtin(global_invocation_id) id: vec3u) {
+  let px = vec2f(id.xy) + 0.5;
+  textureStore(world_out, vec2i(id.xy), clamp(shade(px / frame.resolution, px), vec4f(0.0), vec4f(1.0)));
+}
+`
+}
+
+// `reading` makes room to copy the finished frame back.
+fn open(width i64, height i64, reading bool) Studio !Error +io +fs {
+  device := frontend.gpu_device()?
+  world := device.shader(fs.read("shaders/world.gen.wgsl")? + world_kernel())?
+  lens := device.shader(fs.read("shaders/lens.wgsl")?)?
+  uniform := frontend.usage_uniform | frontend.usage_copy_dst
+  frame := device.buffer(32, uniform)?
+  params := device.buffer(160, uniform)?
+  fence := device.buffer(4, frontend.usage_copy_src | frontend.usage_copy_dst)?
+  pixels := device.buffer(if reading { stride(width) * height } else { 4 }, frontend.usage_copy_src | frontend.usage_copy_dst)?
+  both := frontend.usage_texture_binding | frontend.usage_storage_binding
+  w := width / 4
+  h := height / 4
+  scene := device.texture(width, height, hdr, both)?
+  glow := device.texture(w, h, hdr, both)?
+  spare := device.texture(w, h, hdr, both)?
+  film := device.texture(width, height, screen, frontend.usage_storage_binding | frontend.usage_texture_copy_src)?
+  passes := Vec<Pass>.new()
+
+  draw_world := device.compute_pipeline(world, "world")?
+  a := draw_world.bindings(0)?
+  a.buffer(0, frame)?
+  a.buffer(1, params)?
+  a.texture(4, scene)?
+  passes.push(Pass{pipeline: draw_world, inputs: device.bind_group(a)?, width: width, height: height})
+
+  bright := device.compute_pipeline(lens, "bright")?
+  b := bright.bindings(0)?
+  b.texture(2, scene)?
+  b.texture(4, glow)?
+  passes.push(Pass{pipeline: bright, inputs: device.bind_group(b)?, width: w, height: h})
+
+  blur_x := device.compute_pipeline(lens, "blur_x")?
+  c := blur_x.bindings(0)?
+  c.buffer(0, frame)?
+  c.texture(2, glow)?
+  c.texture(4, spare)?
+  passes.push(Pass{pipeline: blur_x, inputs: device.bind_group(c)?, width: w, height: h})
+
+  blur_y := device.compute_pipeline(lens, "blur_y")?
+  d := blur_y.bindings(0)?
+  d.buffer(0, frame)?
+  d.texture(2, spare)?
+  d.texture(4, glow)?
+  passes.push(Pass{pipeline: blur_y, inputs: device.bind_group(d)?, width: w, height: h})
+
+  develop := device.compute_pipeline(lens, "develop")?
+  e := develop.bindings(0)?
+  e.buffer(0, frame)?
+  e.buffer(1, params)?
+  e.texture(2, scene)?
+  e.texture(3, glow)?
+  e.texture(5, film)?
+  passes.push(Pass{pipeline: develop, inputs: device.bind_group(e)?, width: width, height: height})
+
+  Studio{device: device, frame: frame, params: params, fence: fence, pixels: pixels, film: film, passes: passes, width: width, height: height}
+}
+
+// Rows of a texture copy are padded to 256 bytes.
+fn stride(width i64) i64 { (width * 4 + 255) / 256 * 256 }
+
+fn Studio.draw(self, t f64, wait bool) !Error +io {
+  self.device.write(self.frame, 0, camera.frame_bytes(t, self.width, self.height))?
+  self.device.write(self.params, 0, camera.params_bytes(t))?
+  for i in 0..self.passes.len() {
+    view p in self.passes[i] {
+      self.device.dispatch(p.pipeline, p.inputs, (p.width + 7) / 8, (p.height + 7) / 8, 1)?
+    }
+  }
+  if wait {
+    done := Vec<u8>.fill(4, 0)
+    self.device.read(self.fence, 0, mut done)?
+  }
+}
+
+fn number(args Vec<Str>, i i64, other i64) i64 {
+  if i >= args.len() { return other }
+  args[i].int().or(other)
+}
+
+fn bench(args Vec<Str>, started i64) !Error +io +fs +time {
+  count := number(args, 4, 60)
+  batch := number(args, 5, 1)
+  s := open(number(args, 2, 1920), number(args, 3, 804), false)?
+  s.draw(0.0, true)?
+  first := time.mono() - started
+  for i in 0..8 { s.draw(f64(i) * 3.0, true)? }
+  print("first {first}")
+  io.flush()
+  hold()
+  times := Vec<i64>.new()
+  all := time.mono()
+  for i in 0..count {
+    one := time.mono()
+    s.draw(f64(i) * camera.loop_seconds / f64(count), (i + 1) % batch == 0 || i + 1 == count)?
+    times.push(time.mono() - one)
+  }
+  total := time.mono() - all
+  print("total {total}")
+  io.write("frames")
+  for n in times { io.write(" {n}") }
+  print("")
+  io.flush()
+  hold()
+}
+
+fn film(args Vec<Str>) !Error +io +fs {
+  width := number(args, 2, 1920)
+  height := number(args, 3, 804)
+  s := open(width, height, true)?
+  row := stride(width)
+  raw := Vec<u8>.fill(row * height, 0)
+  for i in 0..number(args, 5, 1) {
+    s.draw(f64(number(args, 4, 0) + i) / f64(number(args, 6, 30)), false)?
+    s.device.copy_texture_to_buffer(s.film, s.pixels, width, height, row)?
+    s.device.read(s.pixels, 0, mut raw)?
+    if row != width * 4 { return Err(Invalid("film widths must be a multiple of 64")) }
+    fs.write_bytes("/dev/stdout", raw)?
+  }
+}
+
+fn main() !Error {
+  started := time.mono()
+  args := os.args()
+  win := frontend.window("Fjord", "", 64, 64)?
+  mode := if args.len() > 1 { args[1] } else { "" }
+  if mode == "bench" { bench(args, started)? }
+  if mode == "film" { film(args)? }
+  win.close()?
+}
+
+// Waits for the benchmark to take its readings.
+fn hold() +io {
+  if io.read_line() == None { return }
+}

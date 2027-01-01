@@ -1,0 +1,43 @@
+/// The few Metal calls the scene needs, declared for Blood's Objective-C bridge.
+namespace fjord
+
+/// An Objective-C object. The program keeps every one it makes until it exits, except the
+/// command buffers, which belong to the autorelease pool of their frame.
+@derive(Copy)
+@repr(transparent) pub struct Obj { priv raw: u64 }
+
+@repr(C) @derive(Copy)
+pub struct Size { width: u64, height: u64, depth: u64 }
+
+@repr(C) @derive(Copy)
+pub struct Region { x: u64, y: u64, z: u64, width: u64, height: u64, depth: u64 }
+
+pub extern service Metal {
+    fn device() -> Obj = "MTLCreateSystemDefaultDevice"
+    @objc_class("NSString") fn string_class() -> objc.ObjcClass
+    @objc_class("MTLCompileOptions") fn options_class() -> objc.ObjcClass
+    @objc_class("MTLTextureDescriptor") fn descriptor_class() -> objc.ObjcClass
+    @objc("new") fn new(c: objc.ObjcClass) -> Obj
+    @objc("stringWithUTF8String:") fn string(c: objc.ObjcClass, text: std.ffi.CStr) -> Obj
+    @objc("localizedDescription") fn explain(error: Obj) -> Obj
+    @objc("UTF8String") fn utf8(text: Obj) -> std.ffi.CStr
+    @objc("setMathMode:") fn set_math_mode(options: Obj, mode: i64)
+    @objc("newCommandQueue") fn queue(device: Obj) -> Obj
+    @objc("newLibraryWithSource:options:error:") fn library(device: Obj, source: Obj, options: Obj, mut error: Option<Obj>) -> Option<Obj>
+    @objc("newFunctionWithName:") fn function(library: Obj, name: Obj) -> Obj
+    @objc("newComputePipelineStateWithFunction:error:") fn pipeline(device: Obj, function: Obj, mut error: Option<Obj>) -> Option<Obj>
+    @objc("texture2DDescriptorWithPixelFormat:width:height:mipmapped:") fn describe(c: objc.ObjcClass, format: u64, width: u64, height: u64, mipmapped: bool) -> Obj
+    @objc("setUsage:") fn set_usage(descriptor: Obj, usage: u64)
+    @objc("setStorageMode:") fn set_storage(descriptor: Obj, mode: u64)
+    @objc("newTextureWithDescriptor:") fn texture(device: Obj, descriptor: Obj) -> Obj
+    @objc("getBytes:bytesPerRow:fromRegion:mipmapLevel:") fn read_pixels(texture: Obj, @ptr mut out: [u8], row: u64, move area: Region, level: u64)
+    @objc("commandBuffer") fn commands(queue: Obj) -> Obj
+    @objc("computeCommandEncoder") fn encoder(commands: Obj) -> Obj
+    @objc("setComputePipelineState:") fn use_pipeline(encoder: Obj, pipeline: Obj)
+    @objc("setBytes:length:atIndex:") fn set_bytes(encoder: Obj, @ptr data: [f32], length: u64, index: u64)
+    @objc("setTexture:atIndex:") fn set_texture(encoder: Obj, texture: Obj, index: u64)
+    @objc("dispatchThreadgroups:threadsPerThreadgroup:") fn dispatch(encoder: Obj, move groups: Size, move each: Size)
+    @objc("endEncoding") fn end(encoder: Obj)
+    @objc("commit") fn commit(commands: Obj)
+    @objc("waitUntilCompleted") fn wait(commands: Obj)
+}
