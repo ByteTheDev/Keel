@@ -1,0 +1,182 @@
+/// Fjord in Blood: the world shader goes through Blood's own WGSL-to-Metal compiler, and the
+/// frames are drawn off the screen. Run it in the folder that holds `shaders`.
+///
+///   fjord wgsl                                        print the assembled WGSL for the Keel program
+///   fjord bench WIDTH HEIGHT FRAMES BATCH MATH         time frames, a wait after every BATCH
+///   fjord film WIDTH HEIGHT FIRST COUNT FPS MATH       write raw RGBA frames to standard output
+namespace fjord
+
+const WORLD: str = "shaders/world.wgsl"
+const LENS: str = "shaders/lens.metal"
+
+/// What Metal said when it refused a shader.
+struct Refused { why: str }
+
+const HDR: u64 = 115
+const SCREEN: u64 = 70
+
+@derive(Copy)
+struct Studio {
+    device: Obj, queue: Obj, world: Obj, bright: Obj, blur_x: Obj, blur_y: Obj, develop: Obj
+    scene: Obj, glow: Obj, spare: Obj, film: Obj, width: u64, height: u64
+}
+
+fn ns(text: str) -> Obj needs { Metal } {
+    provide { std.mem.Arena } {
+        let c = try { std.ffi.CStr.from_str(text)? } catch { _ => c"" }
+        Metal.string(Metal.string_class(), c)
+    }
+}
+
+fn reason(error: Option<Obj>) -> str needs { Metal } {
+    let .Some(e) = error else { return "no reason given" }
+    Metal.utf8(Metal.explain(e)).to_str() ?? "unreadable"
+}
+
+fn kernel(device: Obj, library: Obj, name: str) -> Obj needs { Metal } fails { Refused } {
+    let error: Option<Obj> = .None
+    let .Some(p) = Metal.pipeline(device, Metal.function(library, ns(name)), mut error) else { fail Refused { why: reason(error) } }
+    p
+}
+
+fn library(device: Obj, source: str, math: i64) -> Obj needs { Metal } fails { Refused } {
+    let options = Metal.new(Metal.options_class())
+    Metal.set_math_mode(options, math)
+    let error: Option<Obj> = .None
+    let .Some(lib) = Metal.library(device, ns(source), options, mut error) else { fail Refused { why: reason(error) } }
+    lib
+}
+
+fn picture(device: Obj, format: u64, width: u64, height: u64, shared: bool) -> Obj needs { Metal } {
+    let d = Metal.describe(Metal.descriptor_class(), format, width, height, false)
+    Metal.set_usage(d, 3)
+    Metal.set_storage(d, if shared { 0 } else { 2 })
+    Metal.texture(device, d)
+}
+
+/// Blood emits a fragment entry; the same call as a kernel lets both programs compute alike.
+fn world_metal() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, shader.Error } {
+    let sh = shader.load_source("fjord", std.sys.Fs.read_text(WORLD)?)?
+    let msl = sh.msl()?
+    let from = msl.find("fragment float4 shader_fs(") ?? 0
+    let to = msl.find("fragment float4 shader_fs_pm(") ?? 0
+    let entry = msl[from..to].clone()
+    entry = entry.replace("fragment float4 shader_fs(float4 pos [[position]]", "kernel void world(uint2 id [[thread_position_in_grid]], texture2d<float, access::write> target [[texture(2)]]")
+    entry = entry.replace(") {\n", ") {\n  float4 pos = float4(float2(id) + 0.5f, 0.0f, 1.0f);\n")
+    entry = entry.replace("return clamp(", "target.write(clamp(")
+    entry = entry.replace("float4(1.0f));", "float4(1.0f)), id);")
+    "$msl\n$entry"
+}
+
+fn open(width: u64, height: u64, math: i64) -> Studio needs { Metal, std.sys.Fs } fails { std.sys.IoError, std.Malformed, shader.Error, Refused } {
+    let device = Metal.device()
+    let world = library(device, world_metal()?, math)?
+    let lens = library(device, std.sys.Fs.read_text(LENS)?, math)?
+    Studio {
+        device
+        queue: Metal.queue(device)
+        world: kernel(device, world, "world")?
+        bright: kernel(device, lens, "bright")?
+        blur_x: kernel(device, lens, "blur_x")?
+        blur_y: kernel(device, lens, "blur_y")?
+        develop: kernel(device, lens, "develop")?
+        scene: picture(device, HDR, width, height, false)
+        glow: picture(device, HDR, width / 4, height / 4, false)
+        spare: picture(device, HDR, width / 4, height / 4, false)
+        film: picture(device, SCREEN, width, height, true)
+        width
+        height
+    }
+}
+
+fn pass(commands: Obj, pipeline: Obj, src: Obj, glow: Obj, out: Obj, width: u64, height: u64, frame: [f32], params: [f32]) needs { Metal } {
+    let e = Metal.encoder(commands)
+    Metal.use_pipeline(e, pipeline)
+    Metal.set_bytes(e, frame, 32, 0)
+    Metal.set_bytes(e, params, 160, 1)
+    Metal.set_texture(e, src, 0)
+    Metal.set_texture(e, glow, 1)
+    Metal.set_texture(e, out, 2)
+    Metal.dispatch(e, Size { width: (width + 7) / 8, height: (height + 7) / 8, depth: 1 }, Size { width: 8, height: 8, depth: 1 })
+    Metal.end(e)
+}
+
+fn draw(s: Studio, t: f64, wait: bool, mut frame: Vec<f32>, mut params: Vec<f32>) needs { Metal, objc.AutoreleasePool } {
+    uniforms(t, s.width, s.height, mut frame, mut params)
+    objc.with_autorelease_pool() {
+        let c = Metal.commands(s.queue)
+        let w = s.width / 4
+        let h = s.height / 4
+        pass(c, s.world, s.glow, s.glow, s.scene, s.width, s.height, frame, params)
+        pass(c, s.bright, s.scene, s.scene, s.glow, w, h, frame, params)
+        pass(c, s.blur_x, s.glow, s.glow, s.spare, w, h, frame, params)
+        pass(c, s.blur_y, s.spare, s.spare, s.glow, w, h, frame, params)
+        pass(c, s.develop, s.scene, s.glow, s.film, s.width, s.height, frame, params)
+        Metal.commit(c)
+        if wait { Metal.wait(c) }
+    }
+}
+
+fn number(args: Vec<str>, i: u64, other: u64) -> u64 {
+    let .Some(text) = args.get_cloned(i) else { return other }
+    std.num.parse_u64(text) ?? other
+}
+
+fn pause() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let line = std.bytes.Bytes.new()
+    let _ = std.sys.Stdio.read_in(mut line)?
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, shader.Error, Refused } {
+    provide { std.sys.Host, Metal, objc.Runtime, objc.DarwinAutoreleasePool } {
+        let started = std.time.Timer.start()
+        let args = std.os.args()
+        let mode = args.get_cloned(0).unwrap_or("")
+        if mode == "wgsl" {
+            let sh = shader.load_source("fjord", std.sys.Fs.read_text(WORLD)?)?
+            std.sys.Stdio.write_out(sh.wgsl())?
+            return 0
+        }
+        let width = number(args, 1, 1920)
+        let height = number(args, 2, 1080)
+        let frame: Vec<f32> = []
+        let params: Vec<f32> = []
+        if mode == "bench" {
+            let count = number(args, 3, 60)
+            let batch = number(args, 4, 1)
+            let s = open(width, height, number(args, 5, 0).to_i64())?
+            draw(s, 0.0, true, mut frame, mut params)
+            let first = started.elapsed_ns()
+            for i in 0..8 { draw(s, i.to_f64() * 3.0, true, mut frame, mut params) }
+            std.sys.Stdio.write_out("first ${first}\n")?
+            pause()?
+            let times: Vec<u64> = []
+            let all = std.time.Timer.start()
+            for i in 0..count {
+                let one = std.time.Timer.start()
+                draw(s, i.to_f64() * LOOP / count.to_f64(), (i + 1) % batch == 0 || i + 1 == count, mut frame, mut params)
+                times.push(one.elapsed_ns())
+            }
+            let total = all.elapsed_ns()
+            let out = "total $total\nframes"
+            for n in times { out.push(" $n") }
+            out.push("\n")
+            std.sys.Stdio.write_out(out)?
+            pause()?
+            return 0
+        }
+        if mode == "film" {
+            let s = open(width, height, number(args, 6, 0).to_i64())?
+            let pixels: Vec<u8> = Vec.filled(width * height * 4, 0)
+            for i in 0..number(args, 4, 1) {
+                let t = (number(args, 3, 0) + i).to_f64() / number(args, 5, 30).to_f64()
+                draw(s, t, true, mut frame, mut params)
+                Metal.read_pixels(s.film, mut pixels, width * 4, Region { x: 0, y: 0, z: 0, width, height, depth: 1 }, 0)
+                std.sys.Stdio.write_out(pixels)?
+            }
+            return 0
+        }
+        std.sys.Stdio.eprintln("usage: fjord wgsl | bench W H FRAMES BATCH MATH | film W H FIRST COUNT FPS MATH")
+        2
+    }
+}
