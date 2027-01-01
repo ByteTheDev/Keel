@@ -243,6 +243,11 @@ dev.read(data, 0, mut out)?                       // or read_async, then ready /
   and `configure_canvas` / `canvas_texture` to draw into a `<canvas>` of the page.
   `render` is for a pipeline without bindings; `render_with(pipeline, bind_group, target, ...)`
   gives the draw its uniforms and textures.
+- Batching: from `dev.begin_batch()` to `dev.submit_batch()`, dispatches, draws and copies are
+  recorded and then submitted together, which costs less CPU time and memory than one submission
+  each. Their errors are `submit_batch`'s, and one bad command drops the whole submission. Order is
+  unchanged: a write, a read, a canvas call or a dropped GPU object submits what is recorded first,
+  so keep objects made for a pass alive until `submit_batch`.
 - Loss and recovery: `dev.alive()` turns false when the device is lost. The engine makes a new one
   and raises a `gpu` event with `data` "restored"; create your objects again.
 - `gpu_adapter(key)` and `win.stat("gpu.memory.bytes")` report on the adapter and live resources.
