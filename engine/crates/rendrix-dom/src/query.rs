@@ -141,7 +141,22 @@ impl Document {
     }
 
     pub fn get_element_by_id(&self, id: &str) -> Option<NodeId> {
-        self.walk(self.root()).find(|n| self.element(*n).is_some_and(|e| e.id.as_deref() == Some(id)))
+        if let Some(index) = self.id_index.get() {
+            return index.get(id).copied();
+        }
+        if !self.searched_id.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            return self.walk(self.root()).find(|n| self.element(*n).is_some_and(|e| e.id.as_deref() == Some(id)));
+        }
+        let index = self.id_index.get_or_init(|| {
+            let mut index = std::collections::HashMap::new();
+            for node in self.walk(self.root()) {
+                if let Some(key) = self.element(node).and_then(|e| e.id.as_ref()) {
+                    index.entry(key.clone()).or_insert(node);
+                }
+            }
+            index
+        });
+        index.get(id).copied()
     }
 
     pub fn get_elements_by_tag_name(&self, root: NodeId, tag: &str) -> Vec<NodeId> {
@@ -189,6 +204,32 @@ mod tests {
                <button disabled>x</button><input type="checkbox" checked></div>"#,
         );
         d
+    }
+
+    #[test]
+    fn id_index_tracks_duplicates_moves_and_attribute_changes() {
+        let mut d = doc();
+        let body = d.body().unwrap();
+        let first = d.get_element_by_id("app").unwrap();
+        let other = d.create_element("section");
+        d.set_attr(other, "id", "app");
+        d.append_child(body, other).unwrap();
+        let check = |doc: &Document, expected| {
+            for _ in 0..3 {
+                assert_eq!(doc.get_element_by_id("app"), expected);
+            }
+        };
+        check(&d, Some(first));
+        d.insert_before(body, other, Some(first)).unwrap();
+        check(&d, Some(other));
+        d.remove_attr(other, "ID");
+        check(&d, Some(first));
+        d.set_attr(first, "id", "changed");
+        check(&d, None);
+        d.element_mut(other).unwrap().id = Some("app".into());
+        check(&d, Some(other));
+        d.remove(other);
+        check(&d, None);
     }
 
     #[test]

@@ -176,7 +176,14 @@ impl ShapedText {
     }
 }
 
+struct Measurement {
+    content: u64,
+    width: Option<u32>,
+    size: (f32, f32),
+}
+
 pub struct TextSystem {
+    last_measurement: Option<Measurement>,
     /// Private: every consumer goes through `ensure_loaded` so the background DB load
     /// cannot be bypassed. Same-crate tests use the `fonts()` accessor.
     fonts: FontSystem,
@@ -322,7 +329,7 @@ impl TextSystem {
         FONT_DB_LOAD_NANOS.with(|c| c.set(start.elapsed().as_nanos() as u64));
         let fonts = FontSystem::new_with_locale_and_db("en-US".to_string(), db);
         let installed = build_installed(&fonts);
-        TextSystem { fonts, font_state: FontState::Loaded, swash: SwashCache::new(), cache: HashMap::default(), cache_lru: std::collections::VecDeque::new(), templates: rendrix_layout::IdMap::default(), template_lru: std::collections::VecDeque::new(), clock: 0, installed, shape_count: 0, rewrap_count: 0, cache_hits: 0, shape_nanos: 0, rewrap_nanos: 0, font_revision: 1, given: ShapedText::default() }
+        TextSystem { last_measurement: None, fonts, font_state: FontState::Loaded, swash: SwashCache::new(), cache: HashMap::default(), cache_lru: std::collections::VecDeque::new(), templates: rendrix_layout::IdMap::default(), template_lru: std::collections::VecDeque::new(), clock: 0, installed, shape_count: 0, rewrap_count: 0, cache_hits: 0, shape_nanos: 0, rewrap_nanos: 0, font_revision: 1, given: ShapedText::default() }
     }
 
     /// Native: the font database loads on a background thread (disk cache hit or full
@@ -350,6 +357,7 @@ impl TextSystem {
             cache_lru: std::collections::VecDeque::new(),
             templates: rendrix_layout::IdMap::default(),
             template_lru: std::collections::VecDeque::new(),
+            last_measurement: None,
             clock: 0,
             installed: HashSet::new(),
             shape_count: 0,
@@ -382,7 +390,7 @@ impl TextSystem {
         // A placeholder font system: cheap to build (empty database), replaced by
         // `ensure_loaded` before anything can consume it.
         let fonts = FontSystem::new_with_locale_and_db(sys_locale::get_locale().unwrap_or_else(|| "en-US".to_string()), fontdb::Database::new());
-        TextSystem { fonts, font_state: FontState::Loading(rx), swash: SwashCache::new(), cache: HashMap::default(), cache_lru: std::collections::VecDeque::new(), templates: rendrix_layout::IdMap::default(), template_lru: std::collections::VecDeque::new(), clock: 0, installed: HashSet::new(), shape_count: 0, rewrap_count: 0, cache_hits: 0, shape_nanos: 0, rewrap_nanos: 0, font_revision: 1, given: ShapedText::default() }
+        TextSystem { last_measurement: None, fonts, font_state: FontState::Loading(rx), swash: SwashCache::new(), cache: HashMap::default(), cache_lru: std::collections::VecDeque::new(), templates: rendrix_layout::IdMap::default(), template_lru: std::collections::VecDeque::new(), clock: 0, installed: HashSet::new(), shape_count: 0, rewrap_count: 0, cache_hits: 0, shape_nanos: 0, rewrap_nanos: 0, font_revision: 1, given: ShapedText::default() }
     }
 
     /// Block until the background font-DB load (if any) finished and install the result.
@@ -435,6 +443,7 @@ impl TextSystem {
         self.font_state = FontState::Loaded;
         self.fonts = FontSystem::new_with_locale_and_db(seed.locale, seed.db);
         self.installed = seed.installed;
+        self.last_measurement = None;
         self.cache.clear();
         self.cache_lru.clear();
         self.templates.clear();
@@ -445,7 +454,7 @@ impl TextSystem {
     /// A system with the fonts of another one.
     pub fn from_seed(seed: FontSeed) -> TextSystem {
         let fonts = FontSystem::new_with_locale_and_db(seed.locale, seed.db);
-        TextSystem { fonts, font_state: FontState::Loaded, swash: SwashCache::new(), cache: HashMap::default(), cache_lru: std::collections::VecDeque::new(), templates: rendrix_layout::IdMap::default(), template_lru: std::collections::VecDeque::new(), clock: 0, installed: seed.installed, shape_count: 0, rewrap_count: 0, cache_hits: 0, shape_nanos: 0, rewrap_nanos: 0, font_revision: 1, given: ShapedText::default() }
+        TextSystem { last_measurement: None, fonts, font_state: FontState::Loaded, swash: SwashCache::new(), cache: HashMap::default(), cache_lru: std::collections::VecDeque::new(), templates: rendrix_layout::IdMap::default(), template_lru: std::collections::VecDeque::new(), clock: 0, installed: seed.installed, shape_count: 0, rewrap_count: 0, cache_hits: 0, shape_nanos: 0, rewrap_nanos: 0, font_revision: 1, given: ShapedText::default() }
     }
 
     /// Everything `list` needs shaped, so that it can be drawn with another text system. Layout
@@ -511,6 +520,7 @@ impl TextSystem {
             db.push_face_info(alias);
         }
         self.installed = build_installed(&self.fonts);
+        self.last_measurement = None;
         self.cache.clear();
         self.cache_lru.clear();
         self.templates.clear();
@@ -523,6 +533,7 @@ impl TextSystem {
         self.ensure_loaded();
         self.fonts.db_mut().load_font_data(crate::webfont::decode(data));
         self.installed = build_installed(&self.fonts);
+        self.last_measurement = None;
         self.cache.clear();
         self.cache_lru.clear();
         // New binary fonts can change every glyph: old templates are stale.
@@ -1835,6 +1846,27 @@ impl TextMeasurer for TextSystem {
         if content.runs.iter().all(|r| r.text.is_empty() && !r.is_break) {
             return (0.0, 0.0);
         }
+        // Taffy can request the same size in its measure and layout passes.
+        // Use the exact constraint here, before paragraph width quantization.
+        if !self.given.is_empty() {
+            return self.measure_paragraph(content, max_width);
+        }
+        let key = content.key();
+        let width = max_width.map(f32::to_bits);
+        if let Some(last) = &self.last_measurement {
+            if last.content == key && last.width == width {
+                self.cache_hits += 1;
+                return last.size;
+            }
+        }
+        let size = self.measure_paragraph(content, max_width);
+        self.last_measurement = Some(Measurement { content: key, width, size });
+        size
+    }
+}
+
+impl TextSystem {
+    fn measure_paragraph(&mut self, content: &InlineContent, max_width: Option<f32>) -> (f32, f32) {
         // Min-content: the longest unbreakable word, not a glyph. Layout breaks an over-long word
         // (so it does not overflow its box), but that must not shrink intrinsic sizes: auto grid
         // and table columns and fit-content boxes start from min-content.
@@ -1930,6 +1962,10 @@ mod tests {
         let (w_full, h_one) = t.measure(&c, None);
         assert!(w_full > 100.0 && h_one > 10.0 && h_one < 40.0, "single line: {w_full}x{h_one}");
         let (w, h) = t.measure(&c, Some(w_full / 3.0));
+        let clock = t.clock;
+        assert_eq!(t.measure(&c, Some(w_full / 3.0)), (w, h));
+        assert_eq!(t.clock, clock, "repeated measurement should bypass paragraph lookups");
+        assert_eq!(t.measure(&c, None), (w_full, h_one));
         assert!(w <= w_full / 3.0 + 1.0, "wrapped width {w} within limit");
         assert!(h >= h_one * 2.5, "wrapped to several lines: {h} vs {h_one}");
         let (_, h_big) = t.measure(&content("hello world this wraps over several lines", 32.0), None);

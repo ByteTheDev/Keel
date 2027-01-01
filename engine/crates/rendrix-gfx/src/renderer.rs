@@ -1393,7 +1393,14 @@ struct QueuedPass {
     in_use: Vec<u64>,
 }
 
+struct CaptureTarget {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    buffer: wgpu::Buffer,
+}
+
 pub struct Renderer {
+    capture: Option<CaptureTarget>,
     /// The pass being collected. Whatever else uses the frame's encoder has to call `flush_pass`
     /// first, so that commands keep their order and no queued draw samples a texture that has been
     /// drawn over since. `run_effect` is the exception, and says why.
@@ -2043,6 +2050,7 @@ impl Renderer {
             last_layers: 0,
             rendering_layer: false,
             frame: 0,
+            capture: None,
             queued: None,
             layer_cache: Vec::new(),
             no_reuse: false,
@@ -4642,26 +4650,36 @@ impl Renderer {
         if w == 0 || h == 0 {
             return Vec::new();
         }
-        // Defensive clamp (also keeps every row-pitch calculation valid).
-        let (w, h) = (w.max(1), h.max(1));
-        let tex = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("rendrix capture"),
-            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: self.format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
-        let view = tex.create_view(&Default::default());
-        self.render(list, text, &view, size_px, scale);
         let padded = (w * 4).div_ceil(256) * 256;
-        let buf = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("rendrix readback"), size: (padded * h) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+        let bytes = u64::from(padded) * u64::from(h);
+        let target = self.capture.take().filter(|t| {
+            t.texture.width() == w && t.texture.height() == h
+        }).unwrap_or_else(|| {
+            let tex = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("rendrix capture"),
+                size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: self.format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let view = tex.create_view(&Default::default());
+            let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("rendrix readback"),
+                size: bytes,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            CaptureTarget { texture: tex, view, buffer }
+        });
+        self.render(list, text, &target.view, size_px, scale);
+        let buf = &target.buffer;
         let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("rendrix readback") });
         enc.copy_texture_to_buffer(
-            tex.as_image_copy(),
-            wgpu::TexelCopyBufferInfo { buffer: &buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(h) } },
+            target.texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo { buffer: buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(h) } },
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
         self.queue.submit(Some(enc.finish()));
@@ -4687,6 +4705,11 @@ impl Renderer {
         }
         drop(data);
         buf.unmap();
+        // Keep one successfully unmapped target. Bound retained GPU memory
+        // (texture + staging buffer) to roughly 32 MiB even after a huge export.
+        if bytes <= 16 * 1024 * 1024 {
+            self.capture = Some(target);
+        }
         if matches!(self.format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb) {
             for px in out.chunks_exact_mut(4) {
                 px.swap(0, 2);
@@ -7412,7 +7435,10 @@ mod tests {
         assert!(r.render_to_rgba(&l, &mut t, (0, 8), 1.0).is_empty());
         assert!(r.render_to_rgba(&l, &mut t, (8, 0), 1.0).is_empty());
         // A valid capture still works afterwards (the renderer stays usable).
-        assert_eq!(r.render_to_rgba(&l, &mut t, (8, 8), 1.0).len(), 8 * 8 * 4);
+        assert_eq!(r.render_to_rgba(&l, &mut t, (8, 8), 1.0), vec![255; 8 * 8 * 4]);
+        let black = DisplayList::new(8.0, 8.0, Color::from_u8(0, 0, 0, 1.0));
+        assert_eq!(r.render_to_rgba(&black, &mut t, (8, 8), 1.0), [0, 0, 0, 255].repeat(64));
+        assert_eq!(r.render_to_rgba(&l, &mut t, (7, 5), 1.0), vec![255; 7 * 5 * 4]);
     }
 
     // ---- Offscreen compositing layers --------------------------------------------------
