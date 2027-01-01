@@ -1,0 +1,41 @@
+Package {
+    name: "fjord"
+    version: "0.1.0"
+    entry: "fjord.main"
+    deps: [
+        Dep { name: "shader", source: .Blood },
+        Dep { name: "objc", source: .Blood, allow_ffi: true },
+    ]
+    ffi: Ffi {
+        symbols: [
+            "MTLCreateSystemDefaultDevice",
+            "MTLCompileOptions",
+            "MTLTextureDescriptor",
+            "NSString",
+            "new",
+            "stringWithUTF8String:",
+            "localizedDescription",
+            "UTF8String",
+            "setMathMode:",
+            "newCommandQueue",
+            "newLibraryWithSource:options:error:",
+            "newFunctionWithName:",
+            "newComputePipelineStateWithFunction:error:",
+            "texture2DDescriptorWithPixelFormat:width:height:mipmapped:",
+            "setUsage:",
+            "setStorageMode:",
+            "newTextureWithDescriptor:",
+            "getBytes:bytesPerRow:fromRegion:mipmapLevel:",
+            "commandBuffer",
+            "computeCommandEncoder",
+            "setComputePipelineState:",
+            "setBytes:length:atIndex:",
+            "setTexture:atIndex:",
+            "dispatchThreadgroups:threadsPerThreadgroup:",
+            "endEncoding",
+            "commit",
+            "waitUntilCompleted",
+        ]
+        macos: Link { frameworks: ["Metal", "CoreGraphics"] }
+    }
+}

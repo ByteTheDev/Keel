@@ -1,0 +1,20 @@
+test "floats are written as IEEE-754 single precision" {
+  out := Vec<u8>.new()
+  for x in [1.0, -2.5, 0.0, 0.1] { put(mut out, x) }
+  assert out.u32le(0) == 0x3f800000
+  assert out.u32le(4) == 0xc0200000
+  assert out.u32le(8) == 0
+  assert out.u32le(12) == 0x3dcccccd
+}
+
+test "the camera looks along the fjord with square axes" {
+  c := at(3.0)
+  dot := c.right.x * c.upward.x + c.right.y * c.upward.y + c.right.z * c.upward.z
+  assert dot * dot < 0.000000000001
+  assert c.ahead.z < 0.0
+}
+
+test "the uniforms have the sizes the shader expects" {
+  assert frame_bytes(1.0, 640, 268).len() == 32
+  assert params_bytes(1.0).len() == 160
+}
