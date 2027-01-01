@@ -286,7 +286,7 @@ nav .wrap{height:64px}
 <header class="band hero" id="top">
   <div class="wrap">
     <div>
-      <a class="ver" href="https://github.com/ByteTheDev/Keel/releases/latest">Keel v0.2.5 ↗</a>
+      <a class="ver" href="https://github.com/ByteTheDev/Keel/releases/latest">Keel v0.3.0 ↗</a>
       <h1>One language.<br>Backend to<br><em>GPU UI.</em></h1>
       <p class="lead">Keel is a memory-safe native programming language for both backend systems and GPU-accelerated desktop frontends—powered by its internal Rendrix rendering engine with zero JavaScript, zero QuickJS, and zero Chromium. In 30 benchmark tasks, Keel uses about a third fewer tokens than Rust or Go.</p>
       <div class="cta">
@@ -491,7 +491,14 @@ fn main() {
       <img src="screenshots/keel-studio.png" alt="Keel Studio native GPU showcase rendered directly from compiled Keel code" style="width:100%;border-radius:16px;border:1px solid rgba(255,255,255,.14);display:block">
       <figcaption class="small" style="margin-top:12px">Keel Studio (<code>examples/frontend_showcase</code>): ACES PBR 3D, Dual-Kawase Liquid Glass refraction, Holographic/Spotlight/Aurora/Mesh presets, WAAPI <code>spring()</code>, SVG &amp; Canvas 2D—compiled directly from native Keel with <code>0 unsafe items</code>.</figcaption>
     </figure>
-    <div class="cta" style="margin-top:24px">
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:16px;margin:32px 0">
+      <article style="border:1px solid rgba(255,255,255,.15);border-radius:12px;padding:20px"><h3>Rendrix is now Keel</h3><p>The rendering engine is integrated into Keel. Standalone TypeScript, QuickJS and npm distribution are discontinued. Backend and CLI programs do not build, link or load the engine.</p></article>
+      <article style="border:1px solid rgba(255,255,255,.15);border-radius:12px;padding:20px"><h3>Native app workflow</h3><p>Use <code>keel app</code> to create, check, test, run, develop, render, build and package native applications. Start with <code>keel app new my-app</code> and <code>keel app run my-app</code>.</p></article>
+      <article style="border:1px solid rgba(255,255,255,.15);border-radius:12px;padding:20px"><h3>Full-stack tools</h3><p>The standard library includes HTTP(S), WebSockets and UDP, crypto, compression, sandboxed WebAssembly and system APIs for processes, file watching, IPC, logging, updates and machine information. Modules are linked only when used.</p></article>
+      <article style="border:1px solid rgba(255,255,255,.15);border-radius:12px;padding:20px"><h3>More in 0.3</h3><p>Explore rebuilt 3D scenes in the <a href="https://github.com/ByteTheDev/Keel/tree/main/examples/worlds">Worlds example</a>. Everyday helpers cover time, formatting, math and random values, while parsing, string formatting and repeated rendering work have been sped up.</p></article>
+    </div>
+      <p class="small">Native frontend status: macOS is built and tested. Linux, Windows, Android and iOS type-check but have not yet been linked or run. See the native frontend guide for platform details.</p>
+      <div class="cta" style="margin-top:24px">
       <a class="btn red" href="https://github.com/ByteTheDev/Keel/blob/main/docs/apps.md">Native app guide ↗</a>
       <a class="btn ghost" style="color:#fff;border-color:rgba(255,255,255,.2)" href="https://github.com/ByteTheDev/Keel/blob/main/docs/native-frontend.md">Frontend API ↗</a>
     </div>
