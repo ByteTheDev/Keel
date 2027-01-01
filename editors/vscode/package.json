@@ -2,7 +2,7 @@
   "name": "keel-language",
   "displayName": "Keel",
   "description": "Syntax highlighting and file icons for the Keel language (.kl)",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "publisher": "keel",
   "license": "Apache-2.0",
   "repository": {
