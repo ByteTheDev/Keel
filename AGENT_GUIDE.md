@@ -47,7 +47,7 @@ for k in 3 { if k in [0, 2] { print(k) } }
 * Programs are top-level statements (no `main` needed). Functions see only constants (`max := 10`), not script variables.
 * No semicolons; the last expression is the value. `if`/`match` are expressions.
 * `x := e` declares, `x = e` assigns; no redeclaring (E102).
-* Drop empty `()`: `v.len`, `s.trim.lower`, `input.lines`, `os.args[1]`.
+* Drop empty `()`: `v.len`, `s.trim.lower`, `input.lines`, `os.args[1]`, `v.sum`.
 * `int`/`float` = `i64`/`f64`. `fn f(a, b int)`. `P(1, 2)` fills fields in order.
 * `[]`, `{}` (Map) infer types. `[x; n]` repeats. `m[k] += 1` starts at 0.
 * `for i in n` is 0..n. `x in c` is `c.contains(x)`.

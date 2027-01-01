@@ -119,6 +119,43 @@ fn Str.float(self) ?f64 {
 extern "rt" fn Str.bytes(self) Vec<u8>
 extern "rt" fn Str.push(mut self, s Str)
 extern "rt" fn Str.push_byte(mut self, b u8)
+// The text before and after the first sep, as two items; None if sep is absent.
+fn Str.split_once(self, sep Str) ?Vec<Str> {
+  i := self.find(sep)?
+  [self[..i], self[i + sep.len..]]
+}
+// The rest of the string after prefix p; None if it does not start with p.
+fn Str.strip_prefix(self, p Str) ?Str {
+  if !self.starts_with(p) { return None }
+  self[p.len..]
+}
+fn Str.strip_suffix(self, p Str) ?Str {
+  if !self.ends_with(p) { return None }
+  self[..self.len - p.len]
+}
+fn Str.trim_start(self) Str {
+  i := 0
+  while i < self.len && self[i].is_space { i++ }
+  self[i..]
+}
+fn Str.trim_end(self) Str {
+  n := self.len
+  while n > 0 && self[n - 1].is_space { n -= 1 }
+  self[..n]
+}
+// The UTF-8 characters, one string each.
+fn Str.chars(self) Vec<Str> {
+  parts := []
+  start := 0
+  for i in 1..self.len {
+    if (self[i] & 0xc0) != 0x80 {
+      parts.push(self[start..i])
+      start = i
+    }
+  }
+  if self.len > 0 { parts.push(self[start..]) }
+  parts
+}
 
 // ---------------------------------------------------------------- u8
 
@@ -238,6 +275,89 @@ fn Slice<Str>.join(self, sep Str) Str {
   for i, s in self {
     if i > 0 { out.push(sep) }
     out.push(s)
+  }
+  out
+}
+fn Slice<T: Show>.join(self, sep Str) Str {
+  out := ""
+  for i, x in self {
+    if i > 0 { out.push(sep) }
+    out.push("{x}")
+  }
+  out
+}
+fn Slice<i64>.sum(self) i64 {
+  total := 0
+  for x in self { total += x }
+  total
+}
+fn Slice<f64>.sum(self) f64 {
+  total := 0.0
+  for x in self { total += x }
+  total
+}
+// The smallest item (the first of equal ones); None if empty.
+fn Slice<T: Ord>.min(self) ?T {
+  if self.is_empty() { return None }
+  best := 0
+  for i in 1..self.len() {
+    if self[i] < self[best] { best = i }
+  }
+  self[best].copy()
+}
+fn Slice<T: Ord>.max(self) ?T {
+  if self.is_empty() { return None }
+  best := 0
+  for i in 1..self.len() {
+    if self[best] < self[i] { best = i }
+  }
+  self[best].copy()
+}
+// A new Vec of f applied to every item.
+fn Slice<T>.map<U>(self, f fn(T) U) Vec<U> {
+  out := []
+  for x in self { out.push(f(x)) }
+  out
+}
+// A new Vec of the items for which keep is true.
+fn Slice<T>.filter(self, keep fn(T) bool) Vec<T> {
+  out := []
+  for x in self {
+    if keep(x) { out.push(x.copy()) }
+  }
+  out
+}
+// Combines the items left to right, starting from start.
+fn Slice<T>.fold<U>(self, own start U, f fn(U, T) U) U {
+  acc := start
+  for x in self { acc = f(acc, x) }
+  acc
+}
+fn Slice<T>.any(self, f fn(T) bool) bool {
+  for x in self {
+    if f(x) { return true }
+  }
+  false
+}
+fn Slice<T>.all(self, f fn(T) bool) bool {
+  for x in self {
+    if !f(x) { return false }
+  }
+  true
+}
+fn Slice<T>.count(self, f fn(T) bool) i64 {
+  n := 0
+  for x in self {
+    if f(x) { n += 1 }
+  }
+  n
+}
+// The items without repeats, keeping the first of each in order.
+fn Slice<T: Hash>.unique(self) Vec<T> {
+  seen := Set<T>.new()
+  out := []
+  for x in self {
+    if seen.insert(x.copy()) { out.push(x.copy()) }
   }
   out
 }

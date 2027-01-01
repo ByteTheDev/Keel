@@ -12,6 +12,14 @@ extern "rt" fn ln(x f64) f64
 extern "rt" fn exp(x f64) f64
 extern "rt" fn sin(x f64) f64
 extern "rt" fn cos(x f64) f64
+extern "rt" fn tan(x f64) f64
+extern "rt" fn asin(x f64) f64
+extern "rt" fn acos(x f64) f64
+extern "rt" fn atan(x f64) f64
+extern "rt" fn log2(x f64) f64
+extern "rt" fn log10(x f64) f64
+// The angle of the point (x, y) in radians, in -pi..pi.
+extern "rt" fn atan2(y f64, x f64) f64
 
 // String frequencies, most common first. Ties use byte order.
 struct Frequency { count int, value Str }
