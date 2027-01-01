@@ -1421,6 +1421,8 @@ pub struct Renderer {
     tex_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     white_bind: wgpu::BindGroup,
+    /// Textures still to be written: each is a square of the given side, in RGBA.
+    seed: Vec<(wgpu::Texture, u32, [u8; 16])>,
     /// View of the 1x1 white texture, used as a neutral backdrop/mask in layer compositing.
     white_view: wgpu::TextureView,
     atlas: Atlas,
@@ -1635,23 +1637,14 @@ impl Renderer {
             })
         };
         let white = make_tex(1, 1, "rendrix white");
-        queue.write_texture(
-            white.as_image_copy(),
-            &[255, 255, 255, 255],
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4), rows_per_image: Some(1) },
-            wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
-        );
+        // First writes wait for `prime`, so a program that never draws pays for none of these.
+        let mut seed = vec![(white.clone(), 1, [255u8; 16])];
         let white_bind = bind_for(&white);
         let white_view = white.create_view(&Default::default());
         let atlas_tex = make_tex(atlas_size, atlas_size, "rendrix glyph atlas");
         // A 2x2 opaque white block at the atlas origin: shapes sample it, so rects, shadows and glyphs
         // share one texture and consecutive draws merge into a single batch.
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo { texture: &atlas_tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-            &[255u8; 16],
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(8), rows_per_image: Some(2) },
-            wgpu::Extent3d { width: 2, height: 2, depth_or_array_layers: 1 },
-        );
+        seed.push((atlas_tex.clone(), 2, [255u8; 16]));
         let atlas_bind = bind_for(&atlas_tex);
         // Separate from the glyph atlas: glyphs are LRU-recycled on overflow, while
         // image slots stay put for the renderer's lifetime (re-uploads overwrite in place).
@@ -1833,7 +1826,7 @@ impl Renderer {
             mipmap_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let make_1x1 = |rgba: [u8; 4], label: &str| {
+        let mut make_1x1 = |rgba: [u8; 4], label: &str| {
             let t = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
                 size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
@@ -1844,12 +1837,9 @@ impl Renderer {
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             });
-            queue.write_texture(
-                t.as_image_copy(),
-                &rgba,
-                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4), rows_per_image: Some(1) },
-                wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
-            );
+            let mut pixels = [0u8; 16];
+            pixels[..4].copy_from_slice(&rgba);
+            seed.push((t.clone(), 1, pixels));
             t.create_view(&Default::default())
         };
         let td_flat_normal_view = make_1x1([128, 128, 255, 255], "rendrix 3d flat normal");
@@ -1986,6 +1976,7 @@ impl Renderer {
             sampler,
             white_bind,
             white_view,
+            seed,
             atlas: Atlas { texture: atlas_tex, bind: atlas_bind, size: atlas_size, map: HashMap::new(), recency: HashMap::new(), clock: 0, cursor_x: 3, cursor_y: 0, row_h: 3, evictions: 0, generation: 0, overflowed: false },
             image_atlas: ImageAtlas { texture: image_atlas_tex, bind: image_atlas_bind, view: image_atlas_view, size: IMAGE_ATLAS_SIZE, slots: HashMap::new(), cursor_x: 0, cursor_y: 0, row_h: 0 },
             images: HashMap::new(),
@@ -3132,10 +3123,24 @@ impl Renderer {
     /// Draw a display list into `target` (`size_px` physical pixels, `scale` device px per logical px).
     /// Every GPU pass of the frame is recorded into one encoder and submitted exactly once,
     /// in display-list order. Nested layer renders share this encoder via [`Self::render_inner`].
+    /// Write what drawing samples and no upload provides. Every function that submits a frame
+    /// starts here.
+    fn prime(&mut self) {
+        for (texture, side, pixels) in std::mem::take(&mut self.seed) {
+            self.queue.write_texture(
+                texture.as_image_copy(),
+                &pixels[..(side * side * 4) as usize],
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(side * 4), rows_per_image: Some(side) },
+                wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 },
+            );
+        }
+    }
+
     pub fn render(&mut self, list: &DisplayList, text: &mut TextSystem, target: &wgpu::TextureView, size_px: (u32, u32), scale: f32) {
         if size_px.0 == 0 || size_px.1 == 0 {
             return;
         }
+        self.prime();
         self.sync_materials(list.scenes.as_deref());
         self.sync_hdris(list.scenes.as_deref());
         self.sync_custom_shaders(list.scenes.as_deref());
@@ -4652,6 +4657,7 @@ impl Renderer {
         if w == 0 || h == 0 {
             return Vec::new();
         }
+        self.prime();
         let padded = (w * 4).div_ceil(256) * 256;
         let bytes = u64::from(padded) * u64::from(h);
         let target = self.capture.take().filter(|t| {
@@ -6155,6 +6161,7 @@ impl Renderer {
         if draws.is_empty() {
             return 0;
         }
+        self.prime();
         let size = self.last_size;
         let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("rendrix 3d frame") });
         self.sync_materials(Some(store));

@@ -20,13 +20,25 @@ struct Read {
     size: i64,
 }
 
+/// Commands recorded since a batch began, not yet submitted.
+#[derive(Default)]
+struct Batch {
+    words: Vec<f64>,
+    strings: Vec<Val>,
+    /// A submission that failed where no call could report it.
+    failed: Option<String>,
+}
+
 thread_local! {
+    /// The open batches, by device.
+    static BATCHES: RefCell<HashMap<i64, Batch>> = RefCell::default();
     static READS: RefCell<HashMap<i64, Read>> = RefCell::default();
     static NEXT_READ: RefCell<u32> = const { RefCell::new(0) };
 }
 
 pub(crate) fn forget_session() {
     READS.with(|r| r.borrow_mut().clear());
+    BATCHES.with(|b| b.borrow_mut().clear());
 }
 
 fn words(values: &[f64]) -> Val {
@@ -47,7 +59,7 @@ fn made(v: Val) -> Result<i64, String> {
     let handle = l.first().and_then(Val::as_f64).unwrap_or(0.0) as i64;
     if let Some(kind) = l.get(1).and_then(Val::as_str) {
         if handle != 0 {
-            let _ = host_call("gpu_drop", &[words(&[handle as f64])]);
+            drop_handle(handle);
         }
         return Err(format!("{kind}: {}", l.get(2).and_then(Val::as_str).unwrap_or("GPU error")));
     }
@@ -68,12 +80,19 @@ fn done(v: Val) -> Result<(), String> {
 /// Release a device and everything made with it.
 #[no_mangle]
 pub extern "C" fn keel_gpu_device_drop(device: i64) {
+    BATCHES.with(|b| b.borrow_mut().remove(&device));
     let _ = host_call("gpu_device_destroy", &[n(device)]);
 }
 
 /// Release one object. Its memory returns once nothing on the GPU still uses it.
 #[no_mangle]
 pub extern "C" fn keel_gpu_release(handle: i64) {
+    flush_all();
+    drop_handle(handle);
+}
+
+/// Release an object that no recorded command can name.
+fn drop_handle(handle: i64) {
     let _ = host_call("gpu_drop", &[words(&[handle as f64])]);
 }
 
@@ -111,19 +130,91 @@ pub extern "C" fn keel_gpu_buffer(device: i64, size: i64, usage: i64) -> i64 {
 pub unsafe extern "C" fn keel_gpu_write(device: i64, buffer: i64, offset: i64, data: *const u8, len: i64) -> i64 {
     unit(|| {
         let data = slice(data, len)?.to_vec();
+        flush(device)?;
         done(host_call("gpu_write_buffer", &[n(device), n(buffer), n(offset), Val::Bytes(data)])?)
     })
 }
 
-/// `what` of [`encode`]: record commands, then submit them.
-fn encode(device: i64, commands: &[f64], strings: Vec<Val>) -> Result<(), String> {
+/// Submit `commands`, or hold them if a batch is open on the device. A command with a string
+/// holds its index in the second word, and there is at most one.
+fn encode(device: i64, mut commands: Vec<f64>, strings: Vec<Val>) -> Result<(), String> {
+    let unheld = BATCHES.with(|b| match b.borrow_mut().get_mut(&device) {
+        Some(batch) => {
+            if !strings.is_empty() {
+                commands[1] = batch.strings.len() as f64;
+            }
+            batch.words.append(&mut commands);
+            batch.strings.extend(strings);
+            None
+        }
+        None => Some(strings),
+    });
+    match unheld {
+        Some(strings) => submit(device, &commands, strings),
+        None => Ok(()),
+    }
+}
+
+fn submit(device: i64, commands: &[f64], strings: Vec<Val>) -> Result<(), String> {
     let buffer = made(host_call("gpu_encode", &[n(device), words(commands), Val::List(strings), s("keel")])?)?;
     done(host_call("gpu_submit", &[n(device), words(&[buffer as f64])])?)
 }
 
+/// Submit what an open batch has recorded, before anything that must happen after it.
+fn flush(device: i64) -> Result<(), String> {
+    let pending = BATCHES.with(|b| {
+        let mut b = b.borrow_mut();
+        let batch = b.get_mut(&device).filter(|batch| !batch.words.is_empty())?;
+        Some((std::mem::take(&mut batch.words), std::mem::take(&mut batch.strings)))
+    });
+    match pending {
+        Some((commands, strings)) => submit(device, &commands, strings),
+        None => Ok(()),
+    }
+}
+
+/// [`flush`] every device, keeping any failure for [`keel_gpu_batch_submit`] to report.
+fn flush_all() {
+    let devices: Vec<i64> = BATCHES.with(|b| b.borrow().iter().filter(|(_, batch)| !batch.words.is_empty()).map(|(d, _)| *d).collect());
+    for device in devices {
+        if let Err(e) = flush(device) {
+            BATCHES.with(|b| {
+                if let Some(batch) = b.borrow_mut().get_mut(&device) {
+                    batch.failed.get_or_insert(e);
+                }
+            });
+        }
+    }
+}
+
+/// Hold the device's dispatches, draws and copies until [`keel_gpu_batch_submit`], and submit
+/// them together. Does nothing if a batch is already open.
+#[no_mangle]
+pub extern "C" fn keel_gpu_batch_begin(device: i64) -> i64 {
+    unit(|| {
+        BATCHES.with(|b| {
+            b.borrow_mut().entry(device).or_default();
+        });
+        Ok(())
+    })
+}
+
+/// Submit the open batch and close it.
+#[no_mangle]
+pub extern "C" fn keel_gpu_batch_submit(device: i64) -> i64 {
+    unit(|| {
+        let flushed = flush(device);
+        let batch = BATCHES.with(|b| b.borrow_mut().remove(&device)).ok_or("no batch is open on this device")?;
+        match batch.failed {
+            Some(e) => Err(e),
+            None => flushed,
+        }
+    })
+}
+
 #[no_mangle]
 pub extern "C" fn keel_gpu_copy(device: i64, src: i64, src_offset: i64, dst: i64, dst_offset: i64, size: i64) -> i64 {
-    unit(|| encode(device, &[4.0, src as f64, src_offset as f64, dst as f64, dst_offset as f64, size as f64], Vec::new()))
+    unit(|| encode(device, vec![4.0, src as f64, src_offset as f64, dst as f64, dst_offset as f64, size as f64], Vec::new()))
 }
 
 #[no_mangle]
@@ -185,7 +276,7 @@ pub extern "C" fn keel_gpu_bind_group(device: i64, bindings: i64) -> i64 {
         let layout = made(host_call("gpu_pipeline_bind_group_layout", &[n(device), n(get("pipeline")), n(get("group"))])?)?;
         let desc = json!({"layout": layout, "entries": spec.get("entries")});
         let group = host_call("gpu_bind_group", &[n(device), s(desc)]);
-        keel_gpu_release(layout);
+        drop_handle(layout);
         made(group?)
     })
 }
@@ -199,7 +290,7 @@ pub extern "C" fn keel_gpu_dispatch(device: i64, pipeline: i64, bind_group: i64,
             c.extend([21.0, 0.0, bind_group as f64, 0.0]);
         }
         c.extend([35.0, x as f64, y as f64, z as f64, 3.0]);
-        encode(device, &c, vec![s("{}")])
+        encode(device, c, vec![s("{}")])
     })
 }
 
@@ -213,7 +304,7 @@ pub extern "C" fn keel_gpu_render(device: i64, pipeline: i64, bind_group: i64, t
             c.extend([21.0, 0.0, bind_group as f64, 0.0]);
         }
         c.extend([24.0, vertices as f64, 1.0, 0.0, 0.0, 3.0]);
-        encode(device, &c, vec![s(pass)])
+        encode(device, c, vec![s(pass)])
     })
 }
 
@@ -228,6 +319,7 @@ pub unsafe extern "C" fn keel_gpu_canvas_configure(device: i64, selector: *const
     unit(|| {
         let desc = json!({"format": text(format)?, "alphaMode": "premultiplied"});
         let node = canvas_node(text(selector)?)?;
+        flush(device)?;
         done(host_call("gpu_canvas_configure", &[n(device), n(node), s(desc)])?)
     })
 }
@@ -237,6 +329,7 @@ pub unsafe extern "C" fn keel_gpu_canvas_configure(device: i64, selector: *const
 pub unsafe extern "C" fn keel_gpu_canvas_texture(device: i64, selector: *const c_char) -> i64 {
     number(|| {
         let node = canvas_node(text(selector)?)?;
+        flush(device)?;
         made(host_call("gpu_canvas_texture", &[n(device), n(node)])?)
     })
 }
@@ -254,6 +347,7 @@ pub unsafe extern "C" fn keel_gpu_write_texture(device: i64, texture: i64, width
     unit(|| {
         let data = slice(data, len)?.to_vec();
         let desc = json!({"size": [width, height, 1], "dst": {"texture": texture}, "layout": {"bytesPerRow": bytes_per_row}});
+        flush(device)?;
         done(host_call("gpu_write_texture", &[n(device), s(desc), Val::Bytes(data)])?)
     })
 }
@@ -263,14 +357,14 @@ pub unsafe extern "C" fn keel_gpu_write_texture(device: i64, texture: i64, width
 pub extern "C" fn keel_gpu_copy_texture_to_buffer(device: i64, texture: i64, buffer: i64, width: i64, height: i64, bytes_per_row: i64) -> i64 {
     unit(|| {
         let desc = json!({"size": [width, height, 1], "src": {"texture": texture}, "dst": {"buffer": buffer, "bytesPerRow": bytes_per_row}});
-        encode(device, &[6.0, 0.0], vec![s(desc)])
+        encode(device, vec![6.0, 0.0], vec![s(desc)])
     })
 }
 
 fn release_read(token: i64) {
     if let Some(r) = READS.with(|r| r.borrow_mut().remove(&token)) {
         let _ = host_call("gpu_destroy", &[n(r.device), n(r.staging)]);
-        keel_gpu_release(r.staging);
+        drop_handle(r.staging);
         let _ = session(|s| {
             s.app.host.borrow_mut().gpu_completions.remove(&(token as u32));
             Ok(())
@@ -301,7 +395,9 @@ pub extern "C" fn keel_gpu_read(device: i64, buffer: i64, offset: i64, size: i64
             *t
         });
         READS.with(|r| r.borrow_mut().insert(i64::from(token), Read { device, staging, size }));
-        let started = encode(device, &[4.0, buffer as f64, offset as f64, staging as f64, 0.0, size as f64], Vec::new())
+        // The copy joins an open batch and goes with it: mapping needs it submitted.
+        let started = encode(device, vec![4.0, buffer as f64, offset as f64, staging as f64, 0.0, size as f64], Vec::new())
+            .and_then(|()| flush(device))
             .and_then(|()| done(host_call("gpu_map", &[n(device), n(staging), n(1), n(0), n(size), n(i64::from(token))])?));
         if let Err(e) = started {
             release_read(i64::from(token));

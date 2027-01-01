@@ -111,7 +111,8 @@ expression (identifier, literal, `)`, `]`, `}`, `?`, `_`, `break`, `continue`, `
 `true`, `false`, `self`, `++`, `--`, and `>`/`>>`, which may close type arguments) and the next line does not start with `.`, `&&`, `||` or `else`.
 Newlines inside `(...)` and `[...]` are ignored. A newline after a binary operator or `,`
 continues the expression. Semicolons are accepted as terminators and deleted by `keel fmt`
-(they are never needed).
+(they are never needed). Where a `;` separates two statements on one line, `keel fmt` puts them on
+lines of their own, and breaks the braces around them; `keel fmt --compact` only breaks at the `;`.
 
 ---
 

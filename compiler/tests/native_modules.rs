@@ -115,3 +115,9 @@ fn the_outpost_game_plays_by_its_rules_and_in_its_window() {
     assert!(out.status.success() || errors.contains("adapter"), "{errors}");
     let _ = std::fs::remove_file(path);
 }
+
+#[test]
+fn a_draw_reads_its_uniforms_from_keel() {
+    let Some(out) = offscreen(&["run", "tests/native/render_uniform.kl"], "[]") else { return };
+    assert_eq!(out, "0 255 0 255 0 255 0 255\n0 0 255 255 0 0 255 255\n");
+}

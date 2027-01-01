@@ -79,7 +79,7 @@ opt-level = 1
 taffy = { path = "vendor/taffy" }
 # cosmic-text 0.14.2 with font variations; see vendor/cosmic-text/RENDRIX-PATCHES.md.
 cosmic-text = { path = "vendor/cosmic-text" }
-# wgpu-core 25.0.2 without a deadlock on device loss; see vendor/wgpu-core/RENDRIX-PATCHES.md.
+# wgpu-core 25.0.2 without a deadlock on device loss, and lighter texture zeroing; see vendor/wgpu-core/RENDRIX-PATCHES.md.
 wgpu-core = { path = "vendor/wgpu-core" }
 # wgpu-hal 25.0.2 with native Metal completion waiting; see vendor/wgpu-hal/RENDRIX-PATCHES.md.
 wgpu-hal = { path = "vendor/wgpu-hal" }

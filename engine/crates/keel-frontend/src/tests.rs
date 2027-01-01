@@ -229,6 +229,61 @@ fn compute_results_come_back() {
 }
 
 #[test]
+fn a_batch_submits_once_and_keeps_the_order() {
+    if open_gpu().is_none() {
+        return;
+    }
+    let device = ok(keel_gpu_device());
+    let data = buffer(device, 16, STORAGE | COPY_SRC | COPY_DST);
+    let (first, second) = (buffer(device, 16, COPY_SRC | COPY_DST), buffer(device, 16, COPY_SRC | COPY_DST));
+    let (pipeline, group) = doubling(device, data);
+    let write = |values: &[u32]| ok(unsafe { keel_gpu_write(device, data, 0, words(values).as_ptr(), 16) });
+    let submits = || session(|s| Ok(s.app.host.borrow().gpu.borrow().stats.submits)).unwrap();
+    write(&[1, 2, 3, 4]);
+    assert_eq!(keel_gpu_batch_submit(device), -1, "no batch is open");
+    let before = submits();
+    ok(keel_gpu_batch_begin(device));
+    ok(keel_gpu_dispatch(device, pipeline, group, 4, 1, 1));
+    ok(keel_gpu_dispatch(device, pipeline, group, 4, 1, 1));
+    ok(keel_gpu_copy(device, data, 0, first, 0, 16));
+    assert_eq!(submits(), before, "nothing is submitted yet");
+    // The write comes after what was recorded, so that is submitted first.
+    write(&[5, 6, 7, 8]);
+    ok(keel_gpu_dispatch(device, pipeline, group, 4, 1, 1));
+    ok(keel_gpu_copy(device, data, 0, second, 0, 16));
+    ok(keel_gpu_batch_submit(device));
+    assert_eq!(submits(), before + 2);
+    assert_eq!(read_back(device, first, 16), words(&[4, 8, 12, 16]));
+    assert_eq!(read_back(device, second, 16), words(&[10, 12, 14, 16]));
+    // A read in a batch sends what was recorded along with its own copy.
+    ok(keel_gpu_batch_begin(device));
+    ok(keel_gpu_dispatch(device, pipeline, group, 4, 1, 1));
+    let before = submits();
+    assert_eq!(read_back(device, data, 16), words(&[20, 24, 28, 32]));
+    assert_eq!(submits(), before + 1);
+    // A mistake is reported when the batch is submitted.
+    ok(keel_gpu_dispatch(device, pipeline, 999999, 4, 1, 1));
+    assert_eq!(keel_gpu_batch_submit(device), -1);
+}
+
+#[test]
+fn a_new_texture_reads_back_as_zeros() {
+    if open_gpu().is_none() {
+        return;
+    }
+    let device = ok(keel_gpu_device());
+    // Textures that can and cannot be render targets are zeroed in different ways.
+    // COPY_SRC | STORAGE_BINDING, then also RENDER_ATTACHMENT.
+    for usage in [0x1 | 0x8, 0x1 | 0x8 | 0x10] {
+        let texture = ok(unsafe { keel_gpu_texture(device, 320, 200, c("rgba16float").as_ptr(), usage) });
+        let pixels = buffer(device, 2560 * 200, COPY_SRC | COPY_DST);
+        ok(unsafe { keel_gpu_write(device, pixels, 0, vec![255u8; 2560 * 200].as_ptr(), 2560 * 200) });
+        ok(keel_gpu_copy_texture_to_buffer(device, texture, pixels, 320, 200, 2560));
+        assert!(read_back(device, pixels, 2560 * 200).iter().all(|&b| b == 0), "usage {usage}");
+    }
+}
+
+#[test]
 fn rendering_and_texture_uploads_reach_a_buffer() {
     if open_gpu().is_none() {
         return;

@@ -98,6 +98,8 @@ fn stride(width i64) i64 { (width * 4 + 255) / 256 * 256 }
 fn Studio.draw(self, t f64, wait bool) !Error +io {
   self.device.write(self.frame, 0, camera.frame_bytes(t, self.width, self.height))?
   self.device.write(self.params, 0, camera.params_bytes(t))?
+  // One submission for all the passes, and for the read that waits for them.
+  self.device.begin_batch()?
   for i in 0..self.passes.len() {
     view p in self.passes[i] {
       self.device.dispatch(p.pipeline, p.inputs, (p.width + 7) / 8, (p.height + 7) / 8, 1)?
@@ -107,6 +109,7 @@ fn Studio.draw(self, t f64, wait bool) !Error +io {
     done := Vec<u8>.fill(4, 0)
     self.device.read(self.fence, 0, mut done)?
   }
+  self.device.submit_batch()?
 }
 
 fn number(args Vec<Str>, i i64, other i64) i64 {

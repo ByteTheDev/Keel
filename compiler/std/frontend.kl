@@ -131,6 +131,8 @@ extern "c:keel_frontend" fn keel_gpu_render_pipeline(device i64, shader i64, ver
 extern "c:keel_frontend" fn keel_gpu_bindings(pipeline i64, group i64) i64 +io
 extern "c:keel_frontend" fn keel_gpu_bind_group_entry(bindings i64, binding i64, object i64, is_buffer bool) i64 +io
 extern "c:keel_frontend" fn keel_gpu_bind_group(device i64, bindings i64) i64 +io
+extern "c:keel_frontend" fn keel_gpu_batch_begin(device i64) i64 +io
+extern "c:keel_frontend" fn keel_gpu_batch_submit(device i64) i64 +io
 extern "c:keel_frontend" fn keel_gpu_dispatch(device i64, pipeline i64, bind_group i64, x i64, y i64, z i64) i64 +io
 extern "c:keel_frontend" fn keel_gpu_render(device i64, pipeline i64, bind_group i64, target i64, vertices i64, r f64, g f64, b f64, a f64) i64 +io
 extern "c:keel_frontend" fn keel_gpu_texture(device i64, width i64, height i64, format Str, usage i64) i64 +io
@@ -1364,12 +1366,25 @@ fn GpuDevice.bind_group(self, bindings GpuBindings) GpuBindGroup !Error +io {
   id := _handle(keel_gpu_bind_group(self._id(), bindings._id()))?
   keel_ui_adopt_bind_group(id)
 }
+// From `begin_batch` to `submit_batch`, dispatches, draws and copies are recorded and then
+// submitted together, and their errors are `submit_batch`'s. A write, a read, a canvas call or a
+// released object submits what is recorded first, so the order of operations stays the same.
+fn GpuDevice.begin_batch(self) !Error +io {
+  _ok(keel_gpu_batch_begin(self._id()))?
+}
+fn GpuDevice.submit_batch(self) !Error +io {
+  _ok(keel_gpu_batch_submit(self._id()))?
+}
 fn GpuDevice.dispatch(self, pipeline GpuPipeline, bind_group GpuBindGroup, x i64, y i64, z i64) !Error +io {
   _ok(keel_gpu_dispatch(self._id(), pipeline._id(), bind_group._id(), x, y, z))?
 }
 // Clear `target` to a colour and draw `vertices` vertices into it.
 fn GpuDevice.render(self, pipeline GpuPipeline, target GpuTexture, vertices i64, r f64, g f64, b f64, a f64) !Error +io {
   _ok(keel_gpu_render(self._id(), pipeline._id(), 0, target._id(), vertices, r, g, b, a))?
+}
+// `render` for a pipeline with uniforms or textures, given as `bind_group`.
+fn GpuDevice.render_with(self, pipeline GpuPipeline, bind_group GpuBindGroup, target GpuTexture, vertices i64, r f64, g f64, b f64, a f64) !Error +io {
+  _ok(keel_gpu_render(self._id(), pipeline._id(), bind_group._id(), target._id(), vertices, r, g, b, a))?
 }
 fn GpuDevice.texture(self, width i64, height i64, format Str, usage i64) GpuTexture !Error +io {
   id := _handle(keel_gpu_texture(self._id(), width, height, format, usage))?
