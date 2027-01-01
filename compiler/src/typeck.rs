@@ -2526,6 +2526,7 @@ impl<'a> Checker<'a> {
         if key == TyKey::Vec {
             cands.extend(self.p.methods_for(TyKey::Slice, &name.name).iter().map(|f| (*f, true)));
         }
+        cands.retain(|(f, _)| !self.cx.is_std || self.p.func(*f).is_std);
         let mut static_only = false;
         let mut chosen = None;
         for (fid, slice_recv) in cands {
@@ -2618,6 +2619,9 @@ impl<'a> Checker<'a> {
         let mut has_method = false;
         for fid in cands {
             let fd = self.p.func(fid);
+            if self.cx.is_std && !fd.is_std {
+                continue;
+            }
             if fd.self_mode.is_some() {
                 has_method = true;
                 continue;

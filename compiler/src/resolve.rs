@@ -8,7 +8,7 @@ use crate::types::*;
 use crate::map::{HashMap, HashSet, NodeMap};
 
 pub const PRELUDE: &str = "prelude";
-pub const STD_MODULES: &[&str] = &["io", "fs", "time", "json", "tcp", "http", "db", "os", "fmt", "math", "net", "ui", "frontend", "crypto", "compress", "wasm", "system"];
+pub const STD_MODULES: &[&str] = &["io", "fs", "time", "json", "tcp", "http", "db", "os", "fmt", "math", "net", "ui", "frontend", "crypto", "compress", "wasm", "system", "random"];
 pub const BUILTIN_TYPES: &[&str] = &["Str", "Vec", "Map", "Set", "Lock", "Chan", "Tx", "Task", "Conn", "Listener", "Db", "Option", "Result"];
 
 #[derive(Clone, Debug)]
@@ -962,7 +962,9 @@ impl<'a> Collector<'a> {
                     self.err(Diag::new("E108", sig.name.span, format!("duplicate method '{}'", sig.name.name)));
                 } else {
                     let e = self.p.methods.entry((key, sig.name.name.clone())).or_default();
-                    e.push(id);
+                    // User methods go first, so they shadow std ones of the same name.
+                    let user = !self.p.fns[id as usize].is_std;
+                    e.insert(if user { 0 } else { e.len() }, id);
                 }
             }
             (Some(_), None) => {}
