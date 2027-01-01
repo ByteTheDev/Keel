@@ -8,3 +8,95 @@ extern "rt" fn mono() i64 +time
 
 // Sleeps for ms milliseconds.
 extern "rt" fn sleep(ms i64) +time
+
+// Unix milliseconds as UTC text: iso(0) == "1970-01-01T00:00:00.000Z".
+// Years 0 to 9999; panics outside that range.
+fn iso(ms i64) Str {
+  if !(-62167219200000 <= ms < 253402300800000) { panic("time.iso: year out of range") }
+  day := 86400000
+  days := ms / day
+  rest := ms % day
+  if rest < 0 {
+    days -= 1
+    rest += day
+  }
+  // days to year, month, day: Howard Hinnant's civil_from_days, shifted 400 years to stay positive
+  z := days + 719468 + 146097
+  era := z / 146097
+  doe := z - era * 146097
+  yoe := (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+  doy := doe - (365 * yoe + yoe / 4 - yoe / 100)
+  mp := (5 * doy + 2) / 153
+  d := doy - (153 * mp + 2) / 5 + 1
+  m := if mp < 10 { mp + 3 } else { mp - 9 }
+  y := yoe + (era - 1) * 400
+  if m <= 2 { y += 1 }
+  "{_pad(y, 4)}-{_pad(m, 2)}-{_pad(d, 2)}T{_pad(rest / 3600000, 2)}:{_pad(rest / 60000 % 60, 2)}:{_pad(rest / 1000 % 60, 2)}.{_pad(rest % 1000, 3)}Z"
+}
+
+// ISO 8601 text to Unix ms; None if invalid. A date alone is UTC; a time needs Z or +hh:mm.
+// Accepts "2024-03-05" and "2024-03-05T14:30:00.123+02:00".
+fn parse_iso(s Str) ?i64 {
+  if s.len < 10 || s[4] != '-' || s[7] != '-' { return None }
+  y := _digits(s, 0, 4)?
+  m := _digits(s, 5, 2)?
+  d := _digits(s, 8, 2)?
+  if m < 1 || m > 12 || d < 1 || d > _month_days(y, m) { return None }
+  // days_from_civil, again shifted 400 years
+  yy := y + 400
+  if m <= 2 { yy -= 1 }
+  era := yy / 400
+  yoe := yy - era * 400
+  mp := if m > 2 { m - 3 } else { m + 9 }
+  doy := (153 * mp + 2) / 5 + d - 1
+  doe := yoe * 365 + yoe / 4 - yoe / 100 + doy
+  ms := (era * 146097 + doe - 146097 - 719468) * 86400000
+  if s.len == 10 { return ms }
+  if s.len < 20 || (s[10] != 'T' && s[10] != ' ') || s[13] != ':' || s[16] != ':' { return None }
+  h := _digits(s, 11, 2)?
+  mi := _digits(s, 14, 2)?
+  sec := _digits(s, 17, 2)?
+  if h > 23 || mi > 59 || sec > 59 { return None }
+  ms += h * 3600000 + mi * 60000 + sec * 1000
+  i := 19
+  if s[i] == '.' {
+    i++
+    scale := 100
+    start := i
+    while i < s.len && s[i].is_digit {
+      ms += i64(s[i] - '0') * scale
+      scale /= 10
+      i++
+    }
+    if i == start { return None }
+  }
+  if i + 1 == s.len && s[i] == 'Z' { return ms }
+  if i + 6 != s.len || (s[i] != '+' && s[i] != '-') || s[i + 3] != ':' { return None }
+  oh := _digits(s, i + 1, 2)?
+  om := _digits(s, i + 4, 2)?
+  if oh > 23 || om > 59 { return None }
+  offset := oh * 3600000 + om * 60000
+  if s[i] == '+' { ms - offset } else { ms + offset }
+}
+
+fn _pad(n i64, width i64) Str {
+  s := "{n}"
+  if s.len >= width { return s }
+  "0".repeat(width - s.len) + s
+}
+
+fn _digits(s Str, at i64, n i64) ?i64 {
+  value := 0
+  for i in at..at + n {
+    if i >= s.len || !s[i].is_digit { return None }
+    value = value * 10 + i64(s[i] - '0')
+  }
+  value
+}
+
+fn _month_days(y i64, m i64) i64 {
+  if m == 2 {
+    return if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) { 29 } else { 28 }
+  }
+  if m == 4 || m == 6 || m == 9 || m == 11 { 30 } else { 31 }
+}

@@ -1,0 +1,10 @@
+// A user method shadows a std method of the same name, without changing std itself.
+fn Vec<T>.first(self) int { 7 }
+fn Str.upper(self) Str { "mine" }
+fn Vec<T>.sum(self) Str { "custom" }
+
+h := Heap<int>.new()
+h.push(5)
+h.push(2)
+print([1].first, "a".upper, "a".lower, h.peek)
+print([1, 2].sum, [1.0].sum, [1, 2][..1].sum)

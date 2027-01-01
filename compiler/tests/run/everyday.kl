@@ -1,0 +1,49 @@
+struct P { n Str, age int }
+
+fn double(x int) int { x * 2 }
+fn even(x int) bool { x % 2 == 0 }
+fn add(a, b int) int { a + b }
+fn label(p P) Str { "{p.n}:{p.age}" }
+
+v := [3, 1, 4, 1, 5, 9, 2, 6]
+print(v.sum, v.min!, v.max!, v.unique)
+print(v.map(double), v.filter(even), v.fold(0, add))
+print(v.any(even), v.all(even), v.count(even))
+print(v[2..5].sum, [1.5, 2.25].sum, ["b", "a"].max!, [1, 2, 3].join("-"))
+empty := Vec<int>.new()
+print(empty.min, empty.max, empty.sum, empty.map(double))
+people := [P("ann", 41), P("bo", 7)]
+print(people.map(label).join(", "), people.min!.n)
+
+print("k=a=b".split_once("="), "abc".split_once("="), "x::".split_once("::"))
+print("--all".strip_prefix("--"), "a.kl".strip_suffix(".kl"), "a".strip_prefix("b"), "ab".strip_suffix("abc"))
+print("[{"  hi  ".trim_start}][{"  hi  ".trim_end}]")
+print("héllo".chars, "".chars.len)
+
+print(math.tan(0.0), math.log2(8.0), math.log10(1000.0), math.atan2(1.0, 1.0) * 4.0 == math.pi)
+print(math.asin(0.0), math.acos(1.0), math.atan(0.0))
+
+for ms in [0, -1, 951782400000, 1735689599999, -62167219200000, 253402300799999] {
+  text := time.iso(ms)
+  print(text, time.parse_iso(text) == Some(ms))
+}
+print(time.parse_iso("2024-02-29"), time.parse_iso("2024-03-05T14:30:00+02:00"), time.parse_iso("2024-03-05T07:00:00.5-05:30"))
+for bad in ["2023-02-29", "2024-13-01", "2024-01-01T10:00:00", "2024-01-01T24:00:00Z", "2024-01-01T10:00:00.Z", "nope", "2024-01-01T10:00:00Zx"] {
+  assert time.parse_iso(bad) == None
+}
+
+r := random.seeded(42)
+print(r.int(0, 100), r.int(-5, 5), r.bool, r.pick(["a", "b", "c"]))
+deck := [1, 2, 3, 4, 5]
+r.shuffle(mut deck)
+print(deck, deck.sum)
+for i in 2000 {
+  n := r.int(-3, 4)
+  assert -3 <= n < 4
+  x := r.float
+  assert x >= 0.0 && x < 1.0
+}
+a := random.seeded(-7)
+b := random.seeded(-7)
+assert a.next == b.next
+print(r.pick(empty))

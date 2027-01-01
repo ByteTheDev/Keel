@@ -20,6 +20,7 @@ pub const STD_FILES: &[(&str, &str)] = &[
     ("crypto", include_str!("../std/crypto.kl")),
     ("compress", include_str!("../std/compress.kl")),
     ("wasm", include_str!("../std/wasm.kl")),
+    ("random", include_str!("../std/random.kl")),
     ("system", include_str!("../std/system.kl")),
     ("http", include_str!("../std/http.kl")),
     ("db", include_str!("../std/db.kl")),
@@ -52,12 +53,13 @@ fn standard_modules(inputs: &[Input]) -> std::collections::HashSet<&str> {
                 "Conn" | "Listener" => { needed.insert("tcp"); }
                 "Db" => { needed.insert("db"); }
                 "Response" | "WebSocket" | "WebSocketServer" | "WebSocketSender" => { needed.insert("net"); }
-                "os" | "fs" | "time" | "fmt" | "json" | "tcp" | "http" | "db" | "ui" | "frontend" | "net" | "crypto" | "compress" | "wasm" | "system" => { needed.insert(name); }
+                "os" | "fs" | "time" | "fmt" | "json" | "tcp" | "http" | "db" | "ui" | "frontend" | "net" | "crypto" | "compress" | "wasm" | "system" | "random" => { needed.insert(name); }
                 _ => {}
             }
         }
     }
     // Dependencies of the embedded sources, in reverse topological order.
+    if needed.contains("random") { needed.insert("time"); }
     if needed.contains("frontend") { needed.insert("json"); }
     if needed.contains("ui") { needed.extend(["os", "http", "json"]); }
     if needed.contains("http") { needed.insert("tcp"); }
