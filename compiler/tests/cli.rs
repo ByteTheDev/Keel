@@ -205,7 +205,7 @@ fn ui_serve_answers_json_on_loopback() {
     };
     let mut first = None;
     for _ in 0..200 {
-        first = ask("GET /n HTTP/1.1\r\nHost: x\r\n\r\n");
+        first = ask("GET /n HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
         if first.is_some() {
             break;
         }
@@ -213,11 +213,11 @@ fn ui_serve_answers_json_on_loopback() {
     }
     let r = first.expect("the backend did not listen");
     assert!(r.starts_with("HTTP/1.1 200") && r.contains("application/json") && r.ends_with("\r\n\r\n7"), "{}", r);
-    let r = ask("POST /echo HTTP/1.1\r\nContent-Length: 9\r\n\r\n{\"a\":[1]}").unwrap();
+    let r = ask("POST /echo HTTP/1.1\r\nConnection: close\r\nContent-Length: 9\r\n\r\n{\"a\":[1]}").unwrap();
     assert!(r.ends_with("{\"a\":[1]}"), "{}", r);
-    let r = ask("POST /echo HTTP/1.1\r\nContent-Length: 2\r\n\r\nno").unwrap();
+    let r = ask("POST /echo HTTP/1.1\r\nConnection: close\r\nContent-Length: 2\r\n\r\nno").unwrap();
     assert!(r.starts_with("HTTP/1.1 400") && r.ends_with("{\"error\":\"bad json\"}"), "{}", r);
-    let r = ask("GET /x HTTP/1.1\r\n\r\n").unwrap();
+    let r = ask("GET /x HTTP/1.1\r\nConnection: close\r\n\r\n").unwrap();
     assert!(r.starts_with("HTTP/1.1 404"), "{}", r);
     let _ = child.kill();
     let _ = child.wait();

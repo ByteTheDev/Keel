@@ -60,6 +60,72 @@ Because frontend and backend code are both native Keel:
 - **Local HTTP APIs:** use `ui.serve(own state, handler)` and `http.get` / `http.post` when you
   want a separate HTTP service process.
 
+## HTTP servers
+
+`http.serve(port, own state, handler)` and `http.serve_local(port, own state, handler)` keep their
+HTTP/1.1 defaults: keep-alive is on, a fixed pool of four workers handles connections from a
+bounded queue, request heads and bodies are limited, and sockets have read/write and idle
+timeouts. `http.options()` builds an `Options` value for `http.serve_with(opts, own state, handler)`:
+
+```keel
+fn hello(req Req, st Lock<i64>) Resp +io {
+  n := view mut v in st { v += 1; v }
+  http.text(200, "hello {n}\n").header("X-Server", "keel")
+}
+
+fn user(req Req, st Lock<i64>) Resp +io {
+  id := req.param("id").or("?")
+  http.text(200, "user {id}\n")
+}
+
+fn main() !Error {
+  r := http.router(Lock.new(0))
+  r.get("/hello", hello)
+  r.get("/users/:id", user)
+  opts := http.options()
+    .with_port(8080)
+    .with_local(true)
+    .with_workers(8)
+    .with_backlog(64)
+    .with_max_header(16384)
+    .with_max_body(1048576)
+    .with_read_timeout(5000)
+    .with_write_timeout(5000)
+    .with_idle_timeout(5000)
+  r.serve_with(opts)
+}
+```
+
+- **Keep-alive:** HTTP/1.1 connections stay open unless the request or response says
+  `Connection: close`; an idle connection closes after `idle_timeout_ms`. HTTP/1.0 needs an
+  explicit `Connection: keep-alive`.
+- **Worker pool and limits:** `workers` threads take accepted connections from a queue of
+  `backlog` waiting connections; connections beyond that get `503 Service Unavailable`. Request
+  heads over `max_header` get `431`, bodies over `max_body` get `413`, and a client that stalls
+  past `read_timeout_ms` gets `408 Request Timeout`. Writes use `write_timeout_ms`.
+- **Router:** `http.router(own state)` registers handlers with `get`, `post`, `put`, `patch`,
+  `delete`, `head`, `any`, or `route(method, path, handler)`. Path segments beginning with `:`
+  capture parameters, available as `req.param("id")`. Unmatched paths return `404`; a matching
+  path with the wrong method returns `405` with an `Allow` header.
+- **Responses:** `http.text`, `http.json`, `http.empty`, and `http.chunked(status, chunks)` build
+  responses. Chain `.header(name, value)`, `.cookie(name, value)`, or
+  `.cookie_with(name, value, attrs)` for custom headers and `Set-Cookie`; `http.redirect(url)`
+  and `http.redirect_to(status, url)` add `Location`.
+- **Requests:** `req.header(name)` reads a header case-insensitively, `req.cookies()` /
+  `req.cookie(name)` parse cookies, `req.form()` / `req.form_value(name)` parse
+  `application/x-www-form-urlencoded` bodies, and `req.raw_body()` returns the body bytes.
+  `req.query` holds query values and `req.body` holds the body.
+- **TLS:** the Keel runtime currently provides plain TCP only, so `http.serve_tls` and
+  `http.serve_tls_with` return a clear `Other` error. Terminate TLS in a reverse proxy in front
+  of the server.
+- **Effects:** handlers keep the type `fn(Req, S) Resp +io +fs +net +db +time`. That list is a
+  ceiling: handlers that only use some effects (for example only `+io`) are accepted, and
+  `serve` must declare the union because it calls the handler. Narrowing the signature would
+  reject existing handlers that use the removed effects, so it is left unchanged.
+
+`http.get(url)` and `http.post(url, body)` are still available for simple clients and decode
+`Content-Length` and chunked responses.
+
 ## Zero overhead for backend-only programs
 
 The compiler only locates or builds `libkeel_frontend` when a program references the `frontend`

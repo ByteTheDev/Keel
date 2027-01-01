@@ -1,20 +1,19 @@
-// Minimal HTTP server: GET /hello?name=x returns a greeting and a request counter.
-fn handle(req Req, hits Lock<i64>) Resp +io {
+// HTTP server: GET /hello?name=x returns a greeting and a request counter.
+// Uses the router and an options value; 404 and 405 come from the router.
+fn hello(req Req, hits Lock<i64>) Resp +io {
   n := view mut h in hits {
     h += 1
     h
   }
-  match req.path {
-    "/hello" => {
-      name := req.query.get("name").or("world")
-      http.text(200, "hello, {name}! (request #{n})\n")
-    }
-    _ => http.text(404, "not found\n")
-  }
+  name := req.query.get("name").or("world")
+  http.text(200, "hello, {name}! (request #{n})\n")
 }
 
 fn main() !Error {
   port := os.env("PORT").or("8080").int().or(8080)
+  r := http.router(Lock.new(0))
+  r.get("/hello", hello)
+  opts := http.options().with_port(port).with_workers(8).with_backlog(64)
   print("listening on :{port}")
-  http.serve(port, Lock.new(0), handle)
+  r.serve_with(opts)
 }

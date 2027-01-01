@@ -1,136 +1,215 @@
-// HTTP/1.1 server and client (one thread per connection, Connection: close).
-// Req and Resp are in the prelude.
+// HTTP/1.1 server and client.
+// The server uses keep-alive by default, a bounded worker pool, message limits,
+// socket timeouts, and a small router with method/path matching.
+// Req, Resp and Header are in the prelude.
 
-// Serves HTTP on port, calling h for every request with a copy of st.
-fn serve<S>(port i64, own st S, h fn(Req, S) Resp +io +fs +net +db +time) !Error +io +fs +net +db +time {
-  l := tcp.listen(port)?
-  _accept_loop(mut l, own st, h)
+// Server options. Port and bind address live here too, so `serve_with(opts, st, h)` needs no port.
+struct Options {
+  port i64,
+  local bool,
+  workers i64,
+  backlog i64,
+  max_header i64,
+  max_body i64,
+  read_timeout_ms i64,
+  write_timeout_ms i64,
+  idle_timeout_ms i64,
 }
 
-// Serves HTTP on 127.0.0.1:port only, like serve.
-fn serve_local<S>(port i64, own st S, h fn(Req, S) Resp +io +fs +net +db +time) !Error +io +fs +net +db +time {
-  l := tcp.listen_local(port)?
-  _accept_loop(mut l, own st, h)
-}
-
-fn _accept_loop<S>(mut l Listener, own st S, h fn(Req, S) Resp +io +fs +net +db +time) +io +fs +net +db +time {
-  while true {
-    match l.accept() {
-      Ok(c) => {
-        spawn _conn(own c, st.copy(), h)
-      }
-      Err(e) => log("http: accept failed: {e}")
-    }
+// Default options: :8080 on all interfaces, 4 workers, backlog 64, 16 KiB headers,
+// 1 MiB bodies, 5 s read/write timeouts, 5 s keep-alive idle timeout.
+fn options() Options {
+  Options{
+    port: 8080,
+    local: false,
+    workers: 4,
+    backlog: 64,
+    max_header: 16384,
+    max_body: 1048576,
+    read_timeout_ms: 5000,
+    write_timeout_ms: 5000,
+    idle_timeout_ms: 5000,
   }
 }
 
-fn _conn<S>(own c Conn, st S, h fn(Req, S) Resp +io +fs +net +db +time) +io +fs +net +db +time {
-  resp := match _read_req(mut c) {
-    Ok(req) => h(req, st)
-    Err(e) => text(400, "bad request: {e}\n")
-  }
-  out := "HTTP/1.1 {resp.status} {_reason(resp.status)}\r\nContent-Type: {resp.ctype}\r\nContent-Length: {resp.body.len()}\r\nConnection: close\r\n\r\n"
-  out.push(resp.body)
-  match c.write(out) {
-    Ok(_) => {}
-    Err(_) => {}
+fn Options.with_port(own self, port i64) Options {
+  self.port = port
+  self
+}
+fn Options.with_local(own self, local bool) Options {
+  self.local = local
+  self
+}
+fn Options.with_workers(own self, n i64) Options {
+  self.workers = n
+  self
+}
+fn Options.with_backlog(own self, n i64) Options {
+  self.backlog = n
+  self
+}
+fn Options.with_max_header(own self, n i64) Options {
+  self.max_header = n
+  self
+}
+fn Options.with_max_body(own self, n i64) Options {
+  self.max_body = n
+  self
+}
+fn Options.with_read_timeout(own self, ms i64) Options {
+  self.read_timeout_ms = ms
+  self
+}
+fn Options.with_write_timeout(own self, ms i64) Options {
+  self.write_timeout_ms = ms
+  self
+}
+fn Options.with_idle_timeout(own self, ms i64) Options {
+  self.idle_timeout_ms = ms
+  self
+}
+
+fn _norm_opts(o Options) Options {
+  n := o
+  if n.workers < 1 { n.workers = 1 }
+  if n.backlog < 1 { n.backlog = 1 }
+  if n.max_header < 1 { n.max_header = 16384 }
+  if n.max_body < 0 { n.max_body = 0 }
+  if n.read_timeout_ms < 0 { n.read_timeout_ms = 0 }
+  if n.write_timeout_ms < 0 { n.write_timeout_ms = 0 }
+  if n.idle_timeout_ms < 0 { n.idle_timeout_ms = 0 }
+  n
+}
+
+// ------------------------------------------------------------------ responses
+
+// A text/plain response.
+fn text(status i64, body Str) Resp {
+  Resp{status: status, ctype: "text/plain; charset=utf-8", body: body.copy(), headers: [], chunks: [], chunked: false}
+}
+
+// An application/json response.
+fn json(status i64, body Str) Resp {
+  Resp{status: status, ctype: "application/json", body: body.copy(), headers: [], chunks: [], chunked: false}
+}
+
+// An empty response with the given status.
+fn empty(status i64) Resp { text(status, "") }
+
+// A chunked response assembled from chunks (sent with Transfer-Encoding: chunked).
+fn chunked(status i64, chunks Vec<Str>) Resp {
+  Resp{
+    status: status,
+    ctype: "text/plain; charset=utf-8",
+    body: "",
+    headers: [],
+    chunks: chunks.copy(),
+    chunked: true,
   }
 }
 
-fn _reason(status i64) Str {
-  match status {
-    200 => "OK"
-    201 => "Created"
-    204 => "No Content"
-    301 => "Moved Permanently"
-    302 => "Found"
-    400 => "Bad Request"
-    401 => "Unauthorized"
-    403 => "Forbidden"
-    404 => "Not Found"
-    405 => "Method Not Allowed"
-    409 => "Conflict"
-    500 => "Internal Server Error"
-    _ => "Status"
-  }
+// Adds a response header. Call it on the response expression: `http.text(200, "hi").header("X-A", "1")`.
+fn Resp.header(own self, name Str, value Str) Resp {
+  self.headers.push(Header{name: name.copy(), value: value.copy()})
+  self
 }
 
-// Reads one message (head and body) from a connection.
-fn _read_msg(mut c Conn) Str !Error +net {
-  data := ""
-  while true {
-    head_end := data.find("\r\n\r\n")
-    match head_end {
-      Some(n) => {
-        need := n + 4 + _content_length(data[0..n])
-        while data.len() < need {
-          more := c.read(65536)?
-          if more.len() == 0 { return data }
-          data.push(more)
-        }
-        return data
-      }
-      None => {}
-    }
-    more := c.read(65536)?
-    if more.len() == 0 { return data }
-    data.push(more)
-    if data.len() > 16777216 { return Err(Invalid("http: message too large")) }
-  }
+// Adds `Set-Cookie: name=value`.
+fn Resp.cookie(own self, name Str, value Str) Resp {
+  self.header("Set-Cookie", "{name}={value}")
 }
 
-fn _content_length(head Str) i64 {
-  for line in head.lines() {
-    if line.lower().starts_with("content-length:") {
-      return line[15..].trim().int().or(0)
-    }
-  }
-  0
+// Adds `Set-Cookie: name=value; attrs`, for example attrs = "Path=/; HttpOnly; SameSite=Lax".
+fn Resp.cookie_with(own self, name Str, value Str, attrs Str) Resp {
+  self.header("Set-Cookie", "{name}={value}; {attrs}")
 }
 
-fn _read_req(mut c Conn) Req !Error +net {
-  data := _read_msg(mut c)?
-  head_end := data.find("\r\n\r\n").ok_or(Invalid("http: incomplete request"))?
-  lines := data[0..head_end].lines()
-  if lines.len() == 0 { return Err(Invalid("http: empty request")) }
-  first := lines[0].split(" ")
-  if first.len() < 2 { return Err(Invalid("http: bad request line")) }
-  target := first[1].copy()
-  path := target.copy()
-  query := Map<Str, Str>.new()
-  match target.find("?") {
-    Some(q) => {
-      path = target[0..q]
-      for kv in target[q + 1..].split("&") {
-        if kv.len() == 0 { continue }
-        match kv.find("=") {
-          Some(e) => query[_unescape(kv[0..e])] = _unescape(kv[e + 1..])
-          None => query[_unescape(kv)] = ""
+// A 302 redirect with a Location header.
+fn redirect(location Str) Resp { redirect_to(302, location) }
+
+// A redirect with a chosen status (301, 302, 303, 307 or 308).
+fn redirect_to(status i64, location Str) Resp {
+  text(status, "").header("Location", location)
+}
+
+// ------------------------------------------------------------------ request helpers
+
+// A header value by case-insensitive name.
+fn Req.header(self, name Str) ?Str {
+  self.headers.get(name.trim().lower())
+}
+
+// A path parameter matched by the router.
+fn Req.param(self, name Str) ?Str {
+  self.params.get(name)
+}
+
+// The raw request body (same bytes as `req.body`).
+fn Req.raw_body(self) Str { self.body.copy() }
+
+// Parsed Cookie header values.
+fn Req.cookies(self) Map<Str, Str> {
+  out := Map<Str, Str>.new()
+  match self.header("cookie") {
+    Some(raw) => {
+      for part in raw.split(";") {
+        p := part.trim()
+        if p.len == 0 { continue }
+        match p.find("=") {
+          Some(e) => out[p[0..e].trim()] = p[e + 1..].trim()
+          None => out[p] = ""
         }
       }
     }
     None => {}
   }
-  headers := Map<Str, Str>.new()
-  for i, line in lines {
-    if i == 0 { continue }
-    match line.find(":") {
-      Some(p) => headers[line[0..p].trim().lower()] = line[p + 1..].trim()
-      None => {}
+  out
+}
+
+// One cookie value by name.
+fn Req.cookie(self, name Str) ?Str {
+  self.cookies().get(name)
+}
+
+// Parses an application/x-www-form-urlencoded body.
+fn Req.form(self) Map<Str, Str> {
+  match self.header("content-type") {
+    Some(ct) => {
+      if !ct.lower().starts_with("application/x-www-form-urlencoded") {
+        return Map<Str, Str>.new()
+      }
+      _parse_pairs(self.body)
+    }
+    None => Map<Str, Str>.new()
+  }
+}
+
+// One form value by name.
+fn Req.form_value(self, name Str) ?Str {
+  self.form().get(name)
+}
+
+fn _parse_pairs(s Str) Map<Str, Str> {
+  out := Map<Str, Str>.new()
+  for kv in s.split("&") {
+    if kv.len == 0 { continue }
+    match kv.find("=") {
+      Some(e) => out[_unescape(kv[0..e])] = _unescape(kv[e + 1..])
+      None => out[_unescape(kv)] = ""
     }
   }
-  Req{method: first[0].copy(), path, query, headers, body: data[head_end + 4..]}
+  out
 }
 
 fn _unescape(s Str) Str {
   out := ""
   i := 0
-  while i < s.len() {
+  while i < s.len {
     c := s[i]
     if c == '+' {
       out.push_byte(' ')
       i += 1
-    } else if c == '%' && i + 2 < s.len() {
+    } else if c == '%' && i + 2 < s.len {
       match _hexval(s[i + 1]) {
         Some(hi) => match _hexval(s[i + 2]) {
           Some(lo) => {
@@ -162,11 +241,618 @@ fn _hexval(c u8) ?i64 {
   None
 }
 
-// A text/plain response.
-fn text(status i64, body Str) Resp { Resp{status, ctype: "text/plain; charset=utf-8", body: body.copy()} }
+// ------------------------------------------------------------------ router
 
-// An application/json response.
-fn json(status i64, body Str) Resp { Resp{status, ctype: "application/json", body: body.copy()} }
+struct Route<S> {
+  method Str,
+  path Str,
+  handler fn(Req, S) Resp +io +fs +net +db +time,
+}
+
+// A router owns the handler state. Register routes, then call serve or serve_with.
+struct Router<S> {
+  routes Vec<Route<S>>,
+  state S,
+}
+
+// Creates a router whose handlers receive a copy of st.
+fn router<S>(own st S) Router<S> {
+  Router{routes: [], state: st}
+}
+
+// Registers a handler for one method and path. Path segments starting with ':' capture parameters.
+fn Router<S>.route(mut self, method Str, path Str, h fn(Req, S) Resp +io +fs +net +db +time) {
+  self.routes.push(Route{method: method.upper(), path: path.copy(), handler: h})
+}
+
+fn Router<S>.get(mut self, path Str, h fn(Req, S) Resp +io +fs +net +db +time) {
+  self.route("GET", path, h)
+}
+
+fn Router<S>.post(mut self, path Str, h fn(Req, S) Resp +io +fs +net +db +time) {
+  self.route("POST", path, h)
+}
+
+fn Router<S>.put(mut self, path Str, h fn(Req, S) Resp +io +fs +net +db +time) {
+  self.route("PUT", path, h)
+}
+
+fn Router<S>.patch(mut self, path Str, h fn(Req, S) Resp +io +fs +net +db +time) {
+  self.route("PATCH", path, h)
+}
+
+fn Router<S>.delete(mut self, path Str, h fn(Req, S) Resp +io +fs +net +db +time) {
+  self.route("DELETE", path, h)
+}
+
+fn Router<S>.head(mut self, path Str, h fn(Req, S) Resp +io +fs +net +db +time) {
+  self.route("HEAD", path, h)
+}
+
+// Registers a handler for any method.
+fn Router<S>.any(mut self, path Str, h fn(Req, S) Resp +io +fs +net +db +time) {
+  self.route("*", path, h)
+}
+
+fn _segments(path Str) Vec<Str> {
+  out := []
+  for part in path.split("/") {
+    if part.len > 0 { out.push(part) }
+  }
+  out
+}
+
+fn _match_path(pattern Str, actual Str) ?Map<Str, Str> {
+  ps := _segments(pattern)
+  as := _segments(actual)
+  if ps.len != as.len { return None }
+  params := Map<Str, Str>.new()
+  for i, p in ps {
+    a := as[i]
+    if p.len > 1 && p.starts_with(":") {
+      params[p[1..]] = _unescape(a)
+    } else if p != a {
+      return None
+    }
+  }
+  params
+}
+
+// Matches req against the routes. Defaults: 404, or 405 with Allow when only the method differs.
+fn Router<S>.handle(self, req Req) Resp +io +fs +net +db +time {
+  allowed := ""
+  matched := false
+  for route in self.routes {
+    match _match_path(route.path, req.path) {
+      Some(params) => {
+        matched = true
+        if route.method == "*" || route.method == req.method {
+          call_req := req.copy()
+          call_req.params = params
+          h := route.handler
+          return h(call_req, self.state)
+        }
+        if !allowed.contains(route.method) {
+          if allowed.len == 0 {
+            allowed = route.method.copy()
+          } else {
+            allowed = "{allowed}, {route.method}"
+          }
+        }
+      }
+      None => {}
+    }
+  }
+  if matched {
+    return text(405, "method not allowed\n").header("Allow", allowed)
+  }
+  text(404, "not found\n")
+}
+
+fn _router_dispatch<S>(req Req, r Router<S>) Resp +io +fs +net +db +time {
+  r.handle(req)
+}
+
+fn Router<S>.serve(own self, port i64) !Error +io +fs +net +db +time {
+  opts := options()
+  opts.port = port
+  serve_with(opts, own self, _router_dispatch)
+}
+
+fn Router<S>.serve_with(own self, opts Options) !Error +io +fs +net +db +time {
+  serve_with(opts, own self, _router_dispatch)
+}
+
+// ------------------------------------------------------------------ server
+
+// Serves HTTP on port with the default options.
+fn serve<S>(port i64, own st S, h fn(Req, S) Resp +io +fs +net +db +time) !Error +io +fs +net +db +time {
+  opts := options()
+  opts.port = port
+  serve_with(opts, own st, h)
+}
+
+// Serves HTTP on 127.0.0.1:port only, with the default options.
+fn serve_local<S>(port i64, own st S, h fn(Req, S) Resp +io +fs +net +db +time) !Error +io +fs +net +db +time {
+  opts := options()
+  opts.port = port
+  opts.local = true
+  serve_with(opts, own st, h)
+}
+
+// Serves HTTP with an Options value. The port and bind address are in opts.
+fn serve_with<S>(opts Options, own st S, h fn(Req, S) Resp +io +fs +net +db +time) !Error +io +fs +net +db +time {
+  o := _norm_opts(opts)
+  l := _listen_for(o)?
+  _pool(mut l, own st, h, o)
+}
+
+// TLS serving is not implemented by the Keel runtime (plain TCP only).
+fn serve_tls<S>(cert Str, key Str, port i64, own st S, h fn(Req, S) Resp +io +fs +net +db +time) !Error +io +fs +net +db +time {
+  return Err(Other("http: TLS is not supported by the Keel runtime; terminate TLS in a reverse proxy"))
+}
+
+// The options form of serve_tls; also returns an error because TLS is out of scope.
+fn serve_tls_with<S>(opts Options, cert Str, key Str, own st S, h fn(Req, S) Resp +io +fs +net +db +time) !Error +io +fs +net +db +time {
+  return Err(Other("http: TLS is not supported by the Keel runtime; terminate TLS in a reverse proxy"))
+}
+
+fn _listen_for(o Options) Listener !Error +net {
+  if o.local {
+    return tcp.listen_local_backlog(o.port, o.backlog)
+  }
+  tcp.listen_backlog(o.port, o.backlog)
+}
+
+fn _pool<S>(mut l Listener, own st S, h fn(Req, S) Resp +io +fs +net +db +time, opts Options) +io +fs +net +db +time {
+  jobs := Tx<Conn>.new(opts.backlog)
+  queued := Lock.new(0)
+  for _ in 0..opts.workers {
+    spawn _worker(jobs.receiver(), st.copy(), h, opts, queued.copy())
+  }
+  _accept_loop(mut l, own st, h, opts, queued, jobs)
+}
+
+fn _accept_loop<S>(mut l Listener, own st S, h fn(Req, S) Resp +io +fs +net +db +time, opts Options, queued Lock<i64>, jobs Tx<Conn>) +io +fs +net +db +time {
+  while true {
+    match l.accept() {
+      Ok(c) => {
+        admitted := view mut n in queued {
+          if n >= opts.backlog {
+            false
+          } else {
+            n += 1
+            true
+          }
+        }
+        conn := c
+        match conn.set_timeout(opts.read_timeout_ms, opts.write_timeout_ms) {
+          Ok(_) => {}
+          Err(_) => {}
+        }
+        if admitted {
+          if !jobs.send(own conn) {
+            view mut n in queued { n -= 1 }
+          }
+        } else {
+          match _write_simple(mut conn, 503, "service unavailable\n", false) {
+            Ok(_) => {}
+            Err(_) => {}
+          }
+        }
+      }
+      Err(e) => log("http: accept failed: {e}")
+    }
+  }
+}
+
+fn _worker<S>(ch Chan<Conn>, st S, h fn(Req, S) Resp +io +fs +net +db +time, opts Options, queued Lock<i64>) +io +fs +net +db +time {
+  for c in ch {
+    view mut n in queued { n -= 1 }
+    _conn(own c, st.copy(), h, opts)
+  }
+}
+
+enum HttpFail { Eof, Timeout, HeaderTooLarge, BodyTooLarge, Bad(Str) }
+
+struct Incoming {
+  req Req,
+  keep_alive bool,
+  buf Str,
+}
+
+fn _conn<S>(own c Conn, st S, h fn(Req, S) Resp +io +fs +net +db +time, opts Options) +io +fs +net +db +time {
+  match c.set_timeout(opts.read_timeout_ms, opts.write_timeout_ms) {
+    Ok(_) => {}
+    Err(_) => return
+  }
+  buf := ""
+  first := true
+  while true {
+    if !first && buf.len == 0 {
+      match c.set_timeout(opts.idle_timeout_ms, opts.write_timeout_ms) {
+        Ok(_) => {}
+        Err(_) => break
+      }
+      match c.read(1) {
+        Ok(s) => {
+          if s.len == 0 { break }
+          buf.push(s)
+        }
+        Err(_) => break
+      }
+      match c.set_timeout(opts.read_timeout_ms, opts.write_timeout_ms) {
+        Ok(_) => {}
+        Err(_) => break
+      }
+    } else if !first {
+      match c.set_timeout(opts.read_timeout_ms, opts.write_timeout_ms) {
+        Ok(_) => {}
+        Err(_) => break
+      }
+    }
+    match _read_incoming(mut c, own buf, opts) {
+      Ok(inc) => {
+        keep := inc.keep_alive
+        buf = inc.buf
+        resp := h(inc.req, st)
+        match _write_resp(mut c, resp, keep) {
+          Ok(_) => {}
+          Err(_) => break
+        }
+        if !keep { break }
+        first = false
+      }
+      Err(fail) => {
+        match fail {
+          HttpFail.Eof => {}
+          HttpFail.Timeout => {
+            match _write_simple(mut c, 408, "request timeout\n", false) {
+              Ok(_) => {}
+              Err(_) => {}
+            }
+          }
+          HttpFail.HeaderTooLarge => {
+            match _write_simple(mut c, 431, "request headers too large\n", false) {
+              Ok(_) => {}
+              Err(_) => {}
+            }
+          }
+          HttpFail.BodyTooLarge => {
+            match _write_simple(mut c, 413, "payload too large\n", false) {
+              Ok(_) => {}
+              Err(_) => {}
+            }
+          }
+          HttpFail.Bad(m) => {
+            match _write_simple(mut c, 400, "bad request: {m}\n", false) {
+              Ok(_) => {}
+              Err(_) => {}
+            }
+          }
+        }
+        break
+      }
+    }
+  }
+}
+
+fn _read_more(mut c Conn) Str !HttpFail +net {
+  match c.read(65536) {
+    Ok(s) => s
+    Err(Error.Timeout) => Err(HttpFail.Timeout)
+    Err(Error.Closed) => Err(HttpFail.Eof)
+    Err(other) => Err(HttpFail.Bad("read failed: {other.msg()}"))
+  }
+}
+
+fn _read_incoming(mut c Conn, own buf Str, opts Options) Incoming !HttpFail +net {
+  data := buf
+  head_end := -1
+  while head_end < 0 {
+    match data.find("\r\n\r\n") {
+      Some(n) => { head_end = n }
+      None => {
+        if data.len > opts.max_header { return Err(HttpFail.HeaderTooLarge) }
+        more := _read_more(mut c)?
+        if more.len == 0 {
+          if data.len == 0 { return Err(HttpFail.Eof) }
+          return Err(HttpFail.Bad("incomplete request"))
+        }
+        data.push(more)
+      }
+    }
+  }
+  if head_end > opts.max_header { return Err(HttpFail.HeaderTooLarge) }
+  lines := data[0..head_end].lines()
+  if lines.len == 0 { return Err(HttpFail.Bad("empty request")) }
+  first := lines[0].split(" ")
+  if first.len < 2 { return Err(HttpFail.Bad("bad request line")) }
+  method := first[0].copy()
+  target := first[1].copy()
+  version := "HTTP/1.0"
+  if first.len >= 3 { version = first[2].copy() }
+  headers := Map<Str, Str>.new()
+  for i, line in lines {
+    if i == 0 { continue }
+    match line.find(":") {
+      Some(p) => headers[line[0..p].trim().lower()] = line[p + 1..].trim()
+      None => {}
+    }
+  }
+  cl := 0
+  match headers.get("content-length") {
+    Some(v) => {
+      match v.trim().int() {
+        Some(n) => {
+          if n < 0 { return Err(HttpFail.Bad("bad content-length")) }
+          cl = n
+        }
+        None => return Err(HttpFail.Bad("bad content-length"))
+      }
+    }
+    None => {}
+  }
+  match headers.get("transfer-encoding") {
+    Some(te) => {
+      if te.lower().contains("chunked") {
+        return Err(HttpFail.Bad("chunked request bodies are not supported"))
+      }
+    }
+    None => {}
+  }
+  if cl > opts.max_body { return Err(HttpFail.BodyTooLarge) }
+  need := head_end + 4 + cl
+  while data.len < need {
+    more := _read_more(mut c)?
+    if more.len == 0 { return Err(HttpFail.Bad("incomplete body")) }
+    data.push(more)
+  }
+  path := target.copy()
+  query := Map<Str, Str>.new()
+  match target.find("?") {
+    Some(q) => {
+      path = target[0..q]
+      query = _parse_pairs(target[q + 1..])
+    }
+    None => {}
+  }
+  conn_hdr := headers.get("connection").or("").lower()
+  keep := false
+  if version == "HTTP/1.1" {
+    keep = !conn_hdr.contains("close")
+  } else if version == "HTTP/1.0" {
+    keep = conn_hdr.contains("keep-alive")
+  } else {
+    keep = !conn_hdr.contains("close")
+  }
+  body := data[head_end + 4..need]
+  rest := data[need..]
+  req := Req{
+    method: method,
+    path: path,
+    query: query,
+    headers: headers,
+    body: body,
+    params: Map<Str, Str>.new(),
+  }
+  Incoming{req: req, keep_alive: keep, buf: rest}
+}
+
+fn _has_header(resp Resp, lower_name Str) bool {
+  for h in resp.headers {
+    if h.name.lower() == lower_name { return true }
+  }
+  false
+}
+
+fn _hex(n i64) Str {
+  if n == 0 { return "0" }
+  digits := "0123456789abcdef"
+  out := ""
+  x := n
+  while x > 0 {
+    idx := x % 16
+    out = digits[idx..idx + 1] + out
+    x /= 16
+  }
+  out
+}
+
+fn _write_simple(mut c Conn, status i64, body Str, keep bool) !Error +net {
+  _write_resp(mut c, text(status, body), keep)
+}
+
+fn _write_resp(mut c Conn, resp Resp, keep bool) !Error +net {
+  use_chunks := resp.chunked || resp.chunks.len > 0
+  head := "HTTP/1.1 {resp.status} {_reason(resp.status)}\r\n"
+  if !_has_header(resp, "content-type") {
+    head.push("Content-Type: {resp.ctype}\r\n")
+  }
+  for h in resp.headers {
+    lname := h.name.lower()
+    if lname == "content-length" || lname == "transfer-encoding" || lname == "connection" {
+      continue
+    }
+    head.push("{h.name}: {h.value}\r\n")
+  }
+  if use_chunks {
+    head.push("Transfer-Encoding: chunked\r\n")
+  } else {
+    head.push("Content-Length: {resp.body.len}\r\n")
+  }
+  if keep {
+    head.push("Connection: keep-alive\r\n")
+  } else {
+    head.push("Connection: close\r\n")
+  }
+  head.push("\r\n")
+  if use_chunks {
+    c.write(head)?
+    for ch in resp.chunks {
+      c.write("{_hex(ch.len)}\r\n")?
+      c.write(ch)?
+      c.write("\r\n")?
+    }
+    c.write("0\r\n\r\n")?
+    return
+  }
+  head.push(resp.body)
+  c.write(head)?
+}
+
+fn _reason(status i64) Str {
+  match status {
+    200 => "OK"
+    201 => "Created"
+    202 => "Accepted"
+    204 => "No Content"
+    206 => "Partial Content"
+    301 => "Moved Permanently"
+    302 => "Found"
+    303 => "See Other"
+    304 => "Not Modified"
+    307 => "Temporary Redirect"
+    308 => "Permanent Redirect"
+    400 => "Bad Request"
+    401 => "Unauthorized"
+    403 => "Forbidden"
+    404 => "Not Found"
+    405 => "Method Not Allowed"
+    408 => "Request Timeout"
+    409 => "Conflict"
+    411 => "Length Required"
+    413 => "Payload Too Large"
+    414 => "URI Too Long"
+    429 => "Too Many Requests"
+    431 => "Request Header Fields Too Large"
+    500 => "Internal Server Error"
+    501 => "Not Implemented"
+    502 => "Bad Gateway"
+    503 => "Service Unavailable"
+    504 => "Gateway Timeout"
+    _ => "Status"
+  }
+}
+
+// ------------------------------------------------------------------ client
+
+// One response message after framing has been removed.
+struct WireMsg {
+  head Str,
+  body Str,
+}
+
+fn _is_chunked(head Str) bool {
+  for line in head.lines() {
+    l := line.lower()
+    if l.starts_with("transfer-encoding:") && l.contains("chunked") {
+      return true
+    }
+  }
+  false
+}
+
+fn _hex_int(s Str) ?i64 {
+  if s.len == 0 { return None }
+  n := 0
+  for i in 0..s.len {
+    match _hexval(s[i]) {
+      Some(v) => n = n * 16 + v
+      None => return None
+    }
+  }
+  n
+}
+
+// Decodes a complete chunked body; None if more bytes are needed (or the framing is bad).
+fn _decode_chunked(raw Str) ?Str {
+  out := ""
+  at := 0
+  while true {
+    rel := raw[at..].find("\r\n")
+    match rel {
+      None => return None
+      Some(r) => {
+        line := raw[at..at + r]
+        size_text := line
+        match line.find(";") {
+          Some(semi) => { size_text = line[0..semi] }
+          None => {}
+        }
+        match _hex_int(size_text.trim()) {
+          None => return None
+          Some(size) => {
+            body_at := at + r + 2
+            if size == 0 {
+              if raw.len < body_at + 2 { return None }
+              if raw[body_at..body_at + 2] == "\r\n" { return out }
+              if raw[body_at..].find("\r\n\r\n").is_some() { return out }
+              return None
+            }
+            if raw.len < body_at + size + 2 { return None }
+            if raw[body_at + size..body_at + size + 2] != "\r\n" { return None }
+            out.push(raw[body_at..body_at + size])
+            at = body_at + size + 2
+          }
+        }
+      }
+    }
+  }
+}
+
+// Reads one response message (head and body) from a connection.
+fn _read_msg(mut c Conn) WireMsg !Error +net {
+  data := ""
+  while true {
+    match data.find("\r\n\r\n") {
+      Some(n) => {
+        head := data[0..n]
+        if _is_chunked(head) {
+          body_at := n + 4
+          while true {
+            raw := data[body_at..]
+            match _decode_chunked(raw) {
+              Some(body) => return WireMsg{head: head, body: body}
+              None => {}
+            }
+            more := c.read(65536)?
+            if more.len() == 0 {
+              return WireMsg{head: head, body: raw.copy()}
+            }
+            data.push(more)
+            if data.len() > 16777216 { return Err(Invalid("http: message too large")) }
+          }
+        }
+        need := n + 4 + _content_length(head)
+        while data.len < need {
+          more := c.read(65536)?
+          if more.len() == 0 {
+            return WireMsg{head: head, body: data[n + 4..]}
+          }
+          data.push(more)
+        }
+        return WireMsg{head: head, body: data[n + 4..need]}
+      }
+      None => {}
+    }
+    more := c.read(65536)?
+    if more.len() == 0 {
+      return WireMsg{head: data.copy(), body: ""}
+    }
+    data.push(more)
+    if data.len() > 16777216 { return Err(Invalid("http: message too large")) }
+  }
+}
+
+fn _content_length(head Str) i64 {
+  for line in head.lines() {
+    if line.lower().starts_with("content-length:") {
+      return line[15..].trim().int().or(0)
+    }
+  }
+  0
+}
 
 fn _request(method Str, url Str, body Str) Resp !Error +net {
   if !url.starts_with("http://") { return Err(Invalid("http: only http:// URLs are supported")) }
@@ -185,18 +871,34 @@ fn _request(method Str, url Str, body Str) Resp !Error +net {
   }
   c := tcp.connect(host, port)?
   c.write("{method} {path} HTTP/1.1\r\nHost: {hostport}\r\nContent-Length: {body.len()}\r\nConnection: close\r\n\r\n{body}")?
-  data := _read_msg(mut c)?
-  head_end := data.find("\r\n\r\n").ok_or(Invalid("http: incomplete response"))?
-  lines := data[0..head_end].lines()
+  msg := _read_msg(mut c)?
+  lines := msg.head.lines()
   status_line := lines.first().ok_or(Invalid("http: empty response"))?
   parts := status_line.split(" ")
-  if parts.len() < 2 { return Err(Invalid("http: bad status line")) }
+  if parts.len < 2 { return Err(Invalid("http: bad status line")) }
   status := parts[1].int().ok_or(Invalid("http: bad status"))?
   ctype := "text/plain"
-  for line in lines {
-    if line.lower().starts_with("content-type:") { ctype = line[13..].trim() }
+  headers := Vec<Header>.new()
+  for i, line in lines {
+    if i == 0 { continue }
+    match line.find(":") {
+      Some(colon) => {
+        name := line[0..colon].trim()
+        value := line[colon + 1..].trim()
+        if name.lower() == "content-type" { ctype = value.copy() }
+        headers.push(Header{name: name.copy(), value: value.copy()})
+      }
+      None => {}
+    }
   }
-  Resp{status, ctype, body: data[head_end + 4..]}
+  Resp{
+    status: status,
+    ctype: ctype,
+    body: msg.body,
+    headers: headers,
+    chunks: [],
+    chunked: _is_chunked(msg.head),
+  }
 }
 
 // Sends a GET request.
