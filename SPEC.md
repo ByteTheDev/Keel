@@ -1164,17 +1164,56 @@ fn listen(port i64) Listener !Error +net
 fn listen_local(port i64) Listener !Error +net       // 127.0.0.1 only
 fn Listener.accept(mut self) Conn !Error +net
 fn connect(host Str, port i64) Conn !Error +net
+fn listen_backlog(port i64, backlog i64) Listener !Error +net
+fn listen_local_backlog(port i64, backlog i64) Listener !Error +net
 fn Conn.read(mut self, max i64) Str !Error +net     // "" at end of stream
 fn Conn.write(mut self, data Str) !Error +net
-// http (HTTP/1.1, one thread per connection, Connection: close)
-struct Req { method Str, path Str, query Map<Str, Str>, headers Map<Str, Str>, body Str }
-struct Resp { status i64, ctype Str, body Str }
+fn Conn.set_timeout(mut self, read_ms i64, write_ms i64) !Error +net  // 0 disables
+// http (HTTP/1.1 server with keep-alive and a bounded worker pool; see also docs/apps.md)
+struct Req { method Str, path Str, query Map<Str, Str>, headers Map<Str, Str>, body Str, params Map<Str, Str> }
+struct Header { name Str, value Str }
+struct Resp { status i64, ctype Str, body Str, headers Vec<Header>, chunks Vec<Str>, chunked bool }
+struct Options { port i64, local bool, workers i64, backlog i64, max_header i64,
+                 max_body i64, read_timeout_ms i64, write_timeout_ms i64, idle_timeout_ms i64 }
+fn options() Options                 // :8080, all interfaces, 4 workers, backlog 64,
+                                     // 16 KiB head, 1 MiB body, 5 s read/write/idle timeouts
+fn Options.with_port(own self, port i64) Options       // also with_local, with_workers,
+fn Options.with_backlog(own self, n i64) Options       // with_max_header, with_max_body,
+fn Options.with_read_timeout(own self, ms i64) Options // with_write_timeout, with_idle_timeout
 fn serve<S>(port i64, own st S, h fn(Req, S) Resp +io +fs +net +db +time) !Error +io +fs +net +db +time
 fn serve_local<S>(port i64, own st S, h fn(Req, S) Resp +io +fs +net +db +time) !Error +io +fs +net +db +time
+fn serve_with<S>(opts Options, own st S, h fn(Req, S) Resp +io +fs +net +db +time) !Error +io +fs +net +db +time
+fn serve_tls<S>(cert Str, key Str, port i64, own st S, h fn(Req, S) Resp +io +fs +net +db +time) !Error +io +fs +net +db +time
+fn serve_tls_with<S>(opts Options, cert Str, key Str, own st S, h fn(Req, S) Resp +io +fs +net +db +time) !Error +io +fs +net +db +time
+                                     // both TLS functions return Err(Other(...)): the runtime is plain TCP
 fn text(status i64, body Str) Resp
 fn json(status i64, body Str) Resp
+fn empty(status i64) Resp
+fn chunked(status i64, chunks Vec<Str>) Resp   // Transfer-Encoding: chunked
+fn Resp.header(own self, name Str, value Str) Resp
+fn Resp.cookie(own self, name Str, value Str) Resp
+fn Resp.cookie_with(own self, name Str, value Str, attrs Str) Resp
+fn redirect(location Str) Resp                  // 302
+fn redirect_to(status i64, location Str) Resp
+fn Req.header(self, name Str) ?Str             // case-insensitive
+fn Req.param(self, name Str) ?Str               // router path parameter
+fn Req.raw_body(self) Str
+fn Req.cookies(self) Map<Str, Str>             // and Req.cookie(name), Req.form(), Req.form_value(name)
+struct Router<S> { routes Vec<Route<S>>, state S }
+fn router<S>(own st S) Router<S>
+fn Router<S>.get(mut self, path Str, h fn(Req, S) Resp +io +fs +net +db +time)
+                                     // also post, put, patch, delete, head, any, route(method, path, h)
+fn Router<S>.handle(self, req Req) Resp +io +fs +net +db +time  // 404, or 405 with Allow
+fn Router<S>.serve(own self, port i64) !Error +io +fs +net +db +time
+fn Router<S>.serve_with(own self, opts Options) !Error +io +fs +net +db +time
 fn get(url Str) Resp !Error +net
 fn post(url Str, body Str) Resp !Error +net
+// HTTP/1.1 keep-alive is the default; Connection: close closes; HTTP/1.0 needs Connection: keep-alive.
+// Idle keep-alive connections close silently; a timed-out request gets 408, too-large headers 431,
+// too-large bodies 413, and a full worker queue 503. Paths starting with ':' capture parameters,
+// for example /users/:id. Request bodies using Transfer-Encoding: chunked are rejected with 400.
+// Handler effects stay fn(Req, S) Resp +io +fs +net +db +time: the effect list is a ceiling, so a
+// handler may use a subset; narrowing it would reject handlers that use the dropped effects.
 // db (SQLite; Db is a resource)
 enum Val { Null, Int(i64), Real(f64), Text(Str) }
 fn open(path Str) Db !Error +db

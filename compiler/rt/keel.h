@@ -544,10 +544,12 @@ double rt_math_atan2(double y, double x, KLoc l);
 
 KListener rt_tcp__listen(int64_t port, int64_t *err, KLoc l);
 KListener rt_tcp__listen_local(int64_t port, int64_t *err, KLoc l);
+KListener rt_tcp__listen_opts(int64_t port, int64_t local, int64_t backlog, int64_t *err, KLoc l);
 KConn rt_tcp__connect(KStr host, int64_t port, int64_t *err, KLoc l);
 KConn rt_Listener__accept(KListener *self, int64_t *err, KLoc l);
 KStr rt_Conn__read(KConn *self, int64_t max, int64_t *err, KLoc l);
 void rt_Conn__write(KConn *self, KStr data, int64_t *err, KLoc l);
+void rt_Conn__set_timeout(KConn *self, int64_t read_ms, int64_t write_ms, int64_t *err, KLoc l);
 
 KDb rt_db__open(KStr path, KStr *err, KLoc l);
 bool rt_Db__prepare(KDb *self, KStr sql, KStr *err, KLoc l);

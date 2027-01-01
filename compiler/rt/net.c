@@ -22,6 +22,7 @@ static int64_t k_neterr(void) {
   switch (e) {
     case WSAEACCES: return EACCES;
     case WSAETIMEDOUT: return 110; /* what _ioerr expects for Timeout */
+    case WSAEWOULDBLOCK: return 110; /* a send/recv timeout on Windows */
     default: return e;
   }
 }
@@ -49,9 +50,14 @@ typedef int KSocket;
 #include <netinet/tcp.h>
 #include <signal.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 
-static int64_t k_neterr(void) { return errno == ETIMEDOUT ? 110 : errno; }
+static int64_t k_neterr(void) {
+  int e = errno;
+  if (e == ETIMEDOUT || e == EAGAIN || e == EWOULDBLOCK) return 110;
+  return e;
+}
 
 static void k_net_init(void) {
   static _Atomic int done = 0;
@@ -71,7 +77,7 @@ void k_listener_drop(KListener l) {
 }
 
 // Listens on port, on every interface, or on 127.0.0.1 only when local is set.
-static KListener k_listen(int64_t port, bool local, int64_t *err) {
+static KListener k_listen(int64_t port, bool local, int64_t backlog, int64_t *err) {
   k_net_init();
   *err = 0;
   // a local listener is IPv4 127.0.0.1: clients name it by that address
@@ -104,7 +110,8 @@ static KListener k_listen(int64_t port, bool local, int64_t *err) {
     a.sin_addr.s_addr = htonl(local ? INADDR_LOOPBACK : INADDR_ANY);
     rc = bind(fd, (struct sockaddr *)&a, sizeof a);
   }
-  if (rc != 0 || listen(fd, 128) != 0) {
+  int bl = backlog < 1 ? 128 : backlog > 4096 ? 4096 : (int)backlog;
+  if (rc != 0 || listen(fd, bl) != 0) {
     *err = K_ERROR();
     K_CLOSE(fd);
     return (KListener){0};
@@ -114,12 +121,17 @@ static KListener k_listen(int64_t port, bool local, int64_t *err) {
 
 KListener rt_tcp__listen(int64_t port, int64_t *err, KLoc l) {
   (void)l;
-  return k_listen(port, false, err);
+  return k_listen(port, false, 128, err);
 }
 
 KListener rt_tcp__listen_local(int64_t port, int64_t *err, KLoc l) {
   (void)l;
-  return k_listen(port, true, err);
+  return k_listen(port, true, 128, err);
+}
+
+KListener rt_tcp__listen_opts(int64_t port, int64_t local, int64_t backlog, int64_t *err, KLoc l) {
+  (void)l;
+  return k_listen(port, local != 0, backlog, err);
 }
 
 KConn rt_tcp__connect(KStr host, int64_t port, int64_t *err, KLoc l) {
@@ -223,4 +235,36 @@ void rt_Conn__write(KConn *self, KStr data, int64_t *err, KLoc l) {
     }
     off += n;
   }
+}
+
+void rt_Conn__set_timeout(KConn *self, int64_t read_ms, int64_t write_ms, int64_t *err, KLoc l) {
+  (void)l;
+  *err = 0;
+  if (!self->fd1) {
+    *err = EBADF;
+    return;
+  }
+  KSocket s = (KSocket)(self->fd1 - 1);
+#ifdef _WIN32
+  DWORD r = read_ms > 0 ? (DWORD)read_ms : 0;
+  DWORD w = write_ms > 0 ? (DWORD)write_ms : 0;
+  if (setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&r, sizeof r) != 0 ||
+      setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (const char *)&w, sizeof w) != 0) {
+    *err = K_ERROR();
+  }
+#else
+  struct timeval r = {0}, w = {0};
+  if (read_ms > 0) {
+    r.tv_sec = read_ms / 1000;
+    r.tv_usec = (read_ms % 1000) * 1000;
+  }
+  if (write_ms > 0) {
+    w.tv_sec = write_ms / 1000;
+    w.tv_usec = (write_ms % 1000) * 1000;
+  }
+  if (setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &r, sizeof r) != 0 ||
+      setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &w, sizeof w) != 0) {
+    *err = K_ERROR();
+  }
+#endif
 }

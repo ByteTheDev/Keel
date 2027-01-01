@@ -24,11 +24,21 @@ enum Val { Null, Int(i64), Real(f64), Text(Str) }
 // A database row: column names and values.
 struct Row { cols Vec<Str>, vals Vec<Val> }
 
-// An HTTP request.
-struct Req { method Str, path Str, query Map<Str, Str>, headers Map<Str, Str>, body Str }
+// An HTTP request. `params` holds path parameters matched by a router.
+struct Req { method Str, path Str, query Map<Str, Str>, headers Map<Str, Str>, body Str, params Map<Str, Str> }
 
-// An HTTP response.
-struct Resp { status i64, ctype Str, body Str }
+// One HTTP response header. Set-Cookie uses one Header per cookie.
+struct Header { name Str, value Str }
+
+// An HTTP response. `chunks` (when non-empty or `chunked`) is sent with chunked framing.
+struct Resp {
+  status i64,
+  ctype Str,
+  body Str,
+  headers Vec<Header>,
+  chunks Vec<Str>,
+  chunked bool,
+}
 
 // ---------------------------------------------------------------- core functions
 
