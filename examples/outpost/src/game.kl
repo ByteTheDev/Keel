@@ -1,0 +1,177 @@
+// The rules: who moves how, and what happens when things touch. No window in here, so the tests
+// play the game without one.
+
+walk_speed := 1.7
+run_speed := 4.6
+hero_height := 1.7
+hero_radius := 0.3
+
+// What the player holds down.
+struct Keys { ahead bool, back bool, left bool, right bool, run bool }
+
+fn no_keys() Keys { Keys{ahead: false, back: false, left: false, right: false, run: false} }
+
+struct Coin { body physics.Body, index i64, taken bool }
+
+struct Game {
+  world physics.World,
+  hero physics.Body,
+  friend physics.Body,
+  lift physics.Body,
+  crates Vec<physics.Body>,
+  balls Vec<physics.Body>,
+  coins Vec<Coin>,
+  // Which way the hero looks, and the friend, in degrees around the vertical.
+  heading f64,
+  friend_heading f64,
+  // Speed over the ground now; it takes a moment to change.
+  vx f64,
+  vz f64,
+  // Seconds since the hero last stood on something.
+  aloft f64,
+  clock f64,
+  found i64,
+}
+
+fn new() Game !Error {
+  w := physics.world(14.0)
+  for b in level.blocks() {
+    body := w.add_fixed(physics.cuboid(b.width, b.height, b.depth), b.x, b.y, b.z)?
+    w.turn(body, 0.0 - b.tilt, 0.0, 0.0)?
+    w.set_friction(body, 0.8)?
+  }
+  for t in level.trees() { w.add_fixed(physics.cylinder(0.23, 2.0), t.x, 1.0, t.z)? }
+  mill := level.mill()
+  w.add_fixed(physics.cylinder(1.25, 4.0), mill.x, 2.0, mill.z)?
+
+  at := level.lift_start()
+  lift := w.add_kinematic(physics.cuboid(level.lift_width, 0.3, 3.0), at.x, at.y, at.z)?
+  w.set_velocity(lift, 0.0, 0.8, 0.0)?
+
+  crates := Vec<physics.Body>.new()
+  for c in level.crates() {
+    body := w.add_dynamic(physics.cuboid(0.9, 0.9, 0.9), c.x, c.y, c.z)?
+    w.set_mass(body, 18.0)?
+    crates.push(body)
+  }
+  balls := Vec<physics.Body>.new()
+  for b in level.balls() {
+    body := w.add_dynamic(physics.ball(0.5), b.x, b.y, b.z)?
+    w.set_mass(body, 4.0)?
+    w.set_bounce(body, 0.6)?
+    w.set_damping(body, 0.1, 0.4)?
+    balls.push(body)
+  }
+  coins := Vec<Coin>.new()
+  spots := level.coins()
+  for i in 0..spots.len() {
+    body := w.add_fixed(physics.ball(0.45), spots[i].x, spots[i].y, spots[i].z)?
+    w.set_sensor(body, true)?
+    coins.push(Coin{body: body, index: i, taken: false})
+  }
+  hero := w.add_character(hero_radius, hero_height, 0.0, hero_height / 2.0 + 0.05, 0.0)?
+  friend := w.add_character(hero_radius, hero_height, -9.0, hero_height / 2.0 + 0.05, -1.0)?
+  Game{
+    world: w, hero: hero, friend: friend, lift: lift, crates: crates, balls: balls, coins: coins, heading: 0.0,
+    friend_heading: 0.0, vx: 0.0, vz: 0.0, aloft: 0.0, clock: 0.0, found: 0,
+  }
+}
+
+// The way from `from` towards `to` in degrees, the short way round, `share` of it.
+fn turned(from f64, to f64, share f64) f64 {
+  way := to - from
+  while way > 180.0 { way -= 360.0 }
+  while way < -180.0 { way += 360.0 }
+  from + way * share
+}
+
+fn clamp(v f64, low f64, high f64) f64 { if v < low { low } else if v > high { high } else { v } }
+
+// Share of a change that happens in `dt` when it settles at `rate` a second, at any frame rate.
+fn ease(rate f64, dt f64) f64 { 1.0 - math.exp(0.0 - rate * dt) }
+
+fn heading_of(x f64, z f64) f64 { math.atan2(x, z) * 180.0 / math.pi }
+
+// Let `dt` seconds pass. `yaw` is the way the camera looks, in degrees around the vertical.
+// Returns the coins that were picked up.
+fn Game.update(mut self, keys Keys, yaw f64, dt f64) Vec<i64> !Error {
+  self.clock += dt
+  // The wanted direction, as the player sees it.
+  ahead := (if keys.ahead { 1.0 } else { 0.0 }) - (if keys.back { 1.0 } else { 0.0 })
+  aside := (if keys.right { 1.0 } else { 0.0 }) - (if keys.left { 1.0 } else { 0.0 })
+  a := yaw * math.pi / 180.0
+  x := ahead * math.sin(a) - aside * math.cos(a)
+  z := ahead * math.cos(a) + aside * math.sin(a)
+  size := math.sqrt(x * x + z * z)
+  speed := if size == 0.0 { 0.0 } else { (if keys.run { run_speed } else { walk_speed }) / size }
+  steer := ease(if self.aloft > 0.1 { 3.0 } else { 11.0 }, dt)
+  self.vx += (x * speed - self.vx) * steer
+  self.vz += (z * speed - self.vz) * steer
+  self.world.walk(self.hero, self.vx, self.vz)?
+  if size > 0.0 { self.heading = turned(self.heading, heading_of(x, z), ease(12.0, dt)) }
+  self.world.turn(self.hero, 0.0, self.heading, 0.0)?
+
+  // The friend strolls around a circle in front of the mill.
+  p := self.world.position(self.friend)?
+  out := heading_of(p.x + 9.0, p.z - 1.0)
+  self.friend_heading = turned(self.friend_heading, out + 100.0, ease(4.0, dt))
+  h := self.friend_heading * math.pi / 180.0
+  self.world.walk(self.friend, math.sin(h) * 1.5, math.cos(h) * 1.5)?
+  self.world.turn(self.friend, 0.0, self.friend_heading, 0.0)?
+
+  height := self.world.position(self.lift)?.y
+  if height >= level.lift_high { self.world.set_velocity(self.lift, 0.0, -0.8, 0.0)? }
+  if height <= level.lift_low { self.world.set_velocity(self.lift, 0.0, 0.8, 0.0)? }
+
+  self.world.step(dt)?
+  self.aloft = if self.world.grounded(self.hero)? { 0.0 } else { self.aloft + dt }
+
+  // Whoever falls into the sea starts again.
+  if self.world.position(self.hero)?.y < -6.0 {
+    self.world.place(self.hero, 0.0, hero_height, 0.0)?
+    self.world.set_velocity(self.hero, 0.0, 0.0, 0.0)?
+  }
+  taken := Vec<i64>.new()
+  for c in self.world.contacts()? {
+    if c.began && c.sensor && c.has(self.hero) {
+      for i in 0..self.coins.len() {
+        if !self.coins[i].taken && c.has(self.coins[i].body) {
+          self.coins[i].taken = true
+          self.found += 1
+          taken.push(i)
+        }
+      }
+    }
+  }
+  for i in taken { self.world.remove(self.coins[i].body)? }
+  taken
+}
+
+fn Game.jump(mut self) !Error { self.world.jump(self.hero, 1.35)? }
+
+fn Game.done(self) bool { self.found == self.coins.len() }
+
+// Speed over the ground, for the walking animations.
+fn Game.pace(self, who physics.Body) f64 !Error { self.world.velocity(who)?.level() }
+
+// In the air for real, not only over the edge of a step.
+fn Game.flying(self) bool !Error { self.aloft > 0.15 || (self.aloft > 0.0 && self.world.velocity(self.hero)?.y > 1.5) }
+
+// ---------- The camera ----------
+
+struct Camera { x f64, y f64, z f64, look_x f64, look_y f64, look_z f64 }
+
+// Behind the hero, `back` away, looking along `yaw` from `pitch` degrees above. It comes closer
+// when something is in between.
+fn Game.camera(self, yaw f64, pitch f64, back f64) Camera !Error {
+  p := self.world.position(self.hero)?
+  eye := physics.Vec3{x: p.x, y: p.y + 0.55, z: p.z}
+  a := yaw * math.pi / 180.0
+  up := pitch * math.pi / 180.0
+  away := physics.Vec3{x: 0.0 - math.sin(a) * math.cos(up), y: math.sin(up), z: 0.0 - math.cos(a) * math.cos(up)}
+  far := match self.world.sweep(0.25, eye, away, back, self.hero)? {
+    Some(hit) => clamp(hit.distance, 0.6, back)
+    None => back
+  }
+  Camera{x: eye.x + away.x * far, y: eye.y + away.y * far, z: eye.z + away.z * far, look_x: eye.x, look_y: eye.y, look_z: eye.z}
+}

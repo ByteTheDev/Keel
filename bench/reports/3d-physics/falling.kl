@@ -1,0 +1,19 @@
+// What a step of physics costs, without a window: 1,000 boxes that fall into a heap.
+fn main() !Error {
+  w := physics.world(9.81)
+  w.add_fixed(physics.cuboid(40.0, 1.0, 40.0), 0.0, -0.5, 0.0)?
+  for i in 0..1000 {
+    w.add_dynamic(physics.cuboid(0.5, 0.5, 0.5), f64(i % 10) * 0.55 - 2.5, 0.5 + f64(i / 100) * 0.7, f64(i / 10 % 10) * 0.55 - 2.5)?
+  }
+  for second in 1..11 {
+    worst := 0
+    start := time.mono()
+    for i in 0..60 {
+      before := time.mono()
+      w.step(1.0 / 60.0)?
+      took := time.mono() - before
+      if took > worst { worst = took }
+    }
+    print("second {second}: {(time.mono() - start) / 60000} us a step, worst {worst / 1000}")
+  }
+}

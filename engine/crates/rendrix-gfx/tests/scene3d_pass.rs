@@ -725,3 +725,39 @@ fn time_moves_what_has_motion_and_nothing_else() {
     assert_eq!(difference(&shots[0], &shots[1]), 0.0);
     assert!(difference(&shots[2], &shots[3]) > 0.3);
 }
+
+/// Twenty figures of 16 joints need more than one palette. Each is a small quad at the origin that
+/// its last joint moves to a column of its own.
+#[test]
+fn every_figure_follows_its_own_joints_however_many_there_are() {
+    let (mut meshes, mut skins) = (Vec::new(), Vec::new());
+    for f in 0..20 {
+        let first = meshes.len();
+        for j in 0..16 {
+            let x = if j == 15 { f as f32 - 9.5 } else { 0.0 };
+            meshes.push(serde_json::json!({ "geo": { "kind": "group" }, "transform": { "pos": [x, 0, 0] } }));
+        }
+        skins.push(serde_json::json!({ "joints": (first..first + 16).collect::<Vec<_>>() }));
+        // In two parts, upper and lower, as a figure with two materials is.
+        for (low, high) in [(0.0, 2.0), (-2.0, 0.0)] {
+            meshes.push(serde_json::json!({
+                "skin": f,
+                "geo": { "kind": "tris", "verts": [-0.3, low, 0, 0.3, low, 0, 0.3, high, 0, -0.3, high, 0], "indices": [0, 1, 2, 0, 2, 3],
+                         "normals": [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1],
+                         "joints": vec![15; 16], "weights": [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0] },
+                "material": { "color": [0, 0, 0, 1], "emissive": [0, 0, 1], "unlit": true, "cull": "none" }
+            }));
+        }
+    }
+    let desc = serde_json::json!({
+        "camera": { "fovY": 90, "near": 0.1, "far": 50, "position": [0, 0, 10], "lookAt": [0, 0, 0] },
+        "meshes": meshes, "skins": skins, "lights": []
+    });
+    let Some((img, ..)) = render(&desc.to_string(), 400, 400) else { return };
+    for f in 0..20 {
+        let x = (200.0 + (f as f32 - 9.5) * 20.0) as u32;
+        for y in [180, 220] {
+            assert!(px(&img, 400, x, y)[2] > 120, "figure {f} at {x}, {y}: {:?}", px(&img, 400, x, y));
+        }
+    }
+}

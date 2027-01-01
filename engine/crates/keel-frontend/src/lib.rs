@@ -8,6 +8,7 @@ pub mod ffi;
 pub mod gpu;
 pub mod objects;
 mod dev;
+pub mod models;
 #[cfg(all(feature = "app-entry", any(target_os = "android", target_os = "ios")))]
 mod entry;
 mod ops;
@@ -58,6 +59,15 @@ pub(crate) fn host_call(op: &str, args: &[Val]) -> Result<Val, String> {
     session(|s| s.app.host.borrow_mut().call(op, args))
 }
 
+/// Find a directory of assets: from the working directory, in the project that `keel app` runs, or
+/// beside the program, where `keel app package` puts it.
+fn asset_dir(name: &str) -> std::io::Result<std::path::PathBuf> {
+    let found = std::fs::canonicalize(name);
+    let project = std::env::var_os("KEEL_APP_DIR").map(std::path::PathBuf::from);
+    let beside = std::env::current_exe().and_then(std::fs::canonicalize).ok().and_then(|e| Some(e.parent()?.to_path_buf()));
+    found.or_else(|e| [project, beside].into_iter().flatten().find_map(|dir| std::fs::canonicalize(dir.join(name)).ok()).ok_or(e))
+}
+
 /// Open one window on the calling thread and return its handle. `assets` is a directory for
 /// relative image, font and media paths, or empty.
 #[no_mangle]
@@ -74,7 +84,7 @@ pub unsafe extern "C" fn keel_ui_open(title: *const c_char, css: *const c_char, 
             let assets = if assets.is_empty() {
                 Assets::default()
             } else {
-                let path = std::fs::canonicalize(assets).map_err(|e| format!("asset directory: {e}"))?;
+                let path = asset_dir(assets).map_err(|e| format!("asset directory '{assets}': {e}"))?;
                 if !path.is_dir() {
                     return Err("asset path is not a directory".into());
                 }

@@ -1,0 +1,97 @@
+// The program measured on both versions, so it uses nothing newer than v0.3.0.
+//   objects <mode> <milliseconds>
+// still: 20 objects at rest. separate: 1,000 spinning meshes. copies: one spinning mesh, 1,000 times.
+// update: 1,000 meshes, each placed by the program in every frame.
+fn place(i i64) Vec<f64> { [f64(i % 40) * 0.5 - 9.75, f64(i / 40) * 0.5 - 6.0, 0.0] }
+
+fn scene(mode Str) frontend.Scene {
+  s := frontend.scene()
+  s.camera(45.0, 0.0, 0.0, 19.0, 0.0, 0.0, 0.0)
+  s.background("#101820")
+  s.dir_light(-0.4, -1.0, -0.6, 1.0, 1.0, 1.0, 1.2)
+  s.tonemap("aces")
+  gold := frontend.material_css("#ccaa55")
+  gold.pbr(0.3, 0.4)
+  if mode == "copies" {
+    m := frontend.mesh("box")
+    m.size([0.3, 0.3, 0.3])
+    m.material(gold)
+    m.spin(0.0, 20.0, 0.0)
+    for i in 0..1000 {
+      p := place(i)
+      m.copy_at(p[0], p[1], p[2], 1.0, 1.0, 1.0)
+    }
+    s.add(m)
+    return s
+  }
+  for i in 0..if mode == "still" || mode == "start" { 20 } else { 1000 } {
+    p := place(i)
+    m := frontend.mesh("box")
+    m.size([0.3, 0.3, 0.3])
+    m.material(gold)
+    m.at(p[0], p[1], p[2])
+    if mode == "separate" { m.spin(0.0, 20.0, 0.0) }
+    s.add(m)
+  }
+  s
+}
+
+fn render(mode Str) frontend.Node {
+  root := frontend.div()
+  root.on_signal("finish", 2)
+  // Counting frames asks for frames, so the resting scene does not.
+  if mode != "still" { root.on("frame", 1) }
+  stage := frontend.element("rendrix-scene")
+  stage.id("view")
+  stage.style("width:960px;height:600px;display:block")
+  stage.scene(scene(mode))
+  root.child(own stage)
+  root
+}
+
+fn finish(p frontend.Poster, ms i64) +io +time {
+  time.sleep(ms)
+  match p.post("finish", "") {
+    Ok(_) => {}
+    Err(_) => {}
+  }
+}
+
+fn main() !Error {
+  args := os.args()
+  mode := args[1]
+  win := frontend.window("Benchmark", `body { margin: 0; background: #101820; }`, 960, 600)?
+  win.show(render(mode))?
+  // A covered window is not drawn at full rate.
+  win.always_on_top(true)?
+  timer := spawn finish(win.poster()?, args[2].int()!)
+  times := Vec<f64>.new()
+  clock := 0.0
+  while true {
+    match win.step()? {
+      Quit => break
+      Draw => {}
+      Event(ev) => {
+        if ev.handler == 2 { break }
+        if ev.handler == 1 {
+          if mode == "start" { break }
+          times.push(ev.dt)
+          clock += ev.dt
+          if mode == "update" {
+            for i in 0..1000 {
+              p := place(i)
+              t := frontend.spec()
+              t.vec("pos", [p[0], p[1] + math.sin(clock + f64(i)) * 0.1, p[2]])
+              win.set_mesh_transform("#view", i, t)?
+            }
+          }
+        }
+      }
+    }
+  }
+  for t in times { print(t) }
+  errors := win.errors()
+  for e in errors { log(e) }
+  win.close()?
+  os.exit(0)
+}

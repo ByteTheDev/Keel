@@ -32,8 +32,8 @@ work directly on native app directories.
 ## Offscreen scripted rendering and E2E testing
 
 Use `keel app render` to execute any native Keel app against a headless GPU target with a JSON
-interaction script (`wait`, `click`, `screenshot`, `expect_text`, `expect_attr`, `expect_visible`,
-`expect_no_errors`):
+interaction script (`wait`, `click`, `key_down`, `key_up`, `screenshot`, `expect_text`, `expect_attr`,
+`expect_visible`, `expect_no_errors`):
 
 ```sh
 keel app render examples/frontend_showcase --script examples/frontend_showcase/e2e.json
@@ -136,7 +136,8 @@ the graphics engine.
 
 `keel app package <dir>` builds a relocatable directory in `dist/<name>/` containing the native
 executable and its adjacent `libkeel_frontend` shared library (`@loader_path` on macOS, `$ORIGIN`
-on Linux). Set `KEEL_FRONTEND_PROFILE=release` for LTO-optimized release engine libraries, or
+on Linux). A program that uses `physics` gets `libkeel_physics` as well, and an `assets/` folder in the
+project is copied beside the executable. Set `KEEL_FRONTEND_PROFILE=release` for LTO-optimized release engine libraries, or
 `KEEL_FRONTEND_LIB_DIR` to link against a prebuilt library directory.
 
 See [native-frontend.md](native-frontend.md) for the complete `frontend` API reference.

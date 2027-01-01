@@ -1,0 +1,91 @@
+// Animated models: crossfades, speed, morph targets, and adding and removing copies while the
+// scene runs. Run it from the repository: keel run examples/native_models.kl
+struct State { clip Str, slow bool, shown i64 }
+
+fn clip_names() Vec<Str> { ["Idle", "Walk", "Run", "Cheer"] }
+
+fn scene() frontend.Scene {
+  s := frontend.scene()
+  s.camera(32.0, 0.0, 1.8, 7.0, 0.0, 0.9, 0.0)
+  s.orbit(0.0)
+  s.environment("studio", 1.0, false)
+  s.background("#dfe7ee")
+  s.shadows(true)
+  s.tonemap("agx")
+  s.dir_light(-0.4, -1.0, -0.5, 1.0, 0.97, 0.9, 1.1)
+  grey := frontend.material_css("#c9d2da")
+  grey.pbr(0.0, 0.9)
+  floor := frontend.mesh("cylinder")
+  floor.size([9.0, 0.2, 9.0])
+  floor.at(0.0, -0.1, 0.0)
+  floor.material(grey)
+  s.add(floor)
+  // Part of the description: this one is always there. The others come and go.
+  s.model("First", "hero.glb", 0.0, 0.0, 0.0, 0.0, 1.0, "Idle")
+  s
+}
+
+fn render(state State) frontend.Node {
+  root := frontend.div()
+  root.class("app")
+  stage := frontend.element("rendrix-scene")
+  stage.id("view")
+  stage.class("view")
+  stage.label("People who stand, walk, run or cheer")
+  stage.scene(scene())
+  root.child(own stage)
+  bar := frontend.div()
+  bar.class("bar")
+  names := clip_names()
+  for i in 0..names.len() {
+    button := frontend.button(names[i], u32(10 + i))
+    button.attr("aria-pressed", if names[i] == state.clip { "true" } else { "false" })
+    bar.child(own button)
+  }
+  bar.child(frontend.button(if state.slow { "Full speed" } else { "Slow motion" }, 1))
+  bar.child(frontend.button("Add one", 2))
+  bar.child(frontend.button("Remove one", 3))
+  root.child(own bar)
+  root
+}
+
+fn main() !Error {
+  css := `body { margin: 0; overflow: hidden; font-family: system-ui, sans-serif; }
+.app { position: relative; width: 100vw; height: 100vh; }
+.view { position: absolute; inset: 0; width: 100vw; height: 100vh; }
+.bar { position: absolute; left: 24px; bottom: 24px; display: flex; gap: 8px; }
+button { padding: 10px 16px; border: 0; border-radius: 12px; background: #1f2d3a; color: #fff; font-size: 14px; }
+button[aria-pressed="true"] { background: #e0703a; }`
+  win := frontend.window_in("Models", css, "examples/outpost/assets", 960, 640)?
+  state := State{clip: "Idle", slow: false, shown: 1}
+  win.show(render(state))?
+  while true {
+    match win.step()? {
+      Quit => break
+      Draw => win.show(render(state))?
+      Event(ev) => {
+        if ev.handler == 1 { state.slow = !state.slow }
+        if ev.handler == 2 && state.shown < 9 {
+          // They stand left and right of the first, in turn. The file is not read again.
+          place := f64((state.shown + 1) / 2) * 0.9
+          x := if state.shown % 2 == 0 { place } else { 0.0 - place }
+          win.add_model("#view", "hero.glb", "Extra {state.shown}", x, 0.0, -0.4 * place, 0.0, 1.0)?
+          state.shown += 1
+        }
+        if ev.handler == 3 && state.shown > 1 {
+          state.shown -= 1
+          win.model("#view", "Extra {state.shown}")?.remove()?
+        }
+        if ev.handler >= 10 { state.clip = clip_names()[ev.handler - 10] }
+        people := win.models("#view")?
+        for i in 0..people.len() {
+          // A clip that is playing already goes on undisturbed.
+          people[i].play(state.clip, 0.35)?
+          people[i].speed(if state.slow { 0.25 } else { 1.0 })?
+          people[i].morph("Eyes", [if state.slow { 0.6 } else { 0.0 }])?
+        }
+      }
+    }
+  }
+  win.close()?
+}

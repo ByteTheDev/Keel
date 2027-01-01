@@ -1,0 +1,197 @@
+// Outpost: a small island to run around on. An animated hero, physics, a third-person camera.
+//
+//   keel app run examples/outpost
+//
+// `level` is the island, `game` the rules, and this file the window: keys in, pictures out.
+
+struct State {
+  keys game.Keys,
+  // The camera: where it looks, how steeply, from how far, and how close a wall has brought it.
+  yaw f64,
+  pitch f64,
+  back f64,
+  dragging bool,
+  x f64,
+  y f64,
+  found i64,
+  // The view has to be shown again.
+  changed bool,
+}
+
+fn fresh() State {
+  State{keys: game.no_keys(), yaw: 0.0, pitch: 16.0, back: 5.5, dragging: false, x: 0.0, y: 0.0, found: 0, changed: true}
+}
+
+key_down := 1
+key_up := 2
+frame := 3
+press := 4
+drag := 5
+release := 6
+scroll := 7
+leave := 8
+
+// Hold or let go of a key. Returns whether it is one the game uses.
+fn hold(mut state State, code Str, down bool) bool {
+  match code {
+    "KeyW" | "ArrowUp" => { state.keys.ahead = down }
+    "KeyS" | "ArrowDown" => { state.keys.back = down }
+    "KeyA" | "ArrowLeft" => { state.keys.left = down }
+    "KeyD" | "ArrowRight" => { state.keys.right = down }
+    "ShiftLeft" | "ShiftRight" => { state.keys.run = down }
+    _ => { return false }
+  }
+  true
+}
+
+fn render(state State, coins i64) frontend.Node {
+  root := frontend.div()
+  root.class("app")
+  root.on("keydown", u32(key_down))
+  root.on("keyup", u32(key_up))
+  root.on("frame", u32(frame))
+  root.on("blur", u32(leave))
+
+  stage := frontend.element("rendrix-scene")
+  stage.key("island")
+  stage.id("view")
+  stage.class("view")
+  stage.label("A small island with a slope, stairs, a lift and a windmill. You steer a hero in an orange coat.")
+  stage.on("pointerdown", u32(press))
+  stage.on("pointermove", u32(drag))
+  stage.on("pointerup", u32(release))
+  stage.on("wheel", u32(scroll))
+  stage.scene(level.scene())
+  root.child(own stage)
+
+  count := frontend.div()
+  count.class("count")
+  number := frontend.span("{state.found} / {coins}")
+  number.id("coins")
+  count.child(own number)
+  count.child(frontend.span(if state.found == coins { "All found!" } else { "coins" }))
+  root.child(own count)
+
+  help := frontend.p("W A S D to walk · Shift to run · Space to jump · drag to look around")
+  help.class("help")
+  root.child(own help)
+  root
+}
+
+fn stylesheet() Str {
+  `* { box-sizing: border-box; }
+html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #9fc4d8; color: #fff; font-family: system-ui, sans-serif; }
+.app { position: relative; width: 100vw; height: 100vh; }
+.view { position: absolute; inset: 0; width: 100%; height: 100%; cursor: grab; }
+.view:active { cursor: grabbing; }
+.count { position: absolute; left: 24px; top: 24px; display: flex; gap: 8px; align-items: baseline; padding: 10px 18px; border-radius: 16px; background: rgba(20,32,44,0.62); font-size: 15px; pointer-events: none; }
+#coins { font-size: 24px; font-weight: 700; }
+.help { position: absolute; left: 24px; bottom: 24px; margin: 0; padding: 10px 18px; border-radius: 16px; background: rgba(20,32,44,0.62); font-size: 14px; pointer-events: none; }`
+}
+
+// How the hero moves. The game only says how fast the ground goes by and whether there is any.
+fn moves() frontend.Animator {
+  a := frontend.animator()
+  a.state("idle", "Idle")
+  a.gait("walk", "Walk", "speed", 1.6)
+  a.gait("run", "Run", "speed", 4.4)
+  a.once("jump", "Jump")
+  a.once("cheer", "Cheer")
+  a.when("*", "jump", "air", "==", 1.0, 0.1)
+  a.when("jump", "run", "air", "==", 0.0, 0.15)
+  a.and_when("speed", ">", 3.0)
+  a.when("jump", "walk", "air", "==", 0.0, 0.18)
+  a.and_when("speed", ">", 0.2)
+  a.when("jump", "idle", "air", "==", 0.0, 0.2)
+  a.when("idle", "cheer", "cheer", "==", 1.0, 0.15)
+  a.when("cheer", "walk", "speed", ">", 0.3, 0.15)
+  a.after("cheer", "idle", 0.25)
+  a.when("idle", "walk", "speed", ">", 0.2, 0.2)
+  a.when("walk", "idle", "speed", "<=", 0.2, 0.25)
+  a.when("walk", "run", "speed", ">", 3.0, 0.25)
+  a.when("run", "walk", "speed", "<=", 3.0, 0.25)
+  a
+}
+
+// The models that were added to the running scene.
+struct Cast { hero frontend.Model, friend frontend.Model }
+
+// Add the people and tie every moving mesh to its body.
+fn enter(win frontend.Window, mut g game.Game) Cast !Error +io {
+  hero := win.add_model("#view", "hero.glb", "Hero", 0.0, 0.0, 0.0, 0.0, 1.0)?
+  friend := win.add_model("#view", "hero.glb", "Friend", 0.0, 0.0, 0.0, 0.0, 1.0)?
+  hero.animate(moves(), 0.0)?
+  friend.play("Walk", 0.0)?
+  feet := 0.0 - game.hero_height / 2.0
+  g.world.follow(g.hero, hero.root()?, 0.0, feet, 0.0)?
+  g.world.follow(g.friend, friend.root()?, 0.0, feet, 0.0)?
+  g.world.follow(g.lift, win.mesh_index("#view", "Lift")?, 0.0, 0.0, 0.0)?
+  for i in 0..g.crates.len() { g.world.follow(g.crates[i], win.mesh_index("#view", "Crate {i}")?, 0.0, 0.0, 0.0)? }
+  for i in 0..g.balls.len() { g.world.follow(g.balls[i], win.mesh_index("#view", "Ball {i}")?, 0.0, 0.0, 0.0)? }
+  Cast{hero: hero, friend: friend}
+}
+
+fn show_frame(win frontend.Window, mut state State, mut g game.Game, cast Cast, dt f64) !Error +io {
+  for i in g.update(state.keys, state.yaw, dt)? {
+    win.set_mesh_visible("#view", win.mesh_index("#view", "Coin {i}")?, false)?
+    state.found = g.found
+    state.changed = true
+  }
+  moved := g.world.moved()?
+  win.set_poses("#view", moved.meshes, moved.poses)?
+  cast.hero.set("speed", g.pace(g.hero)?)?
+  cast.hero.set("air", if g.flying()? { 1.0 } else { 0.0 })?
+  cast.hero.set("cheer", if g.done() { 1.0 } else { 0.0 })?
+  // A blink every few seconds, the friend's a little later.
+  cast.hero.morph("Eyes", [blink(g.clock)])?
+  cast.friend.morph("Eyes", [blink(g.clock + 1.7)])?
+  c := g.camera(state.yaw, state.pitch, state.back)?
+  win.move_camera("#view", c.x, c.y, c.z, c.look_x, c.look_y, c.look_z)?
+}
+
+// How far the eyes are shut at a moment.
+fn blink(clock f64) f64 {
+  at := clock - math.floor(clock / 3.7) * 3.7
+  if at < 0.08 { at / 0.08 } else if at < 0.16 { (0.16 - at) / 0.08 } else { 0.0 }
+}
+
+fn main() !Error {
+  state := fresh()
+  g := game.new()?
+  win := frontend.window_in("Outpost", stylesheet(), "assets", 1280, 800)?
+  win.show(render(state, g.coins.len()))?
+  state.changed = false
+  cast := enter(win, mut g)?
+  while true {
+    match win.step()? {
+      Quit => break
+      Draw => {
+        // Most frames move only what is in the scene. The view is built anew when its words change.
+        if state.changed {
+          win.show(render(state, g.coins.len()))?
+          state.changed = false
+        }
+      }
+      Event(ev) => {
+        if ev.handler == frame { show_frame(win, mut state, mut g, cast, ev.dt)? }
+        if ev.handler == key_down && !hold(mut state, ev.code, true) && ev.code == "Space" && !ev.repeat { g.jump()? }
+        if ev.handler == key_up { hold(mut state, ev.code, false) }
+        if ev.handler == leave { state.keys = game.no_keys() }
+        if ev.handler == press {
+          state.dragging = true
+          state.x = ev.x
+          state.y = ev.y
+        }
+        if ev.handler == release { state.dragging = false }
+        if ev.handler == drag && state.dragging {
+          state.yaw -= (ev.x - state.x) * 0.3
+          state.pitch = game.clamp(state.pitch + (ev.y - state.y) * 0.25, -8.0, 70.0)
+          state.x = ev.x
+          state.y = ev.y
+        }
+        if ev.handler == scroll { state.back = game.clamp(state.back + ev.dy * 0.01, 2.5, 11.0) }
+      }
+    }
+  }
+  win.close()?
+}

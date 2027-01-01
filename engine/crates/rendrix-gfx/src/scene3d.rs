@@ -10,6 +10,7 @@ use crate::scene3d_fx::{sunlight, Controls, Emitter, Lens, Motion, SurfaceKind, 
 use crate::geometry3d::{build_gem, build_ocean, build_rounded_box, build_terrain, build_text, Terrain, Text3d};
 use glam::{EulerRot, Mat4, Quat, Vec3, Vec4};
 use std::collections::HashMap;
+use crate::models3d::{Model, Template, MAX_SKIN_JOINTS};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -132,8 +133,8 @@ pub enum Geometry {
         verts: Arc<Vec<Vertex3>>,
         indices: Arc<Vec<u32>>,
         /// Rest-pose vertices retained when `morph_targets` is non-empty.
-        base_verts: Vec<Vertex3>,
-        morph_targets: Vec<MorphTarget>,
+        base_verts: Arc<Vec<Vertex3>>,
+        morph_targets: Arc<Vec<MorphTarget>>,
     },
 }
 
@@ -168,6 +169,11 @@ impl Geometry {
             Geometry::Icosphere => build_icosphere(2),
             Geometry::Tris { verts, indices, .. } => (verts.to_vec(), indices.to_vec()),
         }
+    }
+
+    /// How many morph targets the geometry has.
+    pub fn morph_count(&self) -> usize {
+        if let Geometry::Tris { morph_targets, .. } = self { morph_targets.len() } else { 0 }
     }
 
     /// Recompute morphed vertex positions & normals from `base_verts` + `weights`, bumping `geo_id`.
@@ -369,7 +375,7 @@ impl Default for Material {
 #[derive(Debug, Clone)]
 pub struct Skin {
     pub joints: Vec<usize>,
-    pub inverse_bind_matrices: Vec<Mat4>,
+    pub inverse_bind_matrices: Arc<Vec<Mat4>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -438,9 +444,59 @@ pub struct Mesh {
     pub visible: bool,
     /// Movement the engine adds on top of `transform` (or of every instance).
     pub motion: Option<Motion>,
+    /// Size of the shape (`geo.size`), which every placement is multiplied with.
+    pub size: Vec3,
+    /// Left behind by a removed model; waits to be used again.
+    pub(crate) vacant: bool,
 }
 
 impl Mesh {
+    /// Put the mesh somewhere else, keeping the animated parts in step.
+    pub(crate) fn set_local(&mut self, transform: Mat4) {
+        self.transform = transform;
+        (self.local_scale, self.local_rot, self.local_pos) = transform.to_scale_rotation_translation();
+    }
+
+    pub(crate) fn rebuild_transform(&mut self) {
+        self.transform = Mat4::from_scale_rotation_translation(self.local_scale, self.local_rot, self.local_pos);
+    }
+
+    /// Set the morph weights. Returns without new geometry when they are what they were.
+    pub(crate) fn morph(&mut self, weights: &[f32]) {
+        if self.morph_weights == weights {
+            return;
+        }
+        self.morph_weights.clear();
+        self.morph_weights.extend_from_slice(weights);
+        if self.geometry.apply_morph_weights(weights) {
+            self.bounds = self.geometry.bounds();
+        }
+    }
+
+    /// A node that draws nothing, for groups.
+    pub(crate) fn group(name: Option<String>, transform: Mat4) -> Mesh {
+        let mut mesh = Mesh {
+            name,
+            geometry: Geometry::Empty,
+            material: Material::default(),
+            parent: None,
+            transform,
+            local_pos: Vec3::ZERO,
+            local_rot: Quat::IDENTITY,
+            local_scale: Vec3::ONE,
+            skin_index: None,
+            morph_weights: Vec::new(),
+            instances: Vec::new(),
+            bounds: ([0.0; 3], 0.0),
+            visible: true,
+            motion: None,
+            size: Vec3::ONE,
+            vacant: false,
+        };
+        mesh.set_local(transform);
+        mesh
+    }
+
     /// Every world matrix this mesh draws with at `time`, given its resolved scene-graph `world`
     /// matrix, which already contains the motion of a mesh without instances.
     pub fn world_matrices_with(&self, world: Mat4, time: f32) -> Vec<Mat4> {
@@ -474,6 +530,19 @@ impl Mesh {
         let (centre, radius) = sphere_for_matrices(self.bounds, &self.world_matrices_with(world, time));
         (centre, radius + self.material.surface.reach())
     }
+}
+
+/// Whether mesh `index` would contain itself with `parent`.
+pub(crate) fn parent_loops(meshes: &[Mesh], index: usize, parent: Option<usize>) -> bool {
+    let mut at = parent;
+    for _ in 0..=meshes.len() {
+        match at {
+            None => return false,
+            Some(p) if p == index => return true,
+            Some(p) => at = meshes.get(p).and_then(|m| m.parent),
+        }
+    }
+    true
 }
 
 fn sphere_for_matrices(bounds: ([f32; 3], f32), matrices: &[Mat4]) -> ([f32; 3], f32) {
@@ -829,7 +898,9 @@ pub struct Scene {
     pub camera: Camera,
     pub meshes: Vec<Mesh>,
     pub skins: Vec<Skin>,
-    pub animations: Vec<AnimationClip>,
+    /// Clips of the scene's own description, played by `anim_states`. Shared, because a scene is
+    /// copied whenever it changes while a frame still shows it.
+    pub animations: Vec<Arc<AnimationClip>>,
     pub anim_states: Vec<AnimState>,
     pub lights: Vec<Light>,
     pub shadows: ShadowSettings,
@@ -846,6 +917,13 @@ pub struct Scene {
     pub time: f32,
     /// Bumped on every mutation.
     pub revision: u64,
+    /// Imported files, each with an animation player of its own.
+    pub models: Vec<Model>,
+    /// Meshes the description names. They keep their places; only later ones can be removed.
+    pub(crate) declared: usize,
+    /// Places in `meshes` and `skins` that removed models left for the next one.
+    pub(crate) free_meshes: Vec<usize>,
+    pub(crate) free_skins: Vec<usize>,
 }
 
 /// One intersection result from [`Scene::raycast`].
@@ -885,9 +963,19 @@ impl Scene {
         let sun = Vec3::from(env.sun_dir);
         let color = sunlight(sun).map(|c| {
             let c = c * env.sun_light * env.sun_intensity * 1.35;
-            if !self.post.decodes_colors() { c } else if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
+            self.authored(c)
         });
         Some((-sun, color))
+    }
+
+    /// Linear light as the scene's authored colours are written: the shader decodes it back.
+    fn authored(&self, c: f32) -> f32 {
+        if !self.post.decodes_colors() { c } else if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
+    }
+
+    /// A glTF material for this scene. Its colour factors are linear.
+    pub(crate) fn take_material(&self, m: &mut Material) {
+        m.base_color[..3].iter_mut().chain(&mut m.emissive).for_each(|c| *c = self.authored(*c));
     }
 
     /// The camera as the user's and the automatic movement have left it.
@@ -898,12 +986,19 @@ impl Scene {
     /// Whether the picture changes as time passes, without the application doing anything.
     pub fn is_live(&self) -> bool {
         self.controls.moving()
+            || self.clips_playing()
             || (!self.paused
                 && (self.environment.moving()
                     || self.particles.iter().any(|p| p.count > 0)
                     || (self.volumetrics.active() && self.volumetrics.noise > 0.0)
                     || self.post.lens.grain > 0.0
                     || self.meshes.iter().any(|m| m.visible && (m.motion.is_some() || m.material.surface.is_water()))))
+    }
+
+    /// Whether an animation the application started is still running.
+    pub fn clips_playing(&self) -> bool {
+        self.anim_states.iter().any(|a| a.playing && a.speed != 0.0 && self.animations.get(a.clip_index).is_some_and(|c| c.duration > 0.0))
+            || self.models.iter().any(|m| m.player.moving(&m.clips) && self.meshes[m.root].visible)
     }
 
     /// Sum of ambient lights, else a fixed default so unlit scenes stay readable.
@@ -1061,25 +1156,36 @@ impl Scene {
         world.into_iter().zip(vis).collect()
     }
 
-    /// Build the flat GPU joint matrix palette across all skinned meshes and return `(palette, mesh_joint_offsets)`.
+    /// Build the GPU joint matrices of every skinned mesh and return `(matrices, first joint of each
+    /// mesh)`. They form palettes of [`MAX_SKIN_JOINTS`] + 1, each starting with the identity, and
+    /// no mesh's joints are split between two; 0 means the mesh is not skinned.
     pub fn compute_skin_matrices(&self, worlds: &[(Mat4, bool)]) -> (Vec<[[f32; 4]; 4]>, Vec<u32>) {
         let mut palette: Vec<[[f32; 4]; 4]> = Vec::new();
         let mut offsets = vec![0u32; self.meshes.len()];
+        let mut first: HashMap<usize, usize> = HashMap::new();
         for (mi, mesh) in self.meshes.iter().enumerate() {
             let Some(si) = mesh.skin_index else { continue };
             let Some(skin) = self.skins.get(si) else { continue };
-            if skin.joints.is_empty() {
+            if skin.joints.is_empty() || !worlds.get(mi).is_some_and(|w| w.1) {
                 continue;
             }
-            // Reserve index 0 as identity so offset > 0 unambiguously means "skinned" (offset - 1 is base).
-            if palette.is_empty() {
+            // The parts of one figure, one for each material, move alike.
+            if let Some(&like) = first.get(&si).filter(|i| worlds[**i].0 == worlds[mi].0) {
+                offsets[mi] = offsets[like];
+                continue;
+            }
+            first.insert(si, mi);
+            let count = skin.joints.len().min(MAX_SKIN_JOINTS);
+            let palette_len = MAX_SKIN_JOINTS + 1;
+            if palette.len() % palette_len + count > palette_len {
+                palette.resize(palette.len().next_multiple_of(palette_len), [[0.0; 4]; 4]);
+            }
+            if palette.len() % palette_len == 0 {
                 palette.push(Mat4::IDENTITY.to_cols_array_2d());
             }
-            let base = palette.len() as u32;
-            offsets[mi] = base;
+            offsets[mi] = palette.len() as u32;
             let inv_mesh = worlds.get(mi).map(|w| w.0.inverse()).unwrap_or(Mat4::IDENTITY);
-            let max_joints = skin.joints.len().min(128);
-            for j in 0..max_joints {
+            for j in 0..count {
                 let joint_node = skin.joints[j];
                 let joint_world = worlds.get(joint_node).map(|w| w.0).unwrap_or(Mat4::IDENTITY);
                 let ibm = skin.inverse_bind_matrices.get(j).copied().unwrap_or(Mat4::IDENTITY);
@@ -1093,8 +1199,9 @@ impl Scene {
         (palette, offsets)
     }
 
-    /// Advance only the movement the user started, for those who asked for less motion.
+    /// Advance only what the user or the application started, for those who asked for less motion.
     pub fn step_view(&mut self, dt: f32) -> bool {
+        self.step_clips(dt);
         let auto = std::mem::take(&mut self.controls.auto);
         self.controls.step(dt.max(0.0));
         self.controls.auto = auto;
@@ -1110,12 +1217,24 @@ impl Scene {
         }
         self.controls.step(dt.max(0.0));
         self.controls.settle(self.camera.position, self.camera.target);
-        let mut changed = self.is_live();
+        let live = self.is_live();
+        self.step_clips(dt) || live
+    }
+
+    /// Advance the clips of the scene and of its models. Returns whether anything moved.
+    fn step_clips(&mut self, dt: f32) -> bool {
+        let mut models = std::mem::take(&mut self.models);
+        let mut changed = false;
+        for m in &mut models {
+            if self.meshes[m.root].visible {
+                changed |= m.step(&mut self.meshes, dt);
+            }
+        }
+        self.models = models;
         if self.anim_states.is_empty() || self.animations.is_empty() {
             return changed;
         }
         let mut dirty_nodes: Vec<usize> = Vec::new();
-        let mut dirty_morphs: Vec<usize> = Vec::new();
         for st in &mut self.anim_states {
             if !st.playing {
                 continue;
@@ -1162,8 +1281,7 @@ impl Scene {
                     }
                     AnimPath::Weights => {
                         if let Some(w) = sample_weights_channel(&ch.times, &ch.values, ch.interp, t) {
-                            node.morph_weights = w;
-                            dirty_morphs.push(ch.target_node);
+                            node.morph(&w);
                             changed = true;
                         }
                     }
@@ -1174,17 +1292,7 @@ impl Scene {
         dirty_nodes.dedup();
         for idx in dirty_nodes {
             if let Some(m) = self.meshes.get_mut(idx) {
-                m.transform = Mat4::from_scale_rotation_translation(m.local_scale, m.local_rot, m.local_pos);
-            }
-        }
-        dirty_morphs.sort_unstable();
-        dirty_morphs.dedup();
-        for idx in dirty_morphs {
-            if let Some(m) = self.meshes.get_mut(idx) {
-                let w = m.morph_weights.clone();
-                if m.geometry.apply_morph_weights(&w) {
-                    m.bounds = m.geometry.bounds();
-                }
+                m.rebuild_transform();
             }
         }
         changed
@@ -1390,7 +1498,7 @@ fn find_keyframe(times: &[f32], t: f32) -> (usize, usize, f32) {
     (lo, hi, ((t - times[lo]) / span).clamp(0.0, 1.0))
 }
 
-fn sample_vec3_channel(times: &[f32], values: &[f32], interp: AnimInterp, t: f32) -> Option<Vec3> {
+pub(crate) fn sample_vec3_channel(times: &[f32], values: &[f32], interp: AnimInterp, t: f32) -> Option<Vec3> {
     let (lo, hi, f) = find_keyframe(times, t);
     let stride = if interp == AnimInterp::CubicSpline { 9 } else { 3 };
     if values.len() < (hi + 1) * stride {
@@ -1401,26 +1509,21 @@ fn sample_vec3_channel(times: &[f32], values: &[f32], interp: AnimInterp, t: f32
         return Some(Vec3::new(values[base], values[base + 1], values[base + 2]));
     }
     if interp == AnimInterp::CubicSpline {
-        let dt = (times[hi] - times[lo]).max(1e-6);
-        let p0 = Vec3::new(values[lo * 9 + 3], values[lo * 9 + 4], values[lo * 9 + 5]);
-        let m0 = Vec3::new(values[lo * 9 + 6], values[lo * 9 + 7], values[lo * 9 + 8]) * dt;
-        let m1 = Vec3::new(values[hi * 9], values[hi * 9 + 1], values[hi * 9 + 2]) * dt;
-        let p1 = Vec3::new(values[hi * 9 + 3], values[hi * 9 + 4], values[hi * 9 + 5]);
-        let f2 = f * f;
-        let f3 = f2 * f;
-        return Some(
-            p0 * (2.0 * f3 - 3.0 * f2 + 1.0)
-                + m0 * (f3 - 2.0 * f2 + f)
-                + p1 * (-2.0 * f3 + 3.0 * f2)
-                + m1 * (f3 - f2),
-        );
+        let at = |i: usize| Vec3::new(values[i], values[i + 1], values[i + 2]);
+        return Some(hermite(at(lo * 9 + 3), at(lo * 9 + 6), at(hi * 9 + 3), at(hi * 9), times[hi] - times[lo], f));
     }
     let a = Vec3::new(values[lo * 3], values[lo * 3 + 1], values[lo * 3 + 2]);
     let b = Vec3::new(values[hi * 3], values[hi * 3 + 1], values[hi * 3 + 2]);
     Some(a.lerp(b, f))
 }
 
-fn sample_quat_channel(times: &[f32], values: &[f32], interp: AnimInterp, t: f32) -> Option<Quat> {
+/// A cubic spline between two keys: value and outgoing tangent, then value and incoming tangent.
+fn hermite<V: Copy + std::ops::Add<Output = V> + std::ops::Mul<f32, Output = V>>(p0: V, m0: V, p1: V, m1: V, span: f32, f: f32) -> V {
+    let (f2, f3) = (f * f, f * f * f);
+    p0 * (2.0 * f3 - 3.0 * f2 + 1.0) + m0 * (span * (f3 - 2.0 * f2 + f)) + p1 * (3.0 * f2 - 2.0 * f3) + m1 * (span * (f3 - f2))
+}
+
+pub(crate) fn sample_quat_channel(times: &[f32], values: &[f32], interp: AnimInterp, t: f32) -> Option<Quat> {
     let (lo, hi, f) = find_keyframe(times, t);
     let stride = if interp == AnimInterp::CubicSpline { 12 } else { 4 };
     if values.len() < (hi + 1) * stride {
@@ -1431,11 +1534,16 @@ fn sample_quat_channel(times: &[f32], values: &[f32], interp: AnimInterp, t: f32
     if interp == AnimInterp::Step || lo == hi {
         return Some(qa);
     }
+    if interp == AnimInterp::CubicSpline {
+        let at = |i: usize| Vec4::new(values[i], values[i + 1], values[i + 2], values[i + 3]);
+        let q = hermite(at(lo * 12 + 4), at(lo * 12 + 8), at(hi * 12 + 4), at(hi * 12), times[hi] - times[lo], f);
+        return Some(Quat::from_vec4(q).normalize());
+    }
     let qb = Quat::from_xyzw(values[base(hi)], values[base(hi) + 1], values[base(hi) + 2], values[base(hi) + 3]).normalize();
     Some(qa.slerp(qb, f))
 }
 
-fn sample_weights_channel(times: &[f32], values: &[f32], interp: AnimInterp, t: f32) -> Option<Vec<f32>> {
+pub(crate) fn sample_weights_channel(times: &[f32], values: &[f32], interp: AnimInterp, t: f32) -> Option<Vec<f32>> {
     if times.is_empty() {
         return None;
     }
@@ -1450,7 +1558,12 @@ fn sample_weights_channel(times: &[f32], values: &[f32], interp: AnimInterp, t: 
     for c in 0..count {
         let a = values[off(lo) + c];
         let b = values[off(hi) + c];
-        out[c] = if interp == AnimInterp::Step || lo == hi { a } else { a + (b - a) * f };
+        out[c] = match interp {
+            _ if lo == hi => a,
+            AnimInterp::Step => a,
+            AnimInterp::Linear => a + (b - a) * f,
+            AnimInterp::CubicSpline => hermite(a, values[off(lo) + count + c], b, values[off(hi) - count + c], times[hi] - times[lo], f),
+        };
     }
     Some(out)
 }
@@ -2228,6 +2341,9 @@ struct MeshDesc {
     name: Option<String>,
     #[serde(default)]
     parent: Option<usize>,
+    /// The parent by name instead of by place in the list.
+    #[serde(rename = "parentName", default)]
+    parent_name: Option<String>,
     #[serde(default)]
     skin: Option<usize>,
     #[serde(rename = "morphWeights", default)]
@@ -2821,8 +2937,8 @@ fn parse_mesh_desc(tag: &str, m: &MeshDesc) -> Result<Mesh, String> {
         geo_id: next_geo_id(),
         verts: Arc::new(verts),
         indices: Arc::new(indices),
-        base_verts: Vec::new(),
-        morph_targets: Vec::new(),
+        base_verts: Arc::default(),
+        morph_targets: Arc::default(),
     };
     let mut geometry = match m.geo.kind.to_ascii_lowercase().as_str() {
         "empty" | "group" | "node" | "joint" => Geometry::Empty,
@@ -3055,8 +3171,9 @@ fn parse_mesh_desc(tag: &str, m: &MeshDesc) -> Result<Mesh, String> {
                     delta_normal: mt.delta_normal.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect(),
                 })
                 .collect();
-            let base_verts = if morph_targets.is_empty() { Vec::new() } else { verts.clone() };
-            Geometry::Tris { geo_id: next_geo_id(), verts: Arc::new(verts), indices: Arc::new(indices), base_verts, morph_targets }
+            let verts = Arc::new(verts);
+            let base_verts = if morph_targets.is_empty() { Arc::default() } else { verts.clone() };
+            Geometry::Tris { geo_id: next_geo_id(), verts, indices: Arc::new(indices), base_verts, morph_targets: Arc::new(morph_targets) }
         }
         "roundedbox" | "rounded-box" => {
             let s0 = at(0, 1.0);
@@ -3135,6 +3252,8 @@ fn parse_mesh_desc(tag: &str, m: &MeshDesc) -> Result<Mesh, String> {
         bounds,
         visible: m.visible,
         motion: Motion::parse(tag, &m.motion)?,
+        size: Vec3::from(size_scale),
+        vacant: false,
     })
 }
 
@@ -3421,6 +3540,15 @@ impl Scene {
         for (i, m) in desc.meshes.iter().enumerate() {
             meshes.push(parse_mesh_desc(&format!("scene.meshes[{i}]"), m)?);
         }
+        for (i, m) in desc.meshes.iter().enumerate() {
+            let Some(name) = &m.parent_name else { continue };
+            let parent = meshes.iter().position(|m| m.name.as_ref() == Some(name));
+            meshes[i].parent = Some(parent.ok_or_else(|| format!("scene.meshes[{i}].parentName: no mesh is called \"{name}\""))?);
+        }
+        if let Some(i) = (0..meshes.len()).find(|&i| desc.meshes[i].parent_name.is_some() && parent_loops(&meshes, i, meshes[i].parent)) {
+            return Err(format!("scene.meshes[{i}].parentName: a mesh cannot be inside itself"));
+        }
+        let declared = meshes.len();
 
         let mut lights = Vec::with_capacity(desc.lights.len());
         for (i, l) in desc.lights.iter().enumerate() {
@@ -3432,11 +3560,11 @@ impl Scene {
             .into_iter()
             .map(|sd| Skin {
                 joints: sd.joints,
-                inverse_bind_matrices: sd.inverse_bind_matrices.into_iter().map(|m| Mat4::from_cols_array(&m)).collect(),
+                inverse_bind_matrices: Arc::new(sd.inverse_bind_matrices.into_iter().map(|m| Mat4::from_cols_array(&m)).collect()),
             })
             .collect();
 
-        let animations: Vec<AnimationClip> = desc
+        let animations: Vec<Arc<AnimationClip>> = desc
             .animations
             .into_iter()
             .map(|ad| {
@@ -3463,7 +3591,7 @@ impl Scene {
                         Some(AnimChannel { target_node: cd.target_node, path, interp, times: cd.times, values: cd.values })
                     })
                     .collect();
-                AnimationClip { name: ad.name, duration, channels }
+                Arc::new(AnimationClip { name: ad.name, duration, channels })
             })
             .collect();
 
@@ -3526,6 +3654,10 @@ impl Scene {
             paused: desc.paused || desc.time.is_some(),
             time: desc.time.filter(|t| t.is_finite()).unwrap_or(0.0),
             revision: 0,
+            models: Vec::new(),
+            declared,
+            free_meshes: Vec::new(),
+            free_skins: Vec::new(),
         })
     }
 }
@@ -3534,7 +3666,7 @@ impl Scene {
 // Document-local scenes and materials
 // -------------------------------------------------------------------------------------------
 
-fn revision() -> u64 {
+pub(crate) fn revision() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
@@ -3558,6 +3690,8 @@ pub(crate) enum TextureKey {
 #[derive(Debug, Default, Clone)]
 pub struct SceneStore {
     scenes: HashMap<SceneId, Arc<Scene>>,
+    /// Files already imported into a scene: a second copy shares their geometry and textures.
+    pub(crate) templates: HashMap<(SceneId, String), Arc<Template>>,
     pub(crate) textures: HashMap<TextureKey, Texture>,
     pub(crate) texture_revision: u64,
     pub(crate) hdris: HashMap<u32, Arc<crate::hdri::HdriCubemap>>,
@@ -3597,6 +3731,7 @@ impl SceneStore {
     }
 
     fn remove_embedded(&mut self, id: SceneId) {
+        self.templates.retain(|(owner, _), _| *owner != id);
         let before = self.textures.len();
         self.textures.retain(|key, _| !matches!(key, TextureKey::Embedded(owner, _) if *owner == id));
         if self.textures.len() != before {
@@ -3610,73 +3745,15 @@ impl SceneStore {
             Self::validate_texture(&tex.rgba, tex.width, tex.height)?;
         }
         self.upsert_json(id, &loaded.scene_json)?;
+        let s = self.edit(id)?;
+        let mut meshes = std::mem::take(&mut s.meshes);
+        meshes.iter_mut().for_each(|m| s.take_material(&mut m.material));
+        s.meshes = meshes;
+        s.adopt_as_model();
         for tex in loaded.textures {
             self.insert_texture(TextureKey::Embedded(id, tex.id), tex.rgba, tex.width, tex.height);
         }
         Ok(loaded.scene_json)
-    }
-
-    /// Append meshes and textures from a loaded glTF into an existing scene without replacing it.
-    pub fn append_gltf(&mut self, id: SceneId, loaded: crate::gltf::Loaded, root_transform: Option<Mat4>) -> Result<Vec<usize>, String> {
-        for tex in &loaded.textures {
-            Self::validate_texture(&tex.rgba, tex.width, tex.height)?;
-        }
-        let parsed = Scene::from_json(&loaded.scene_json)?;
-        let scene = self.scenes.get_mut(&id).ok_or_else(|| "InvalidStateError: scene does not exist".to_string())?;
-        let mut_scene = Arc::make_mut(scene);
-        // Offset embedded texture IDs past any already staged for this scene.
-        let mut max_tex = crate::gltf::TEXTURE_ID_BASE;
-        for key in self.textures.keys() {
-            if let TextureKey::Embedded(owner, tid) = key {
-                if *owner == id {
-                    max_tex = max_tex.max(*tid + 1);
-                }
-            }
-        }
-        let offset = max_tex.saturating_sub(crate::gltf::TEXTURE_ID_BASE);
-        let remap = |opt: Option<u32>| opt.map(|t| if t >= crate::gltf::TEXTURE_ID_BASE { t + offset } else { t });
-        let node_base = mut_scene.meshes.len();
-        let skin_base = mut_scene.skins.len();
-        let mut indices = Vec::with_capacity(parsed.meshes.len());
-        for mut mesh in parsed.meshes {
-            mesh.material.texture_id = remap(mesh.material.texture_id);
-            mesh.material.normal_texture_id = remap(mesh.material.normal_texture_id);
-            mesh.material.metallic_roughness_texture_id = remap(mesh.material.metallic_roughness_texture_id);
-            mesh.material.ao_texture_id = remap(mesh.material.ao_texture_id);
-            mesh.material.emissive_texture_id = remap(mesh.material.emissive_texture_id);
-            if let Some(p) = mesh.parent {
-                mesh.parent = Some(p + node_base);
-            } else if let Some(root) = root_transform {
-                mesh.transform = root * mesh.transform;
-                let (s, r, t) = mesh.transform.to_scale_rotation_translation();
-                mesh.local_scale = s;
-                mesh.local_rot = r;
-                mesh.local_pos = t;
-            }
-            if let Some(si) = mesh.skin_index {
-                mesh.skin_index = Some(si + skin_base);
-            }
-            indices.push(mut_scene.meshes.len());
-            mut_scene.meshes.push(mesh);
-        }
-        for mut skin in parsed.skins {
-            for j in &mut skin.joints {
-                *j += node_base;
-            }
-            mut_scene.skins.push(skin);
-        }
-        for mut anim in parsed.animations {
-            for ch in &mut anim.channels {
-                ch.target_node += node_base;
-            }
-            mut_scene.animations.push(anim);
-        }
-        mut_scene.revision = revision();
-        for tex in loaded.textures {
-            let new_id = if tex.id >= crate::gltf::TEXTURE_ID_BASE { tex.id + offset } else { tex.id };
-            self.insert_texture(TextureKey::Embedded(id, new_id), tex.rgba, tex.width, tex.height);
-        }
-        Ok(indices)
     }
 
     // ---- Fast incremental mutators (preserve `geo_id` so GPU mesh buffers never re-upload) ----
@@ -3715,15 +3792,10 @@ impl SceneStore {
 
     pub fn set_mesh_transform(&mut self, id: SceneId, index: usize, transform_json: &str) -> Result<(), String> {
         let tr: TrDesc = serde_json::from_str(transform_json).map_err(|e| format!("transform: invalid JSON: {e}"))?;
-        let mat = parse_transform_desc("transform", &tr, [1.0, 1.0, 1.0])?;
         let scene = self.scenes.get_mut(&id).ok_or_else(|| "InvalidStateError: scene does not exist".to_string())?;
         let s = Arc::make_mut(scene);
-        let mesh = s.meshes.get_mut(index).ok_or_else(|| format!("RangeError: mesh index {index} out of range"))?;
-        mesh.transform = mat;
-        let (sc, r, p) = mat.to_scale_rotation_translation();
-        mesh.local_scale = sc;
-        mesh.local_rot = r;
-        mesh.local_pos = p;
+        let mesh = s.mesh_mut(index)?;
+        mesh.set_local(parse_transform_desc("transform", &tr, mesh.size.to_array())?);
         s.revision = revision();
         Ok(())
     }
@@ -3731,12 +3803,11 @@ impl SceneStore {
     pub fn set_mesh_parent(&mut self, id: SceneId, index: usize, parent: Option<usize>) -> Result<(), String> {
         let scene = self.scenes.get_mut(&id).ok_or_else(|| "InvalidStateError: scene does not exist".to_string())?;
         let s = Arc::make_mut(scene);
-        if index >= s.meshes.len() {
-            return Err(format!("RangeError: mesh index {index} out of range"));
-        }
+        s.mesh_mut(index)?;
         if let Some(p) = parent {
-            if p >= s.meshes.len() || p == index {
-                return Err(format!("RangeError: invalid parent index {p}"));
+            s.mesh_mut(p).map_err(|_| format!("RangeError: there is no mesh {p} to be the parent"))?;
+            if parent_loops(&s.meshes, index, parent) {
+                return Err(format!("InvalidStateError: mesh {index} cannot be inside itself"));
             }
         }
         s.meshes[index].parent = parent;
@@ -3747,11 +3818,8 @@ impl SceneStore {
     pub fn set_morph_weights(&mut self, id: SceneId, index: usize, weights: Vec<f32>) -> Result<(), String> {
         let scene = self.scenes.get_mut(&id).ok_or_else(|| "InvalidStateError: scene does not exist".to_string())?;
         let s = Arc::make_mut(scene);
-        let mesh = s.meshes.get_mut(index).ok_or_else(|| format!("RangeError: mesh index {index} out of range"))?;
-        mesh.morph_weights = weights.clone();
-        if mesh.geometry.apply_morph_weights(&weights) {
-            mesh.bounds = mesh.geometry.bounds();
-        }
+        let mesh = s.mesh_mut(index)?;
+        mesh.morph(&weights);
         s.revision = revision();
         Ok(())
     }
@@ -3849,14 +3917,11 @@ impl SceneStore {
 
     pub fn set_mesh_instances(&mut self, id: SceneId, index: usize, instances_json: &str) -> Result<(), String> {
         let list: Vec<TrDesc> = serde_json::from_str(instances_json).map_err(|e| format!("instances: invalid JSON: {e}"))?;
-        let mut mats = Vec::with_capacity(list.len());
-        for (i, tr) in list.iter().enumerate() {
-            mats.push(parse_transform_desc(&format!("instances[{i}]"), tr, [1.0, 1.0, 1.0])?);
-        }
         let scene = self.scenes.get_mut(&id).ok_or_else(|| "InvalidStateError: scene does not exist".to_string())?;
         let s = Arc::make_mut(scene);
-        let mesh = s.meshes.get_mut(index).ok_or_else(|| format!("RangeError: mesh index {index} out of range"))?;
-        mesh.instances = mats;
+        let mesh = s.mesh_mut(index)?;
+        let size = mesh.size.to_array();
+        mesh.instances = list.iter().enumerate().map(|(i, tr)| parse_transform_desc(&format!("instances[{i}]"), tr, size)).collect::<Result<_, _>>()?;
         s.revision = revision();
         Ok(())
     }
@@ -3866,7 +3931,7 @@ impl SceneStore {
         let mat = parse_material_desc("material", &md)?;
         let scene = self.scenes.get_mut(&id).ok_or_else(|| "InvalidStateError: scene does not exist".to_string())?;
         let s = Arc::make_mut(scene);
-        let mesh = s.meshes.get_mut(index).ok_or_else(|| format!("RangeError: mesh index {index} out of range"))?;
+        let mesh = s.mesh_mut(index)?;
         mesh.material = mat;
         s.revision = revision();
         Ok(())
@@ -3875,7 +3940,7 @@ impl SceneStore {
     pub fn set_mesh_visible(&mut self, id: SceneId, index: usize, visible: bool) -> Result<(), String> {
         let scene = self.scenes.get_mut(&id).ok_or_else(|| "InvalidStateError: scene does not exist".to_string())?;
         let s = Arc::make_mut(scene);
-        let mesh = s.meshes.get_mut(index).ok_or_else(|| format!("RangeError: mesh index {index} out of range"))?;
+        let mesh = s.mesh_mut(index)?;
         mesh.visible = visible;
         s.revision = revision();
         Ok(())
@@ -3886,8 +3951,14 @@ impl SceneStore {
         let mesh = parse_mesh_desc("mesh", &md)?;
         let scene = self.scenes.get_mut(&id).ok_or_else(|| "InvalidStateError: scene does not exist".to_string())?;
         let s = Arc::make_mut(scene);
-        let idx = s.meshes.len();
-        s.meshes.push(mesh);
+        let parent = match &md.parent_name {
+            Some(name) => Some(s.meshes.iter().position(|m| m.name.as_ref() == Some(name)).ok_or_else(|| format!("mesh.parentName: no mesh is called \"{name}\""))?),
+            None => mesh.parent,
+        };
+        if parent.is_some_and(|p| s.meshes.get(p).is_none_or(|m| m.vacant)) {
+            return Err("RangeError: mesh.parent is not a mesh of the scene".into());
+        }
+        let idx = s.insert_mesh(Mesh { parent, ..mesh });
         s.revision = revision();
         Ok(idx)
     }
@@ -3938,7 +4009,7 @@ impl SceneStore {
         Ok(())
     }
 
-    fn edit(&mut self, id: SceneId) -> Result<&mut Scene, String> {
+    pub(crate) fn edit(&mut self, id: SceneId) -> Result<&mut Scene, String> {
         let scene = self.scenes.get_mut(&id).ok_or_else(|| "InvalidStateError: scene does not exist".to_string())?;
         let s = Arc::make_mut(scene);
         s.revision = revision();
@@ -3960,14 +4031,14 @@ impl SceneStore {
     pub fn set_mesh_motion(&mut self, id: SceneId, index: usize, json: &str) -> Result<(), String> {
         let val: serde_json::Value = serde_json::from_str(json).map_err(|e| format!("motion: invalid JSON: {e}"))?;
         let motion = Motion::parse("mesh", &val)?;
-        let mesh = self.edit(id)?.meshes.get_mut(index).ok_or_else(|| format!("RangeError: mesh index {index} out of range"))?;
+        let mesh = self.edit(id)?.mesh_mut(index)?;
         mesh.motion = motion;
         Ok(())
     }
 
     /// The scenes that change without further input. With `still`, only what the user set moving.
     pub fn live_ids(&self, still: bool) -> impl Iterator<Item = SceneId> + '_ {
-        self.scenes.iter().filter(move |(_, s)| if still { s.controls.coasting() } else { s.is_live() }).map(|(id, _)| *id)
+        self.scenes.iter().filter(move |(_, s)| if still { s.controls.coasting() || s.clips_playing() } else { s.is_live() }).map(|(id, _)| *id)
     }
 
     pub fn step_view(&mut self, id: SceneId, dt: f32) -> Result<bool, String> {
@@ -4018,7 +4089,7 @@ impl SceneStore {
         Ok(())
     }
 
-    fn validate_texture(rgba: &[u8], width: u32, height: u32) -> Result<(), String> {
+    pub(crate) fn validate_texture(rgba: &[u8], width: u32, height: u32) -> Result<(), String> {
         if width == 0 || height == 0 || width > 4096 || height > 4096 {
             return Err(format!("texture size {width}x{height} out of range (1..4096)"));
         }
@@ -4028,7 +4099,7 @@ impl SceneStore {
         Ok(())
     }
 
-    fn insert_texture(&mut self, id: TextureKey, rgba: Vec<u8>, width: u32, height: u32) {
+    pub(crate) fn insert_texture(&mut self, id: TextureKey, rgba: Vec<u8>, width: u32, height: u32) {
         self.texture_revision = revision();
         self.textures.insert(
             id,

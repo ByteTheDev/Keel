@@ -1,0 +1,64 @@
+// The physics module through its public API, without a window.
+fn named(b physics.Body, ball physics.Body) Str { if b.is(ball) { "ball" } else { "other" } }
+
+fn refused<T>(r Result<T, Error>) Str { if r.is_err() { "refused" } else { "allowed" } }
+
+fn run(mut w physics.World, seconds f64) !Error {
+  for i in 0..i64(seconds * 60.0) { w.step(1.0 / 60.0)? }
+}
+
+fn main() !Error {
+  w := physics.world(9.81)
+  floor := w.add_fixed(physics.cuboid(40.0, 1.0, 40.0), 0.0, -0.5, 0.0)?
+  ball := w.add_dynamic(physics.ball(0.5), 0.0, 3.0, 0.0)?
+  w.follow(ball, 4, 0.0, 0.0, 0.0)?
+  run(mut w, 3.0)?
+  print("lands {fmt.fixed(w.position(ball)?.y, 2)}")
+  for c in w.contacts()? { print("contact {c.began} {named(c.other(floor), ball)} {c.has(floor)}") }
+  m := w.moved()?
+  print("moved {m.meshes.len()} {m.poses.len()}")
+
+  above := physics.Vec3{x: 0.0, y: 9.0, z: 0.0}
+  down := physics.Vec3{x: 0.0, y: -1.0, z: 0.0}
+  match w.ray(above, down, 20.0, physics.nobody())? {
+    Some(h) => print("ray {fmt.fixed(h.distance, 2)} {named(h.body, ball)}")
+    None => print("no hit")
+  }
+  match w.sweep(0.25, above, down, 20.0, physics.nobody())? {
+    Some(h) => print("sweep {fmt.fixed(h.distance, 2)} {named(h.body, ball)}")
+    None => print("no hit")
+  }
+  match w.ray(above, down, 2.0, physics.nobody())? {
+    Some(h) => print("hit")
+    None => print("no hit")
+  }
+
+  hero := w.add_character(0.3, 1.8, 5.0, 0.95, 0.0)?
+  gate := w.add_fixed(physics.cuboid(0.5, 3.0, 3.0), 7.0, 1.5, 0.0)?
+  w.set_sensor(gate, true)?
+  w.contacts()?
+  run(mut w, 0.5)?
+  w.walk(hero, 3.0, 0.0)?
+  run(mut w, 1.0)?
+  print("walks {fmt.fixed(w.velocity(hero)?.level(), 1)} {w.grounded(hero)?}")
+  w.jump(hero, 1.0)?
+  run(mut w, 0.25)?
+  print("jumps {w.position(hero)?.y > 1.4} {w.grounded(hero)?}")
+  passed := false
+  for c in w.contacts()? { if c.sensor && c.has(gate) && c.has(hero) { passed = true } }
+  print("gate {passed}")
+
+  ghost := w.add_dynamic(physics.capsule(0.3, 1.0), -5.0, 2.0, 0.0)?
+  w.set_layers(ghost, 2, 2)?
+  w.set_layers(floor, 1, 1)?
+  run(mut w, 2.0)?
+  print("layers {w.position(ghost)?.y < -5.0}")
+  w.set_layers(floor, 4294967295, 4294967295)?
+
+  box := w.add_dynamic(physics.cuboid(1.0, 1.0, 1.0), -10.0, 0.5, 0.0)?
+  run(mut w, 3.0)?
+  print("asleep {w.sleeping(box)?}")
+  w.remove(ball)?
+  print("gone {refused(w.position(ball))}")
+  print("shape {refused(w.add_dynamic(physics.ball(0.0), 0.0, 0.0, 0.0))}")
+}

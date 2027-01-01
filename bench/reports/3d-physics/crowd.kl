@@ -1,0 +1,124 @@
+// What is new in this version, so there is nothing to compare it with.
+//   crowd <mode> <milliseconds>, from the repository
+// poses: 1,000 meshes placed by the program each frame, in one call.
+// people: 100 animated models, each with an animator of its own.
+// bodies: 1,000 boxes that fall on a floor, simulated and shown.
+struct Sim { world physics.World, bodies Vec<physics.Body> }
+
+fn place(i i64) Vec<f64> { [f64(i % 40) * 0.5 - 9.75, f64(i / 40) * 0.5 - 6.0, 0.0] }
+
+fn scene(mode Str) frontend.Scene {
+  s := frontend.scene()
+  if mode == "people" { s.camera(45.0, 0.0, 7.0, 16.0, 0.0, 0.0, 0.0) } else { s.camera(45.0, 0.0, 0.0, 19.0, 0.0, 0.0, 0.0) }
+  s.background("#101820")
+  s.dir_light(-0.4, -1.0, -0.6, 1.0, 1.0, 1.0, 1.2)
+  s.tonemap("aces")
+  if mode == "people" { return s }
+  gold := frontend.material_css("#ccaa55")
+  gold.pbr(0.3, 0.4)
+  for i in 0..1000 {
+    p := place(i)
+    m := frontend.mesh("box")
+    m.size([0.3, 0.3, 0.3])
+    m.material(gold)
+    m.at(p[0], p[1], p[2])
+    s.add(m)
+  }
+  s
+}
+
+fn finish(p frontend.Poster, ms i64) +io +time {
+  time.sleep(ms)
+  match p.post("finish", "") {
+    Ok(_) => {}
+    Err(_) => {}
+  }
+}
+
+fn moves() frontend.Animator {
+  a := frontend.animator()
+  a.gait("walk", "Walk", "speed", 1.6)
+  a.gait("run", "Run", "speed", 4.4)
+  a.when("walk", "run", "speed", ">", 3.0, 0.25)
+  a.when("run", "walk", "speed", "<=", 3.0, 0.25)
+  a
+}
+
+fn build(mode Str) Sim !Error {
+  w := physics.world(9.81)
+  bodies := Vec<physics.Body>.new()
+  w.add_fixed(physics.cuboid(40.0, 1.0, 40.0), 0.0, -7.5, 0.0)?
+  if mode == "bodies" {
+    for i in 0..1000 {
+      p := place(i)
+      b := w.add_dynamic(physics.cuboid(0.3, 0.3, 0.3), p[0], p[1], p[2])?
+      w.follow(b, i, 0.0, 0.0, 0.0)?
+      bodies.push(b)
+    }
+  }
+  Sim{world: w, bodies: bodies}
+}
+
+fn main() !Error {
+  args := os.args()
+  mode := args[1]
+  win := frontend.window_in("Benchmark", `body { margin: 0; background: #101820; }`, "examples/outpost/assets", 960, 600)?
+  root := frontend.div()
+  root.on("frame", 1)
+  root.on_signal("finish", 2)
+  stage := frontend.element("rendrix-scene")
+  stage.id("view")
+  stage.style("width:960px;height:600px;display:block")
+  stage.scene(scene(mode))
+  root.child(own stage)
+  win.show(own root)?
+  people := Vec<frontend.Model>.new()
+  if mode == "people" {
+    for i in 0..100 {
+      m := win.add_model("#view", "hero.glb", "", f64(i % 10) * 1.2 - 5.4, 0.0, f64(i / 10) * 1.2 - 5.4, 0.0, 1.0)?
+      m.animate(moves(), 0.0)?
+      people.push(m)
+    }
+  }
+  sim := build(mode)?
+  numbers := Vec<i64>.new()
+  for i in 0..1000 { numbers.push(i) }
+  // A covered window is not drawn at full rate.
+  win.always_on_top(true)?
+  timer := spawn finish(win.poster()?, args[2].int()!)
+  times := Vec<f64>.new()
+  clock := 0.0
+  while true {
+    match win.step()? {
+      Quit => break
+      Draw => {}
+      Event(ev) => {
+        if ev.handler == 2 { break }
+        if ev.handler == 1 {
+          times.push(ev.dt)
+          clock += ev.dt
+          if mode == "poses" {
+            poses := Vec<f64>.new()
+            for i in 0..1000 {
+              p := place(i)
+              for v in [p[0], p[1] + math.sin(clock + f64(i)) * 0.1, p[2], 0.0, 0.0, 0.0, 1.0] { poses.push(v) }
+            }
+            win.set_poses("#view", numbers, poses)?
+          }
+          if mode == "people" {
+            for i in 0..people.len() { people[i].set("speed", 3.0 + 2.0 * math.sin(clock + f64(i)))? }
+          }
+          if mode == "bodies" {
+            sim.world.step(ev.dt)?
+            moved := sim.world.moved()?
+            win.set_poses("#view", moved.meshes, moved.poses)?
+          }
+        }
+      }
+    }
+  }
+  for t in times { print(t) }
+  for e in win.errors() { log(e) }
+  win.close()?
+  os.exit(0)
+}

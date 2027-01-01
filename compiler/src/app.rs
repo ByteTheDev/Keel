@@ -78,6 +78,8 @@ fn invoke_with_script(command: &str, path: &Path, output: Option<&Path>, script:
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut child = Command::new(exe);
     child.arg(command).arg(path);
+    // Where `frontend.window_in` finds the project's assets from any working directory.
+    if let Ok(dir) = fs::canonicalize(path) { child.env("KEEL_APP_DIR", dir); }
     if let Some(output) = output { child.arg("-o").arg(output); }
     if let Some(script) = script { child.env("KEEL_UI_SCRIPT", script); }
     let status = child.status().map_err(|e| format!("could not start Keel: {e}"))?;
@@ -100,6 +102,21 @@ fn render(args: &[String]) -> Result<(), String> {
     invoke_with_script("run", &dir, None, Some(&script))
 }
 
+fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
+    let failed = |e: std::io::Error| format!("copy {}: {e}", from.display());
+    fs::create_dir(to).map_err(failed)?;
+    for entry in fs::read_dir(from).map_err(failed)? {
+        let entry = entry.map_err(failed)?;
+        let target = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_dir(&entry.path(), &target)?;
+        } else {
+            fs::copy(entry.path(), target).map_err(failed)?;
+        }
+    }
+    Ok(())
+}
+
 fn package(path: &Path) -> Result<(), String> {
     if !cfg!(any(target_os = "macos", target_os = "linux")) {
         return Err("native app packaging is currently supported on macOS and Linux".into());
@@ -116,10 +133,17 @@ fn package(path: &Path) -> Result<(), String> {
         let library_dir = keel::driver::frontend_library_dir()?;
         let library = if cfg!(target_os = "macos") { "libkeel_frontend.dylib" } else { "libkeel_frontend.so" };
         fs::copy(library_dir.join(library), temp.join(library)).map_err(|e| format!("copy frontend library: {e}"))?;
-        // Present when the application uses `net`, `crypto` or `compress`.
-        let native = keel::driver::library_file("keel_native");
-        if library_dir.join(&native).is_file() {
-            fs::copy(library_dir.join(&native), temp.join(&native)).map_err(|e| format!("copy {native}: {e}"))?;
+        // Those of the engine's other libraries that the program was linked with.
+        let program = fs::read(temp.join(&name)).map_err(|e| e.to_string())?;
+        for (lib, package) in keel::driver::NATIVE_LIBRARIES.iter().skip(1) {
+            let file = keel::driver::library_file(lib);
+            if program.windows(file.len()).any(|w| w == file.as_bytes()) {
+                let from = keel::driver::native_library_dir(lib, package)?.join(&file);
+                fs::copy(&from, temp.join(&file)).map_err(|e| format!("copy {file}: {e}"))?;
+            }
+        }
+        if path.join("assets").is_dir() {
+            copy_dir(&path.join("assets"), &temp.join("assets"))?;
         }
         fs::rename(&temp, &dest).map_err(|e| format!("publish package: {e}"))?;
         Ok(())

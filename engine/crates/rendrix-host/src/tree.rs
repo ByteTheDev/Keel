@@ -376,7 +376,6 @@ impl App {
             }
             (Some(_), None) => {
                 self.engine.borrow_mut().remove_scene(new.node);
-                self.animated_scenes.remove(&new.node);
             }
             _ => {}
         }
@@ -420,8 +419,23 @@ impl App {
                         self.scene_call(op, &[id.clone(), Val::Num(i as f64), value.into()])?;
                     }
                 }
+                if a["parent"] != b["parent"] {
+                    self.scene_call("scene3d_set_parent", &[id.clone(), Val::Num(i as f64), Val::Num(b["parent"].as_f64().unwrap_or(-1.0))])?;
+                }
                 if a["visible"] != b["visible"] {
                     self.scene_call("scene3d_set_visible", &[id.clone(), Val::Num(i as f64), Val::Bool(b["visible"].as_bool().unwrap_or(true))])?;
+                }
+            }
+            for (i, (a, b)) in list(&before, "models").iter().zip(list(&desc, "models")).enumerate() {
+                let index = Val::Num(i as f64);
+                if a["transform"] != b["transform"] {
+                    self.scene_call("scene3d_set_model", &[id.clone(), index.clone(), json_or_empty(&b["transform"])])?;
+                }
+                if a["visible"] != b["visible"] {
+                    self.scene_call("scene3d_set_model", &[id.clone(), index.clone(), Val::Bool(b["visible"].as_bool().unwrap_or(true))])?;
+                }
+                if ["play", "loop", "speed"].iter().any(|k| a[k] != b[k]) {
+                    self.play_model(&id, i, &b, b["fade"].as_f64().unwrap_or(0.2))?;
                 }
             }
             for (i, (a, b)) in list(&before, "lights").iter().zip(list(&desc, "lights")).enumerate() {
@@ -446,15 +460,22 @@ impl App {
             return Ok(());
         }
         self.scene_call("scene3d_upsert", &[id.clone(), new.into()])?;
-        self.animated_scenes.remove(&node);
-        for model in desc["models"].as_array().into_iter().flatten() {
-            let src = model["src"].as_str().unwrap_or("");
-            self.scene_call("scene3d_append_gltf", &[id.clone(), src.into(), model["transform"].to_string().replace("null", "{}").into()])?;
-            if let Some(clip) = model["play"].as_str().filter(|c| !c.is_empty()) {
-                self.scene_call("scene3d_play_animation", &[id.clone(), clip.into(), Val::Bool(model["loop"].as_bool().unwrap_or(true)), Val::Num(model["speed"].as_f64().unwrap_or(1.0))])?;
-                self.animated_scenes.insert(node);
+        for (i, model) in desc["models"].as_array().into_iter().flatten().enumerate() {
+            let text = |key: &str| Val::from(model[key].as_str().unwrap_or(""));
+            self.scene_call("scene3d_add_model", &[id.clone(), text("src"), text("name"), json_or_empty(&model["transform"])])?;
+            if model["visible"].as_bool() == Some(false) {
+                self.scene_call("scene3d_set_model", &[id.clone(), Val::Num(i as f64), Val::Bool(false)])?;
+            }
+            if model["play"].as_str().is_some_and(|c| !c.is_empty()) {
+                self.play_model(&id, i, model, 0.0)?;
             }
         }
+        Ok(())
+    }
+
+    fn play_model(&mut self, scene: &Val, index: usize, model: &Value, fade: f64) -> Result<(), String> {
+        let (looping, speed) = (model["loop"].as_bool().unwrap_or(true), model["speed"].as_f64().unwrap_or(1.0));
+        self.scene_call("scene3d_play_model", &[scene.clone(), Val::Num(index as f64), model["play"].as_str().unwrap_or("").into(), Val::Bool(looping), Val::Num(speed), Val::Num(fade)])?;
         Ok(())
     }
 
@@ -497,13 +518,19 @@ impl App {
     }
 }
 
+fn json_or_empty(v: &Value) -> Val {
+    if v.is_null() { "{}".into() } else { v.to_string().into() }
+}
+
 /// Whether two scenes differ only in what can change without new geometry.
 fn only_moved(a: &Value, b: &Value) -> bool {
     let len = |v: &Value| v.as_array().map_or(0, Vec::len);
-    let fixed = |m: &Value| (m["geo"].clone(), m["name"].clone(), m["parent"].clone(), m["skin"].clone());
-    let known = |v: &Value| v.as_object().map(|o| o.iter().filter(|(k, _)| !matches!(k.as_str(), "meshes" | "lights" | "camera" | "environment" | "post" | "fog" | "volumetrics" | "particles" | "time" | "textures" | "hdris" | "shaders")).map(|(k, v)| (k.clone(), v.clone())).collect::<Vec<_>>());
+    let fixed = |m: &Value| (m["geo"].clone(), m["name"].clone(), m["parentName"].clone(), m["skin"].clone());
+    let known = |v: &Value| v.as_object().map(|o| o.iter().filter(|(k, _)| !matches!(k.as_str(), "meshes" | "models" | "lights" | "camera" | "environment" | "post" | "fog" | "volumetrics" | "particles" | "time" | "textures" | "hdris" | "shaders")).map(|(k, v)| (k.clone(), v.clone())).collect::<Vec<_>>());
     len(&a["meshes"]) == len(&b["meshes"])
         && len(&a["lights"]) == len(&b["lights"])
+        && len(&a["models"]) == len(&b["models"])
+        && a["models"].as_array().into_iter().flatten().zip(b["models"].as_array().into_iter().flatten()).all(|(a, b)| a["src"] == b["src"] && a["name"] == b["name"])
         && ["camera", "environment", "post", "fog", "time"].iter().all(|k| a[k].is_null() == b[k].is_null())
         && known(a) == known(b)
         && a["meshes"].as_array().into_iter().flatten().zip(b["meshes"].as_array().into_iter().flatten()).all(|(a, b)| fixed(a) == fixed(b))

@@ -426,6 +426,19 @@ pub unsafe extern "C" fn keel_ui_spec_vec(id: i64, path: *const c_char, key: *co
     })
 }
 
+/// Append `child` to the list `key` of the last object in the list `path`.
+#[no_mangle]
+pub unsafe extern "C" fn keel_ui_spec_last(id: i64, path: *const c_char, key: *const c_char, child: i64) -> i64 {
+    unit(|| {
+        let (path, key) = (text(path)?, text(key)?);
+        let child = spec(child, |s| s.clone())?;
+        spec(id, |s| {
+            let last = s.get_mut(path).and_then(Value::as_array_mut).and_then(|l| l.last_mut()).and_then(Value::as_object_mut);
+            put(last.ok_or_else(|| format!("'{path}' is empty"))?, key, "[]", Value::Object(child))
+        })?
+    })
+}
+
 /// Copy the description `child` into `id` (see [`keel_ui_spec_num`] for `path` and `key`).
 #[no_mangle]
 pub unsafe extern "C" fn keel_ui_spec_child(id: i64, path: *const c_char, key: *const c_char, child: i64) -> i64 {

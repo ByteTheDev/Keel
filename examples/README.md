@@ -25,3 +25,14 @@ Twenty programs that together exercise every part of the v0 specification. Run o
 | 18 | `log_stats.kl` | log parsing, `Map` aggregation, `view mut` into a map entry, percentiles |
 | 19 | `rate_limiter.kl` (+ test) | token bucket with injected time, pure core logic, contracts |
 | 20 | `ffi.kl` | C FFI: `extern "c"`, `unsafe { } reason`, `+unsafe` propagation |
+
+Programs with a window or with files beside them:
+
+| Example | Covers |
+|---|---|
+| `native_counter.kl` | the smallest window, with a button |
+| `native_models.kl` | several animated glTF models, crossfades, live copies, morph targets |
+| `physics_drop.kl` | `physics` without a window: bodies, a character, contacts, a ray |
+| `outpost/` | a small 3D game: animator, physics, third-person camera, tests |
+| `worlds/` | five 3D scenes |
+| `frontend_showcase/`, `fullstack_notes/` | the whole frontend; a window with a database worker |

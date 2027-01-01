@@ -132,7 +132,17 @@ distance and angle. `camera_sway` drifts slowly, `view_distance` sets how far yo
 **Live changes.** Showing a new view updates what changed and keeps the scene's clock and the angle the
 user chose. For changes outside the view use `win.set_camera`, `set_mesh_transform`,
 `set_mesh_material`, `set_mesh_motion`, `set_light`, `set_environment`, `set_post`, `set_fog`,
-`set_volumetrics`, `set_particles` and `add_shape`.
+`set_volumetrics`, `set_particles` and `add_shape`. These are cheap enough for every frame:
+
+- `move_camera` places the camera; `set_poses(selector, meshes, poses)` places many meshes at once,
+  seven numbers each (x, y, z and a quaternion x, y, z, w); `world_pose` reads one back.
+- Meshes go by number: `mesh_index(selector, name)`, `add_shape` and `Model.node` return it. It
+  stays the same until the mesh is removed.
+- `set_mesh_parent(selector, mesh, parent)` hangs a mesh on another (-1 lets go), as
+  `Mesh.inside(name)` does in a description. `remove_mesh` takes away one that was added live.
+- `set_morph(selector, mesh, weights)` blends towards morph targets.
+- `copies`, `add_copy`, `set_copies` and `remove_copy` manage the instances of a mesh, which are
+  drawn in one call. The mesh itself is copy 0.
 
 Raycast with `hits := win.pick("#hero-scene", ev.x, ev.y)?`. A misspelt preset, or an unknown setting of
 motion, particles, light shafts or camera controls, is reported by `win.errors()`.
@@ -140,7 +150,68 @@ motion, particles, light shafts or camera controls, is reported by `win.errors()
 Reflections (`mirror`, `wet`) show only what is on the screen, and fall back to the sky elsewhere.
 On very dense displays, scenes with these effects are drawn at up to about two million pixels and scaled up.
 
-[examples/worlds](../examples/worlds/) uses nearly all of this.
+[examples/worlds](../examples/worlds/) uses most of the above.
+
+## Animated models (`Model`, `Animator`)
+
+A scene holds any number of glTF 2.0 or GLB files, next to its own meshes. Files are looked up in the
+assets folder given to `window_in`. Each copy has its own animation, and a file is read once.
+
+```keel
+s.model("Guard", "hero.glb", 2.0, 0.0, 0.0, 90.0, 1.0, "Idle")    // in the description
+
+hero := win.add_model("#view", "hero.glb", "Hero", 0.0, 0.0, 0.0, 0.0, 1.0)?   // or while it runs
+for clip in hero.clips()? { print("{clip.name}: {clip.duration} s") }
+hero.play("Walk", 0.2)?                           // crossfade for 0.2 seconds, then repeat
+hero.play_once("Jump", 0.1)?                      // hold the last pose
+hero.play_with("Walk", true, -0.5, 0.2)?          // backwards at half speed
+hero.speed(0.25)?                                 // everything this model plays
+hero.morph("Eyes", [0.6])?                        // morph targets of a node, "" for all
+guard := win.model("#view", "Guard")?
+```
+
+- `place`, `show` and `remove` act on the whole model; `remove` only on one that was added live.
+  `root()` and `node(name)` give mesh numbers, so a sword goes into a hand with
+  `win.set_mesh_parent("#view", sword, hero.node("Hand.R")?)?`.
+- `play` with the clip that is already playing changes nothing, so it may be called every frame.
+  Changing direction in the middle of a fade does not jump. `stop`, `seek` and `animation()` do
+  what they say; `animation().ended` is true when a `play_once` clip is over.
+- `load_gltf` still replaces the scene with a file. Its clips are in `win.animations(selector)` and
+  `win.play_clip(selector, clip, looping, speed)`, or reach it as the one entry of `win.models`.
+
+**Animators** choose the clips by rules. The engine follows them each frame, and the program only
+sets numbers:
+
+```keel
+moves := frontend.animator()
+moves.state("idle", "Idle")                       // the first state is where it starts
+moves.gait("walk", "Walk", "speed", 1.6)          // as saved at 1.6 m/s, faster in proportion
+moves.gait("run", "Run", "speed", 4.4)            // gaits keep the feet in step
+moves.once("jump", "Jump")
+moves.when("*", "jump", "air", "==", 1.0, 0.1)    // "*" is any state; fade for 0.1 seconds
+moves.when("jump", "idle", "air", "==", 0.0, 0.2)
+moves.when("idle", "walk", "speed", ">", 0.2, 0.2)
+moves.when("walk", "idle", "speed", "<=", 0.2, 0.25)
+moves.when("walk", "run", "speed", ">", 3.0, 0.25)
+moves.when("run", "walk", "speed", "<=", 3.0, 0.25)
+hero.animate(moves, 0.0)?
+hero.set("speed", 2.1)?                           // whenever it changes; hero.state() reads it back
+```
+
+`and_when` adds a condition to the last rule, and `after(from, to, fade)` goes on when a `once`
+clip ends. Rules are tried in the order they were added. An unknown clip, state or operator is an
+error of `animate`.
+
+**Limits.** A skin has at most 255 joints. Shadows are cast only by meshes the camera can see.
+`win.pick` tests a skinned mesh in the pose it was saved in. Clips move nodes, joints and morph
+targets; root motion is not taken out of them. The file's own cameras and lights are not used by `add_model`.
+
+Colour factors of glTF files are linear, as the format says. Before this version the engine
+decoded them a second time in tone-mapped scenes, so such files looked too dark.
+
+[examples/native_models.kl](../examples/native_models.kl) shows crossfades and live copies.
+[examples/outpost](../examples/outpost/) is a small game with an animator and
+[physics](physics.md).
 
 ## Animations and spring physics
 

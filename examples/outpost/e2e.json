@@ -1,0 +1,20 @@
+[
+  { "type": "wait", "ms": 900 },
+  { "type": "expect_no_errors" },
+  { "type": "expect_text", "selector": "#coins", "contains": "0 / 10" },
+  { "type": "screenshot", "path": "outpost-start.png" },
+  { "type": "key_down", "key": "w", "code": "KeyW" },
+  { "type": "wait", "ms": 1600 },
+  { "type": "screenshot", "path": "outpost-walk.png" },
+  { "type": "key_down", "key": "Shift", "code": "ShiftLeft" },
+  { "type": "wait", "ms": 1100 },
+  { "type": "expect_text", "selector": "#coins", "contains": "1 / 10" },
+  { "type": "key_down", "key": " ", "code": "Space" },
+  { "type": "key_up", "key": " ", "code": "Space" },
+  { "type": "wait", "ms": 250 },
+  { "type": "screenshot", "path": "outpost-jump.png" },
+  { "type": "key_up", "key": "w", "code": "KeyW" },
+  { "type": "key_up", "key": "Shift", "code": "ShiftLeft" },
+  { "type": "wait", "ms": 900 },
+  { "type": "expect_no_errors" }
+]

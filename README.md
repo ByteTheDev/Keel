@@ -87,8 +87,8 @@ Backend-only and CLI programs never build, link, or load the rendering engine—
 graphics compilation cost, binary size, or runtime overhead.
 
 The standard library also has `net` (HTTP(S), WebSockets, UDP), `crypto`, `compress` (including ZIP
-and TAR), `wasm` (sandboxed WebAssembly) and `system` (processes, file watching, IPC, logging,
-updates, machine information). Each is linked only into programs that use it.
+and TAR), `wasm` (sandboxed WebAssembly), `system` (processes, file watching, IPC, logging,
+updates, machine information) and [`physics`](docs/physics.md) (3D rigid bodies and characters). Each is linked only into programs that use it.
 
 Platforms: macOS is built and tested. Linux, Windows, Android and iOS type-check but have not been
 linked or run; see [docs/native-frontend.md](docs/native-frontend.md#platforms).
@@ -99,6 +99,8 @@ Included native frontend examples:
 * [examples/fullstack_notes/](examples/fullstack_notes/): native frontend + concurrent Keel backend worker (`spawn` + channels).
 * [examples/worlds/](examples/worlds/): five real-time 3D scenes (a diamond on a wet floor, an open sea with a
   sun you can move, mountains under an aurora, sunlight in a cathedral, a galaxy of 120,000 particles).
+* [examples/outpost/](examples/outpost/): a small 3D game: animated characters, physics, third-person camera.
+* [examples/native_models.kl](examples/native_models.kl): animated glTF models, crossfades and live copies.
 * [examples/frontend_showcase/](examples/frontend_showcase/): full Keel Studio showcase (ACES PBR 3D,
   3D raycast picking, Dual-Kawase Liquid Glass, Holographic, Spotlight, Aurora, Mesh Gradient,
   superellipse `corner-shape`, WAAPI `spring()` physics, 4×4 SSAA SVG & Canvas 2D `Path2D`,
@@ -169,6 +171,8 @@ Rust itself can use the MSVC toolchain.
 * [AGENT_GUIDE.md](AGENT_GUIDE.md): everything an agent needs to write Keel, in under 1,500 tokens.
 * [docs/apps.md](docs/apps.md): native frontend and full-stack applications (`keel app`).
 * [docs/native-frontend.md](docs/native-frontend.md): native `frontend` module API, shaders, 3D PBR, Canvas 2D, and GPU operations.
+* [docs/physics.md](docs/physics.md): the `physics` module: bodies, characters, contacts and rays.
+* [bench/reports/3d-physics/README.md](bench/reports/3d-physics/README.md): 3D models and physics measured against v0.3.0.
 * [bench/reports/frontend-unification/README.md](bench/reports/frontend-unification/README.md): benchmarks and visual comparison against the original TypeScript/QuickJS baseline.
 * [bench/reports/frontend-restoration/README.md](bench/reports/frontend-restoration/README.md): what was restored, tests, performance, platforms and limits.
 * [SPEC.md](SPEC.md): the language specification, error-code catalog and standard library API.
