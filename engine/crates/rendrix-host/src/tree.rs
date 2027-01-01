@@ -413,7 +413,7 @@ impl App {
             // Nothing that owns GPU buffers changed.
             let list = |d: &Value, key: &str| d[key].as_array().cloned().unwrap_or_default();
             for (i, (a, b)) in list(&before, "meshes").iter().zip(list(&desc, "meshes")).enumerate() {
-                for (key, op) in [("transform", "scene3d_set_transform"), ("material", "scene3d_set_material"), ("instances", "scene3d_set_instances"), ("morphWeights", "scene3d_set_morph_weights")] {
+                for (key, op) in [("transform", "scene3d_set_transform"), ("material", "scene3d_set_material"), ("motion", "scene3d_set_motion"), ("instances", "scene3d_set_instances"), ("morphWeights", "scene3d_set_morph_weights")] {
                     if a[key] != b[key] {
                         let default = if matches!(key, "instances" | "morphWeights") { "[]".to_string() } else { "{}".to_string() };
                         let value = if b[key].is_null() { default } else { b[key].to_string() };
@@ -431,6 +431,12 @@ impl App {
             }
             for (key, op) in [("camera", "scene3d_set_camera"), ("environment", "scene3d_set_environment"), ("post", "scene3d_set_post"), ("fog", "scene3d_set_fog")] {
                 if before[key] != desc[key] && !desc[key].is_null() {
+                    self.scene_call(op, &[id.clone(), desc[key].to_string().into()])?;
+                }
+            }
+            // These two may also be taken away again, which their default describes.
+            for (key, op) in [("volumetrics", "scene3d_set_volumetrics"), ("particles", "scene3d_set_particles")] {
+                if before[key] != desc[key] {
                     self.scene_call(op, &[id.clone(), desc[key].to_string().into()])?;
                 }
             }
@@ -495,10 +501,10 @@ impl App {
 fn only_moved(a: &Value, b: &Value) -> bool {
     let len = |v: &Value| v.as_array().map_or(0, Vec::len);
     let fixed = |m: &Value| (m["geo"].clone(), m["name"].clone(), m["parent"].clone(), m["skin"].clone());
-    let known = |v: &Value| v.as_object().map(|o| o.iter().filter(|(k, _)| !matches!(k.as_str(), "meshes" | "lights" | "camera" | "environment" | "post" | "fog" | "time" | "textures" | "hdris" | "shaders")).map(|(k, v)| (k.clone(), v.clone())).collect::<Vec<_>>());
+    let known = |v: &Value| v.as_object().map(|o| o.iter().filter(|(k, _)| !matches!(k.as_str(), "meshes" | "lights" | "camera" | "environment" | "post" | "fog" | "volumetrics" | "particles" | "time" | "textures" | "hdris" | "shaders")).map(|(k, v)| (k.clone(), v.clone())).collect::<Vec<_>>());
     len(&a["meshes"]) == len(&b["meshes"])
         && len(&a["lights"]) == len(&b["lights"])
-        && ["camera", "environment", "post", "fog"].iter().all(|k| a[k].is_null() == b[k].is_null())
+        && ["camera", "environment", "post", "fog", "time"].iter().all(|k| a[k].is_null() == b[k].is_null())
         && known(a) == known(b)
         && a["meshes"].as_array().into_iter().flatten().zip(b["meshes"].as_array().into_iter().flatten()).all(|(a, b)| fixed(a) == fixed(b))
 }

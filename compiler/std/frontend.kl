@@ -123,6 +123,7 @@ resource Material drop keel_ui_release
 resource Geometry drop keel_ui_release
 resource Light drop keel_ui_release
 resource Scene drop keel_ui_release
+resource Mesh drop keel_ui_release
 resource Spec drop keel_ui_release
 resource Tray drop keel_ui_release
 resource Submenu drop keel_ui_release
@@ -589,6 +590,54 @@ fn Material.transmission(mut self, amount f64, ior f64) {
 }
 fn Material.num(mut self, key Str, v f64) { _set(self._id(), "", key, v) }
 fn Material.texture(mut self, slot Str, source Str) { _set_str(self._id(), "", slot, source) }
+// A material from a CSS colour: `material_css("#ffd2b8")`.
+fn material_css(color Str) Material {
+  id := keel_ui_spec()
+  _set_str(id, "", "color", color)
+  keel_ui_adopt_material(id)
+}
+// Clear glass. `ior` is 1.5 for glass and 2.4 for diamond; `dispersion` splits light into colours.
+fn Material.glass(mut self, ior f64, thickness f64, dispersion f64) {
+  self.transmission(1.0, ior)
+  _set(self._id(), "", "thickness", thickness)
+  _set(self._id(), "", "dispersion", dispersion)
+}
+// A thin film, as on a soap bubble. Thickness is in nanometres: 200 to 800 gives strong colours.
+fn Material.iridescence(mut self, amount f64, thickness f64) {
+  _set(self._id(), "", "iridescence", amount)
+  _set(self._id(), "", "iridescenceThickness", thickness)
+}
+// A soft edge glow, as on velvet.
+fn Material.sheen(mut self, color Str, rough f64) {
+  _set_str(self._id(), "", "sheenColor", color)
+  _set(self._id(), "", "sheenRoughness", rough)
+}
+// Light passing through, as in wax, skin or leaves.
+fn Material.subsurface(mut self, color Str) { _set_str(self._id(), "", "subsurfaceColor", color) }
+// Highlights stretched along the surface, as on brushed metal: -1 to 1.
+fn Material.anisotropy(mut self, amount f64) { _set(self._id(), "", "anisotropy", amount) }
+// How much of the rest of the scene the surface reflects: 0 to 1.
+fn Material.mirror(mut self, amount f64) { _set(self._id(), "", "reflectivity", amount) }
+// Moving water, for an `ocean` or `plane` mesh. `clarity` is how far down you can see.
+fn Material.water(mut self, amplitude f64, wavelength f64, clarity f64) {
+  _set_str(self._id(), "surface", "kind", "water")
+  _set(self._id(), "surface", "amplitude", amplitude)
+  _set(self._id(), "surface", "wavelength", wavelength)
+  _set(self._id(), "surface", "clarity", clarity)
+}
+// Rain-soaked ground with puddles: `amount` 0 to 1, `scale` is puddles per unit.
+fn Material.wet(mut self, amount f64, scale f64) {
+  _set_str(self._id(), "surface", "kind", "wet")
+  _set(self._id(), "surface", "amount", amount)
+  _set(self._id(), "surface", "scale", scale)
+}
+// Rock with snow above a height, for a `terrain` mesh.
+fn Material.snowline(mut self, height f64, blend f64, snow Str) {
+  _set_str(self._id(), "surface", "kind", "terrain")
+  _set(self._id(), "surface", "snowLine", height)
+  _set(self._id(), "surface", "blend", blend)
+  _set_str(self._id(), "", "attenuationColor", snow)
+}
 
 extern "c:keel_frontend" fn keel_ui_adopt_scene(id i64) Scene
 fn scene() Scene { keel_ui_adopt_scene(keel_ui_spec()) }
@@ -655,6 +704,140 @@ fn Scene.mesh(mut self, name Str, kind Str, mat Material, px f64, py f64, pz f64
   _set(m, "transform", "scale", scale)
   _add(self._id(), "meshes", m)
 }
+
+// A mesh built step by step, then given to `Scene.add`. Kinds: box, roundedBox, sphere, icosphere,
+// icosahedron, torus, torusKnot, capsule, cone, cylinder, plane, gem, ocean, terrain, text.
+extern "c:keel_frontend" fn keel_ui_adopt_mesh(id i64) Mesh
+fn mesh(kind Str) Mesh {
+  id := keel_ui_spec()
+  _set_str(id, "geo", "kind", kind)
+  keel_ui_adopt_mesh(id)
+}
+// Solid letters standing on y = 0 and centred on x.
+fn text3d(value Str, size f64, depth f64) Mesh {
+  m := mesh("text")
+  _set_str(m._id(), "geo", "text", value)
+  _set(m._id(), "geo", "size", size)
+  _set(m._id(), "geo", "depth", depth)
+  m
+}
+fn Mesh.name(mut self, value Str) { _set_str(self._id(), "", "name", value) }
+// A setting of the shape, such as `segments`, `radius`, `height` or `seed`.
+fn Mesh.geo(mut self, key Str, v f64) { _set(self._id(), "geo", key, v) }
+fn Mesh.size(mut self, v []f64) { _set_vec(self._id(), "geo", "size", v) }
+fn Mesh.material(mut self, m Material) { _must(keel_ui_spec_child(self._id(), "", "material", m._id())) }
+fn Mesh.at(mut self, x f64, y f64, z f64) { _set_vec(self._id(), "transform", "pos", [x, y, z]) }
+// Rotation in degrees.
+fn Mesh.turn(mut self, x f64, y f64, z f64) { _set_vec(self._id(), "transform", "rotEulerDeg", [x, y, z]) }
+fn Mesh.scale(mut self, x f64, y f64, z f64) { _set_vec(self._id(), "transform", "scale", [x, y, z]) }
+// Draw another copy at this place. All copies are one draw call.
+fn Mesh.copy_at(mut self, x f64, y f64, z f64, sx f64, sy f64, sz f64) {
+  i := keel_ui_spec()
+  _set_vec(i, "", "pos", [x, y, z])
+  _set_vec(i, "", "scale", [sx, sy, sz])
+  _add(self._id(), "instances", i)
+}
+// Motion the engine runs by itself, without a new view: no work for the program per frame.
+// Degrees a second around each axis.
+fn Mesh.spin(mut self, x f64, y f64, z f64) { _set_vec(self._id(), "motion", "spin", [x, y, z]) }
+// Bob up and down by `height`, `speed` times a second.
+fn Mesh.float(mut self, height f64, speed f64) {
+  _set(self._id(), "motion", "float", height)
+  _set(self._id(), "motion", "floatSpeed", speed)
+}
+// Rock from side to side by up to `degrees`.
+fn Mesh.sway(mut self, degrees f64) { _set(self._id(), "motion", "sway", degrees) }
+// Grow and shrink by `amount`, `speed` times a second.
+fn Mesh.pulse(mut self, amount f64, speed f64) {
+  _set(self._id(), "motion", "pulse", amount)
+  _set(self._id(), "motion", "pulseSpeed", speed)
+}
+// Circle the point at `degrees` a second.
+fn Mesh.orbit(mut self, degrees f64, x f64, y f64, z f64) {
+  _set(self._id(), "motion", "orbit", degrees)
+  _set_vec(self._id(), "motion", "orbitCenter", [x, y, z])
+}
+// Shift the motion in time, so that meshes do not move in step.
+fn Mesh.phase(mut self, v f64) { _set(self._id(), "motion", "phase", v) }
+fn Scene.add(mut self, m Mesh) { _must(keel_ui_spec_child(self._id(), "meshes", "[]", m._id())) }
+
+// The sky. Call `environment` first with "atmosphere", "cloudy", "goldenhour", "aurora" or
+// "starfield". The sun also lights the scene and casts the shadows.
+fn Scene.sun(mut self, elevation f64, azimuth f64) {
+  _set(self._id(), "environment", "sunElevation", elevation)
+  _set(self._id(), "environment", "sunAzimuth", azimuth)
+}
+fn Scene.sunlight(mut self, intensity f64) { _set(self._id(), "environment", "sunLight", intensity) }
+fn Scene.clouds(mut self, amount f64, speed f64) {
+  _set(self._id(), "environment", "clouds", amount)
+  _set(self._id(), "environment", "cloudSpeed", speed)
+}
+fn Scene.stars(mut self, amount f64) { _set(self._id(), "environment", "stars", amount) }
+fn Scene.aurora(mut self, amount f64) { _set(self._id(), "environment", "aurora", amount) }
+
+// Let the pointer drag the camera around what it looks at, the wheel and pinch zoom it, and
+// `degrees` a second turn it while nobody does.
+fn Scene.orbit(mut self, degrees f64) {
+  _set_str(self._id(), "camera", "controls", "orbit")
+  _set(self._id(), "camera", "autoOrbit", degrees)
+}
+// As `orbit`, with the limits for the distance and for the angle above the ground.
+fn Scene.orbit_within(mut self, degrees f64, near f64, far f64, lowest f64, highest f64) {
+  _must(keel_ui_spec_bool(self._id(), "camera.controls", "drag", true))
+  _set(self._id(), "camera.controls", "minDistance", near)
+  _set(self._id(), "camera.controls", "maxDistance", far)
+  _set(self._id(), "camera.controls", "minPitch", lowest)
+  _set(self._id(), "camera.controls", "maxPitch", highest)
+  _set(self._id(), "camera", "autoOrbit", degrees)
+}
+// A slow drift of the camera by up to `degrees`.
+fn Scene.camera_sway(mut self, degrees f64) { _set(self._id(), "camera", "sway", degrees) }
+// How far the camera sees. `camera` sets 100.
+fn Scene.view_distance(mut self, far f64) { _set(self._id(), "camera", "far", far) }
+// Seconds on the scene's clock at the start.
+fn Scene.start_at(mut self, seconds f64) { _set(self._id(), "", "time", seconds) }
+
+// Air that catches the light: shafts from the sun and from spot and point lights.
+fn Scene.light_shafts(mut self, density f64, intensity f64, color Str) {
+  _set(self._id(), "volumetrics", "density", density)
+  _set(self._id(), "volumetrics", "intensity", intensity)
+  _set_str(self._id(), "volumetrics", "color", color)
+}
+// "dust", "embers", "fireflies", "snow", "rain", "sparks" or "galaxy".
+fn Scene.particles(mut self, preset Str) {
+  p := keel_ui_spec()
+  _set_str(p, "", "preset", preset)
+  _add(self._id(), "particles", p)
+}
+// Particles with their own settings, over a `preset` or from nothing.
+fn Scene.emitter(mut self, value Spec) { _must(keel_ui_spec_child(self._id(), "particles", "[]", value._id())) }
+
+// Glow around what is brighter than `threshold`. More levels spread it wider: 1 to 7.
+fn Scene.bloom(mut self, intensity f64, threshold f64, levels i64) {
+  _must(keel_ui_spec_bool(self._id(), "post.bloom", "enabled", true))
+  _set(self._id(), "post.bloom", "intensity", intensity)
+  _set(self._id(), "post.bloom", "threshold", threshold)
+  _set(self._id(), "post.bloom", "levels", f64(levels))
+}
+// Blur what is out of focus. `blur` is a share of the picture's height; the focus is what the
+// camera looks at, unless `focus` gives a distance above 0.
+fn Scene.depth_of_field(mut self, blur f64, focus f64) {
+  _set(self._id(), "post.dof", "blur", blur)
+  if focus > 0.0 { _set(self._id(), "post.dof", "focus", focus) }
+}
+fn Scene.lens(mut self, flare f64, aberration f64, grain f64) {
+  _set(self._id(), "post", "lensFlare", flare)
+  _set(self._id(), "post", "chromaticAberration", aberration)
+  _set(self._id(), "post", "grain", grain)
+}
+// 1, 1 and 1 change nothing.
+fn Scene.grade(mut self, exposure f64, contrast f64, saturation f64) {
+  _set(self._id(), "post", "exposure", exposure)
+  _set(self._id(), "post", "contrast", contrast)
+  _set(self._id(), "post", "saturation", saturation)
+}
+// Soft contact shadows in corners.
+fn Scene.ambient_occlusion(mut self, on bool) { _must(keel_ui_spec_bool(self._id(), "post", "ssao", on)) }
 
 // ---------- Declarative views ----------
 
@@ -779,6 +962,11 @@ fn Window.set_environment(self, selector Str, value Spec) !Error +io { _ok(keel_
 fn Window.set_post(self, selector Str, value Spec) !Error +io { _ok(keel_ui_scene_update(selector, 5, 0, value._id()))? }
 fn Window.set_fog(self, selector Str, value Spec) !Error +io { _ok(keel_ui_scene_update(selector, 6, 0, value._id()))? }
 fn Window.add_mesh(self, selector Str, value Spec) i64 !Error +io { _update(selector, 7, 0, value)? }
+fn Window.add_shape(self, selector Str, value Mesh) i64 !Error +io { _handle(keel_ui_scene_update(selector, 7, 0, value._id()))? }
+fn Window.set_volumetrics(self, selector Str, value Spec) !Error +io { _ok(keel_ui_scene_update(selector, 9, 0, value._id()))? }
+// One emitter, in place of those the scene has.
+fn Window.set_particles(self, selector Str, value Spec) !Error +io { _ok(keel_ui_scene_update(selector, 10, 0, value._id()))? }
+fn Window.set_mesh_motion(self, selector Str, mesh i64, value Spec) !Error +io { _ok(keel_ui_scene_update(selector, 11, mesh, value._id()))? }
 fn Window.set_mesh_visible(self, selector Str, mesh i64, visible bool) !Error +io {
   _ok(keel_ui_scene_visible(selector, mesh, visible))?
 }
@@ -977,6 +1165,8 @@ extern "c:keel_frontend" fn keel_ui_id_material(h Material) i64
 fn Material._id(self) i64 { keel_ui_id_material(self) }
 extern "c:keel_frontend" fn keel_ui_id_scene(h Scene) i64
 fn Scene._id(self) i64 { keel_ui_id_scene(self) }
+extern "c:keel_frontend" fn keel_ui_id_mesh(h Mesh) i64
+fn Mesh._id(self) i64 { keel_ui_id_mesh(self) }
 extern "c:keel_frontend" fn keel_ui_id_spec(h Spec) i64
 fn Spec._id(self) i64 { keel_ui_id_spec(self) }
 extern "c:keel_frontend" fn keel_ui_id_tray(h Tray) i64

@@ -1991,6 +1991,22 @@ impl<'l, 'a> Fx<'l, 'a> {
             }
             Some(bop) => {
                 if tt == Ty::Str && bop == BinOp::Add {
+                    // Format a single interpolated integer directly into the destination.
+                    // Snapshot the RHS first: indexing the target can run user code.
+                    if let ExprKind::Str(parts) = &value.kind {
+                        let mut parts = parts.iter().filter(|p| !matches!(p, StrPart::Lit(s) if s.is_empty()));
+                        if let (Some(StrPart::Expr(x)), None) = (parts.next(), parts.next()) {
+                            let ty = self.ty(x);
+                            if matches!(ty, Ty::Int(_)) {
+                                let v = self.ex(x, &Mo::Ref);
+                                let number = self.tmp(&ty, self.val(&v));
+                                let lv = self.target_lv(target, true);
+                                let show = self.l.show_lv(&ty, &format!("&{}", lv), &number, "true");
+                                self.emit_do(show);
+                                return;
+                            }
+                        }
+                    }
                     let v = self.ex(value, &Mo::Ref);
                     let s = self.val(&v);
                     // `m[k] += s` on a missing key starts from ""

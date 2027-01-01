@@ -300,6 +300,17 @@ void k_show_lit(KStr *out, const char *s) { k_str_append(out, s, (int64_t)strlen
 
 /* Write digits backwards. Unsigned negation also handles INT64_MIN. */
 static inline char *k_digits(char *end, uint64_t v, unsigned base, bool negative) {
+  // Emit decimal digits in pairs to shorten the chain of dependent divisions.
+  if (base == 10) {
+    static const char pairs[] =
+        "0001020304050607080910111213141516171819202122232425262728293031323334353637383940414243444546474849"
+        "5051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899";
+    while (v >= 100) {
+      end -= 2;
+      memcpy(end, pairs + 2 * (v % 100), 2);
+      v /= 100;
+    }
+  }
   do {
     *--end = "0123456789abcdef"[v % base];
     v /= base;
@@ -1271,22 +1282,33 @@ KVec rt_Str_words(KStr self, KLoc l) {
 
 KStr rt_Str_upper(KStr self, KLoc l) {
   (void)l;
-  KStr r = k_str_from(k_str_data(&self), self.n);
+  KStr r = k_str_uninit(self.n);
+  const uint8_t *src = k_str_data(&self);
   uint8_t *bytes = k_str_fresh_data(&r);
   for (int64_t i = 0; i < r.n; i++)
-    if (bytes[i] >= 'a' && bytes[i] <= 'z') bytes[i] -= 32;
+    bytes[i] = src[i] >= 'a' && src[i] <= 'z' ? src[i] - 32 : src[i];
   return r;
 }
 KStr rt_Str_lower(KStr self, KLoc l) {
   (void)l;
-  KStr r = k_str_from(k_str_data(&self), self.n);
+  KStr r = k_str_uninit(self.n);
+  const uint8_t *src = k_str_data(&self);
   uint8_t *bytes = k_str_fresh_data(&r);
   for (int64_t i = 0; i < r.n; i++)
-    if (bytes[i] >= 'A' && bytes[i] <= 'Z') bytes[i] += 32;
+    bytes[i] = src[i] >= 'A' && src[i] <= 'Z' ? src[i] + 32 : src[i];
   return r;
 }
 KStr rt_Str_replace(KStr self, KStr from, KStr to, KLoc l) {
   if (from.n == 0) return k_str_copy(self);
+  if (from.n == 1 && to.n == 1) {
+    const uint8_t *src = k_str_data(&self);
+    uint8_t before = *k_str_data(&from), after = *k_str_data(&to);
+    if (before == after || !memchr(src, before, (size_t)self.n)) return k_str_copy(self);
+    KStr out = k_str_uninit(self.n);
+    uint8_t *dst = k_str_fresh_data(&out);
+    for (int64_t i = 0; i < self.n; i++) dst[i] = src[i] == before ? after : src[i];
+    return out;
+  }
   KStr r = {0};
   int64_t start = 0;
   for (;;) {
@@ -2150,8 +2172,30 @@ KStr rt_fmt_base64(KStr s, KLoc l) {
   return out;
 }
 
+/* Write padding and the original bytes directly into their final positions. */
+static KStr k_pad(KStr s, int64_t width, uint8_t fill, bool left, KLoc l) {
+  if (width <= s.n) return k_str_copy(s);
+  if (width > INT64_MAX - (int64_t)sizeof(KStrB)) k_panic("string too large", l);
+  KStr out = k_str_uninit(width);
+  uint8_t *p = k_str_fresh_data(&out);
+  int64_t gap = width - s.n;
+  memset(p + (left ? 0 : s.n), fill, (size_t)gap);
+  if (s.n) memcpy(p + (left ? gap : 0), k_str_data(&s), (size_t)s.n);
+  return out;
+}
+
+KStr rt_fmt_pad(KStr s, int64_t width, KLoc l) { return k_pad(s, width, ' ', false, l); }
+KStr rt_fmt_lpad(KStr s, int64_t width, KLoc l) { return k_pad(s, width, ' ', true, l); }
+KStr rt_fmt_zpad(KStr s, int64_t width, KLoc l) { return k_pad(s, width, '0', true, l); }
+
 KStr rt_fmt_hex(int64_t n, KLoc l) {
   (void)l;
+  // Byte formatting fits inline. Avoid the backwards loop and variable-size copy.
+  if ((uint64_t)n <= 255) {
+    static const char hex[] = "0123456789abcdef";
+    if (n < 16) return (KStr){.small = {hex[n]}, .n = 1};
+    return (KStr){.small = {hex[n >> 4], hex[n & 15]}, .n = 2};
+  }
   char buf[17], *end = buf + sizeof buf;
   char *p = k_digits(end, n < 0 ? 0 - (uint64_t)n : (uint64_t)n, 16, n < 0);
   return k_str_from(p, end - p);

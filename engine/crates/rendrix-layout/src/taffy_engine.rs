@@ -239,9 +239,8 @@ impl TaffyEngine {
         }
 
         self.last_synced_nodes += 1;
-        let style = to_taffy_in(&n.style, &n.kind, parent_areas, parent_col_stretch);
         let kind_sig = Self::kind_signature(&n.kind);
-        let ctx = match &n.kind {
+        let context = || match &n.kind {
             LayoutKind::Box => None,
             LayoutKind::Text(c) => Some(Ctx::Text(c.clone())),
             LayoutKind::Replaced { width, height } => Some(Ctx::Replaced(*width, *height)),
@@ -283,19 +282,26 @@ impl TaffyEngine {
 
         if let Some(c) = self.nodes.get_mut(&n.id) {
             c.seen_epoch = self.epoch;
+            // Even without a dirty hint we can reuse the conversion while still
+            // visiting every child. A changed parent grid or stretch forces sync.
+            let reuse = !force && c.parent == parent_id && c.kind_sig == kind_sig
+                && Arc::ptr_eq(&c.source_style, &n.style);
             c.parent = parent_id;
-            if c.style != style {
-                self.tree.set_style(c.node, style.clone()).unwrap();
-                c.style = style;
-                stats.1 += 1;
-                // A style change clears this node's Taffy cache (and, inside Taffy, every
-                // ancestor's): the node re-solves next compute. Its layout inputs changed, so
-                // its children's positions may be reassigned even if its own box is identical.
-                dirtied.push((n.id, true));
+            if !reuse {
+                let style = to_taffy_in(&n.style, &n.kind, parent_areas, parent_col_stretch);
+                c.source_style = n.style.clone();
+                if c.style != style {
+                    self.tree.set_style(c.node, style.clone()).unwrap();
+                    c.style = style;
+                    stats.1 += 1;
+                    // A style change clears this node's Taffy cache (and, inside Taffy, every
+                    // ancestor's): the node re-solves next compute. Its layout inputs changed, so
+                    // its children's positions may be reassigned even if its own box is identical.
+                    dirtied.push((n.id, true));
+                }
             }
-            c.source_style = n.style.clone();
             if c.kind_sig != kind_sig {
-                match ctx {
+                match context() {
                     Some(ctx) => self.tree.set_node_context(c.node, Some(ctx)).unwrap(),
                     None => self.tree.set_node_context(c.node, None).unwrap(),
                 }
@@ -332,7 +338,8 @@ impl TaffyEngine {
             tmp.truncate(base);
             node
         } else {
-            let node = match ctx {
+            let style = to_taffy_in(&n.style, &n.kind, parent_areas, parent_col_stretch);
+            let node = match context() {
                 Some(ctx) => self.tree.new_leaf_with_context(style.clone(), ctx).unwrap(),
                 // Not `new_with_children`: only `set_children` detaches a moved child from its old
                 // parent, which would otherwise clear the child's new parent link when it goes.

@@ -120,6 +120,32 @@ pub(crate) fn run(host: &Host, op: &str, args: &[Val]) -> Result<Val, String> {
             engine.doc.dirty.paint = true;
             Ok(Val::Null)
         }
+        "scene3d_set_volumetrics" | "scene3d_set_particles" => {
+            let n = node(args, 0)?;
+            let json = str_of(args, 1);
+            let mut engine = host.engine.borrow_mut();
+            let scenes = engine.scenes_mut();
+            if op == "scene3d_set_particles" { scenes.set_particles(n as u64, &json)? } else { scenes.set_volumetrics(n as u64, &json)? }
+            engine.doc.dirty.paint = true;
+            Ok(Val::Null)
+        }
+        "scene3d_set_motion" => {
+            let n = node(args, 0)?;
+            let idx = num_arg(args, 1)? as usize;
+            let json = str_of(args, 2);
+            let mut engine = host.engine.borrow_mut();
+            engine.scenes_mut().set_mesh_motion(n as u64, idx, &json)?;
+            engine.doc.dirty.paint = true;
+            Ok(Val::Null)
+        }
+        "scene3d_step_view" => {
+            let n = node(args, 0)?;
+            let dt = num_arg(args, 1)? as f32;
+            let mut engine = host.engine.borrow_mut();
+            let changed = engine.scenes_mut().step_view(n as u64, dt)?;
+            engine.doc.dirty.paint = true;
+            Ok(Val::Bool(changed))
+        }
         "scene3d_raycast" => {
             let n = node(args, 0)?;
             let ox = num_arg(args, 1)? as f32;
@@ -442,16 +468,20 @@ fn scene_summary_json(s: &rendrix_gfx::scene3d::Scene) -> String {
             })
         })
         .collect();
+    // Where the camera is now, orbit controls included.
+    let camera = s.view_camera();
     serde_json::json!({
         "camera": {
-            "fovY": s.camera.fov_y_deg,
-            "near": s.camera.near,
-            "far": s.camera.far,
-            "position": s.camera.position.to_array(),
-            "lookAt": s.camera.target.to_array(),
+            "fovY": camera.fov_y_deg,
+            "near": camera.near,
+            "far": camera.far,
+            "position": camera.position.to_array(),
+            "lookAt": camera.target.to_array(),
         },
         "meshes": meshes,
         "background": s.background,
+        "time": s.time,
+        "live": s.is_live(),
     })
     .to_string()
 }

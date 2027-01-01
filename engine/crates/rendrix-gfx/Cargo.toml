@@ -23,6 +23,8 @@ serde_json.workspace = true
 sys-locale.workspace = true
 brotli-decompressor.workspace = true
 miniz_oxide.workspace = true
+# Glyph outlines for extruded 3D text (already in the lockfile via cosmic-text).
+ttf-parser = "0.25"
 
 [dev-dependencies]
 criterion.workspace = true

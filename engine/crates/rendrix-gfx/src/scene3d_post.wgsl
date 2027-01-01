@@ -3,6 +3,7 @@
 //! - Soft-knee bright-pass extraction + Dual-filter Kawase downsample & upsample bloom pyramid
 //! - ACES Filmic / AgX / Reinhard / Linear tone mapping + exposure + SSAO modulation
 //!   + color grading + vignette + premultiplied alpha composite onto the 2D target
+//! - Bokeh depth of field, lens flare, chromatic aberration and film grain
 
 struct PostU {
     // x = exposure, y = tone_mapping (0=none, 1=aces, 2=agx, 3=reinhard), z = srgb_encode (0/1), w = bloom_intensity
@@ -15,6 +16,10 @@ struct PostU {
     p3: vec4<f32>,
     inv_proj: mat4x4<f32>,
     proj: mat4x4<f32>,
+    // x = chromatic aberration, y = film grain, z = time, w = lens flare.
+    p4: vec4<f32>,
+    // x = focus distance, y = aperture, z = largest blur (pixels), w = dither (0/1).
+    p5: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> post: PostU;
@@ -180,6 +185,84 @@ fn fs_bloom_up(in: VSOut) -> @location(0) vec4<f32> {
     return vec4<f32>(sum / 16.0, 1.0);
 }
 
+/// Halve an image with a 4-sample box that overlaps its neighbours.
+@fragment
+fn fs_halve(in: VSOut) -> @location(0) vec4<f32> {
+    let t = vec2<f32>(post.p2.y, post.p2.z) * 0.75;
+    return (textureSample(src_tex, samp, in.uv + vec2<f32>(-t.x, -t.y)) + textureSample(src_tex, samp, in.uv + vec2<f32>(t.x, -t.y))
+        + textureSample(src_tex, samp, in.uv + vec2<f32>(-t.x, t.y)) + textureSample(src_tex, samp, in.uv + t)) * 0.25;
+}
+
+/// Ambient occlusion as a factor, multiplied onto the scene before fog and blur cover it.
+@fragment
+fn fs_ssao_apply(in: VSOut) -> @location(0) vec4<f32> {
+    let ao = clamp(pow(textureSample(ssao_tex, samp, in.uv).r, post.p2.w), 0.12, 1.0);
+    return vec4<f32>(ao, ao, ao, 1.0);
+}
+
+/// Radius in pixels of the disc a point at distance `z` becomes.
+fn circle_of_confusion(z: f32) -> f32 {
+    return min(abs(z - post.p5.x) / max(z, 1e-3) * post.p5.y, 1.0) * post.p5.z;
+}
+
+fn linear_depth(uv: vec2<f32>) -> f32 {
+    let near = post.p3.z;
+    let far = post.p3.w;
+    return near * far / max(far - sample_depth_uv(uv) * (far - near), 1e-6);
+}
+
+/// Depth of field: gather along a golden-angle spiral. A sample counts once its own disc reaches
+/// this pixel, and what lies behind may not spill over what is in focus.
+@fragment
+fn fs_dof(in: VSOut) -> @location(0) vec4<f32> {
+    let here = linear_depth(in.uv);
+    let own = circle_of_confusion(here);
+    let t = vec2<f32>(post.p2.y, post.p2.z);
+    var col = textureSampleLevel(src_tex, samp, in.uv, 0.0);
+    var total = 1.0;
+    let turn = ign(in.clip.xy) * 6.2831853;
+    let step_scale = max(post.p5.z / 9.0, 0.35);
+    var r = step_scale;
+    var a = turn;
+    for (var i = 0; i < 110; i = i + 1) {
+        if (r >= post.p5.z) { break; }
+        a = a + 2.39996323;
+        let uv = in.uv + vec2<f32>(cos(a), sin(a)) * r * t;
+        let s = textureSampleLevel(src_tex, samp, uv, 0.0);
+        let z = linear_depth(uv);
+        var size = circle_of_confusion(z);
+        if (z > here) {
+            size = clamp(size, 0.0, own * 2.0);
+        }
+        let m = smoothstep(r - 0.5 * step_scale, r + 0.5 * step_scale, size);
+        col = col + mix(col / total, s, m);
+        total = total + 1.0;
+        r = r + step_scale * step_scale / r;
+    }
+    return col / total;
+}
+
+/// Reflections inside the lens: ghosts mirrored through the centre, a halo and a wide streak.
+fn lens_flare(uv: vec2<f32>) -> vec3<f32> {
+    let flipped = vec2<f32>(1.0) - uv;
+    let axis = (vec2<f32>(0.5) - flipped) * 0.42;
+    var sum = vec3<f32>(0.0);
+    for (var i = 0; i < 5; i = i + 1) {
+        let at = flipped + axis * f32(i);
+        let fall = pow(clamp(1.0 - length(vec2<f32>(0.5) - at) / 0.72, 0.0, 1.0), 2.5);
+        let split = axis * 0.06;
+        let tint = mix(vec3<f32>(1.0, 0.75, 0.5), vec3<f32>(0.45, 0.7, 1.0), f32(i) * 0.25);
+        sum = sum + vec3<f32>(textureSampleLevel(bloom_tex, samp, at - split, 0.0).r, textureSampleLevel(bloom_tex, samp, at, 0.0).g, textureSampleLevel(bloom_tex, samp, at + split, 0.0).b) * fall * tint * 0.018;
+    }
+    // The streak starts at a different offset in every pixel, which hides its samples.
+    let shift = ign(uv / max(post.p2.yz, vec2<f32>(1e-6))) - 0.5;
+    for (var i = -24; i <= 24; i = i + 1) {
+        let x = (f32(i) + shift) * 0.013;
+        sum = sum + min(textureSampleLevel(bloom_tex, samp, uv + vec2<f32>(x, 0.0), 0.0).rgb, vec3<f32>(6.0)) * exp(-abs(x) * 11.0) * vec3<f32>(0.35, 0.6, 1.0) * 0.016;
+    }
+    return sum;
+}
+
 fn tonemap_aces(x: vec3<f32>) -> vec3<f32> {
     let a = 2.51;
     let b = 0.03;
@@ -224,8 +307,18 @@ fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fs_composite(in: VSOut) -> @location(0) vec4<f32> {
-    let hdr = textureSample(src_tex, samp, in.uv);
-    let bloom = textureSample(bloom_tex, samp, in.uv).rgb * post.p0.w;
+    var hdr = textureSample(src_tex, samp, in.uv);
+    if (post.p4.x > 0.0) {
+        // Glass bends red less than blue, more so towards the edge of the lens.
+        let d = in.uv - vec2<f32>(0.5);
+        let shift = d * dot(d, d) * post.p4.x * 0.05;
+        hdr.r = textureSampleLevel(src_tex, samp, in.uv - shift, 0.0).r;
+        hdr.b = textureSampleLevel(src_tex, samp, in.uv + shift, 0.0).b;
+    }
+    var bloom = textureSample(bloom_tex, samp, in.uv).rgb * post.p0.w;
+    if (post.p4.w > 0.0) {
+        bloom = bloom + lens_flare(in.uv) * post.p4.w;
+    }
     let ssao_raw = textureSample(ssao_tex, samp, in.uv).r;
     let alpha = clamp(hdr.a, 0.0, 1.0);
 
@@ -272,6 +365,15 @@ fn fs_composite(in: VSOut) -> @location(0) vec4<f32> {
         let d = (in.uv - vec2<f32>(0.5)) * 2.0;
         let v_fac = clamp(1.0 - dot(d, d) * 0.35 * vig, 0.0, 1.0);
         col = col * v_fac;
+    }
+
+    if (post.p4.y > 0.0 || post.p5.w > 0.5) {
+        let moving = in.clip.xy + vec2<f32>(fract(post.p4.z * 7.13) * 431.0, fract(post.p4.z * 3.71) * 719.0);
+        let q = fract(sin(vec2<f32>(dot(moving, vec2<f32>(12.9898, 78.233)), dot(moving, vec2<f32>(39.346, 11.135)))) * 43758.5453);
+        let noise = q.x + q.y - 1.0;
+        // Grain is strongest in the mid tones. The dither hides banding in dark skies.
+        col = col + vec3<f32>(noise * (post.p4.y * 0.11 * (1.0 - abs(luma(col) * 2.0 - 1.0) * 0.6) + post.p5.w / 255.0));
+        col = clamp(col, vec3<f32>(0.0), vec3<f32>(1.0));
     }
 
     let out_a = clamp(max(alpha, clamp(bloom_energy, 0.0, 1.0)), 0.0, 1.0);

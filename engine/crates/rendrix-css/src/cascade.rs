@@ -578,12 +578,12 @@ fn cascade<E: SelectorElement>(
         }
     }
     entries.sort_by_key(|(k, _)| *k);
-    let ordered: Vec<&Declaration> = entries.into_iter().map(|(_, d)| d).collect();
+    let ordered = || entries.iter().map(|(_, d)| *d);
 
     // Custom properties (inherited): start from the parent's, then apply in cascade order.
     // P5: the common case defines no `--x` at all, so scan first and only clone the map
     // when something will actually be inserted. `inherit_from` already shared the parent's Arc.
-    let any_custom = ordered.iter().any(|d| d.name.starts_with("--"));
+    let any_custom = ordered().any(|d| d.name.starts_with("--"));
     let registered = !rules.properties.is_empty();
     let mut owned_custom: Option<BTreeMap<String, String>> = None;
     if any_custom || registered || sc.custom_overrides.is_some() {
@@ -599,7 +599,7 @@ fn cascade<E: SelectorElement>(
             }
         }
         let mut declared_names: Vec<String> = Vec::new();
-        for d in &ordered {
+        for d in ordered() {
             if d.name.starts_with("--") {
                 let v = d.value.trim();
                 match v.to_ascii_lowercase().as_str() {
@@ -665,7 +665,7 @@ fn cascade<E: SelectorElement>(
     // Un-inherit nothing else: inherit_from already gave initial values for non-inherited props.
 
     // Pass 0: `color-scheme`, which decides `light-dark()` in every other value.
-    for d in &ordered {
+    for d in ordered() {
         if d.name == "color-scheme" {
             if let Some(v) = resolve_decl_value(el, d, custom, sc, false, None, own) {
                 apply_declaration(&mut style, parent_style, &d.name, &v, sc);
@@ -677,7 +677,7 @@ fn cascade<E: SelectorElement>(
     // Pass 1: properties others depend on (font-size → em, color → currentcolor).
     // For the `font` shorthand, only extract `font-size` here so Pass 2 applies its
     // other longhands (font-weight, font-style, font-family, line-height) in cascade order.
-    for d in &ordered {
+    for d in ordered() {
         if d.name.starts_with("--") {
             continue;
         }
@@ -693,7 +693,7 @@ fn cascade<E: SelectorElement>(
     }
     let accent = style.accent_color;
     // Pass 2: everything else, in cascade order (including `font` shorthand alongside its longhands).
-    for d in &ordered {
+    for d in ordered() {
         if d.name.starts_with("--") || d.name == "color-scheme" || (d.name != "font" && crate::properties::is_early_property(&d.name)) {
             continue;
         }
@@ -763,6 +763,10 @@ fn resolve_decl_value<'a, E: SelectorElement>(
     accent: Option<crate::color::Color>,
     own: &Cell<bool>,
 ) -> Option<Cow<'a, str>> {
+    // Only the accentcolor keyword can require substitution without a function.
+    if d.value.len() < 11 && !d.value.contains('(') {
+        return Some(Cow::Borrowed(&d.value));
+    }
     let mut v: Cow<'a, str> = if d.value.contains("env(") {
         Cow::Owned(substitute_env(&d.value, sc.safe_area, sc.keyboard_h)?)
     } else {

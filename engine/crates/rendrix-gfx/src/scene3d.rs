@@ -6,6 +6,8 @@
 //! incremental mutators (`set_camera`, `set_mesh_transform`, `set_mesh_instances`, etc.); the
 //! renderer reads scenes back when it composites [`SceneDraw`] viewports from the display list.
 
+use crate::scene3d_fx::{sunlight, Controls, Emitter, Lens, Motion, SurfaceKind, Volumetrics};
+use crate::geometry3d::{build_gem, build_ocean, build_rounded_box, build_terrain, build_text, Terrain, Text3d};
 use glam::{EulerRot, Mat4, Quat, Vec3, Vec4};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -126,8 +128,9 @@ pub enum Geometry {
     Icosphere,
     Tris {
         geo_id: u64,
-        verts: Vec<Vertex3>,
-        indices: Vec<u32>,
+        /// Shared, so that changing a scene between frames does not copy its geometry.
+        verts: Arc<Vec<Vertex3>>,
+        indices: Arc<Vec<u32>>,
         /// Rest-pose vertices retained when `morph_targets` is non-empty.
         base_verts: Vec<Vertex3>,
         morph_targets: Vec<MorphTarget>,
@@ -163,7 +166,7 @@ impl Geometry {
             Geometry::Torus => build_torus(0.5, 0.18, 24, 48),
             Geometry::Capsule => build_capsule(0.3, 0.6, 12, 28),
             Geometry::Icosphere => build_icosphere(2),
-            Geometry::Tris { verts, indices, .. } => (verts.clone(), indices.clone()),
+            Geometry::Tris { verts, indices, .. } => (verts.to_vec(), indices.to_vec()),
         }
     }
 
@@ -175,6 +178,7 @@ impl Geometry {
         if morph_targets.is_empty() || base_verts.len() != verts.len() {
             return false;
         }
+        let verts = Arc::make_mut(verts);
         verts.copy_from_slice(base_verts);
         for (ti, target) in morph_targets.iter().enumerate() {
             let w = weights.get(ti).copied().unwrap_or(0.0);
@@ -274,6 +278,24 @@ pub struct Material {
     /// Fresnel rim glow added on top of the lighting; `rim_power` 0 turns it off.
     pub rim_color: [f32; 3],
     pub rim_power: f32,
+    /// Thin-film interference (oil, soap, anodised metal), 0..1.
+    pub iridescence: f32,
+    pub film_ior: f32,
+    /// Thickness of the film in nanometres.
+    pub film_nm: f32,
+    /// How far glass splits white light into colours.
+    pub dispersion: f32,
+    /// Colour and roughness of cloth fibres; black turns them off.
+    pub sheen_color: [f32; 3],
+    pub sheen_roughness: f32,
+    /// Light that enters the material and leaves elsewhere; `subsurface_focus` 0 turns it off.
+    pub subsurface_color: [f32; 3],
+    pub subsurface_focus: f32,
+    /// -1..1: highlights stretched across (or along) the direction of increasing `u`.
+    pub anisotropy: f32,
+    /// Strength of screen-space reflections, 0..1.
+    pub reflectivity: f32,
+    pub surface: SurfaceKind,
     /// Optional registered custom WGSL fragment shader id.
     pub shader_id: Option<u32>,
     /// Up to 4 `vec4<f32>` user uniforms passed to custom WGSL shaders.
@@ -286,6 +308,13 @@ pub struct Material {
     pub cast_shadow: bool,
     pub receive_shadow: bool,
     pub unlit: bool,
+}
+
+impl Material {
+    /// Drawn after the opaque meshes, because it looks at the picture they make.
+    pub fn samples_scene(&self) -> bool {
+        self.transmission > 0.001 || self.reflectivity > 0.0 || self.surface.is_water()
+    }
 }
 
 impl Default for Material {
@@ -311,6 +340,17 @@ impl Default for Material {
             attenuation_color: [1.0, 1.0, 1.0],
             rim_color: [0.0; 3],
             rim_power: 0.0,
+            iridescence: 0.0,
+            film_ior: 1.4,
+            film_nm: 420.0,
+            dispersion: 0.0,
+            sheen_color: [0.0; 3],
+            sheen_roughness: 0.4,
+            subsurface_color: [0.0; 3],
+            subsurface_focus: 0.0,
+            anisotropy: 0.0,
+            reflectivity: 0.0,
+            surface: SurfaceKind::Plain,
             shader_id: None,
             shader_uniforms: [[0.0; 4]; 4],
             alpha_mode: AlphaMode::Opaque,
@@ -396,21 +436,26 @@ pub struct Mesh {
     pub bounds: ([f32; 3], f32),
     /// Visibility toggle (propagates to descendants).
     pub visible: bool,
+    /// Movement the engine adds on top of `transform` (or of every instance).
+    pub motion: Option<Motion>,
 }
 
 impl Mesh {
-    /// Every world matrix this mesh draws with, given its resolved scene-graph `world` matrix.
-    pub fn world_matrices_with(&self, world: Mat4) -> Vec<Mat4> {
+    /// Every world matrix this mesh draws with at `time`, given its resolved scene-graph `world`
+    /// matrix, which already contains the motion of a mesh without instances.
+    pub fn world_matrices_with(&self, world: Mat4, time: f32) -> Vec<Mat4> {
         if self.instances.is_empty() {
-            vec![world]
-        } else if self.parent.is_some() {
-            self.instances.iter().map(|m| world * *m).collect()
+            return vec![world];
+        }
+        let moved = |(i, m): (usize, &Mat4)| self.motion.map_or(*m, |motion| motion.apply(*m, time, i));
+        if self.parent.is_some() {
+            self.instances.iter().enumerate().map(|i| world * moved(i)).collect()
         } else {
-            self.instances.clone()
+            self.instances.iter().enumerate().map(moved).collect()
         }
     }
 
-    /// Every world matrix this mesh draws with (for root meshes without a parent).
+    /// Every world matrix of a mesh without a parent, before any motion.
     pub fn world_matrices(&self) -> std::borrow::Cow<'_, [Mat4]> {
         if self.instances.is_empty() {
             std::borrow::Cow::Owned(vec![self.transform])
@@ -419,15 +464,15 @@ impl Mesh {
         }
     }
 
-    pub fn world_sphere_with(&self, world: Mat4) -> ([f32; 3], f32) {
-        let matrices = self.world_matrices_with(world);
-        sphere_for_matrices(self.bounds, &matrices)
-    }
-
     /// World-space bounding sphere around every copy (standalone/root helper).
     pub fn world_sphere(&self) -> ([f32; 3], f32) {
-        let matrices = self.world_matrices();
-        sphere_for_matrices(self.bounds, &matrices)
+        sphere_for_matrices(self.bounds, &self.world_matrices())
+    }
+
+    /// World-space bounding sphere around every copy.
+    pub fn world_sphere_with(&self, world: Mat4, time: f32) -> ([f32; 3], f32) {
+        let (centre, radius) = sphere_for_matrices(self.bounds, &self.world_matrices_with(world, time));
+        (centre, radius + self.material.surface.reach())
     }
 }
 
@@ -496,6 +541,18 @@ pub struct Environment {
     pub hdri_id: Option<u32>,
     /// Horizontal Y-axis rotation of the HDRI environment in degrees.
     pub rotation_deg: f32,
+    /// Compute the sky from the physics of air instead of blending colours. The sky colours are
+    /// then added on top, and the whole sky is reflected by every surface.
+    pub atmosphere: bool,
+    /// Cloud cover, 0..1, and how fast it drifts.
+    pub clouds: f32,
+    pub cloud_speed: f32,
+    pub stars: f32,
+    pub aurora: f32,
+    /// Open space: no ground and no air, only stars and gas in the sky and horizon colours.
+    pub space: bool,
+    /// Strength of the light the sun casts on the scene when it has no directional light.
+    pub sun_light: f32,
 }
 
 impl Default for Environment {
@@ -511,14 +568,54 @@ impl Default for Environment {
             skybox: false,
             hdri_id: None,
             rotation_deg: 0.0,
+            atmosphere: false,
+            clouds: 0.0,
+            cloud_speed: 1.0,
+            stars: 0.0,
+            aurora: 0.0,
+            space: false,
+            sun_light: 0.0,
         }
     }
 }
 
+/// Direction towards a sun `elevation` degrees above the horizon, `azimuth` degrees clockwise
+/// (seen from above) from -Z.
+fn sun_direction(elevation: f32, azimuth: f32) -> [f32; 3] {
+    let (se, ce) = elevation.to_radians().sin_cos();
+    let (sa, ca) = azimuth.to_radians().sin_cos();
+    [sa * ce, se, -ca * ce]
+}
+
 impl Environment {
+    /// Whether the sky changes by itself.
+    pub fn moving(&self) -> bool {
+        self.atmosphere && self.skybox && ((self.clouds > 0.0 && self.cloud_speed > 0.0) || self.aurora > 0.0 || self.stars > 0.0)
+    }
+
+
     pub fn preset(name: &str) -> Option<Self> {
+        let air = |elevation: f32, clouds: f32| Environment {
+            intensity: 1.0,
+            sky_color: [0.0; 3],
+            horizon_color: [0.0; 3],
+            ground_color: [0.5, 0.48, 0.46],
+            sun_dir: sun_direction(elevation, 30.0),
+            sun_color: [1.0; 3],
+            sun_intensity: 0.6,
+            skybox: true,
+            atmosphere: true,
+            clouds,
+            sun_light: 1.0,
+            ..Environment::default()
+        };
         match name.to_ascii_lowercase().as_str() {
             "none" | "off" => Some(Self::default()),
+            "atmosphere" | "clear" => Some(air(38.0, 0.0)),
+            "cloudy" => Some(air(42.0, 0.55)),
+            "goldenhour" | "golden-hour" => Some(air(5.0, 0.48)),
+            "aurora" | "polar" => Some(Environment { sky_color: [0.05, 0.08, 0.17], horizon_color: [0.06, 0.13, 0.19], stars: 1.0, aurora: 1.0, sun_light: 0.0, ..air(-20.0, 0.0) }),
+            "starfield" | "space" => Some(Environment { sky_color: [0.10, 0.20, 0.62], horizon_color: [0.55, 0.16, 0.42], stars: 1.0, sun_light: 0.0, space: true, ..air(-20.0, 0.0) }),
             "daylight" | "sky" | "outdoor" => Some(Environment {
                 intensity: 0.9,
                 sky_color: [0.10, 0.34, 0.82],
@@ -528,8 +625,7 @@ impl Environment {
                 sun_color: [1.0, 0.95, 0.84],
                 sun_intensity: 2.6,
                 skybox: true,
-                hdri_id: None,
-                rotation_deg: 0.0,
+                ..Environment::default()
             }),
             "sunset" | "golden" | "dusk" => Some(Environment {
                 intensity: 1.0,
@@ -540,8 +636,7 @@ impl Environment {
                 sun_color: [1.0, 0.65, 0.3],
                 sun_intensity: 4.5,
                 skybox: true,
-                hdri_id: None,
-                rotation_deg: 0.0,
+                ..Environment::default()
             }),
             "night" | "moonlit" => Some(Environment {
                 intensity: 0.7,
@@ -552,8 +647,7 @@ impl Environment {
                 sun_color: [0.6, 0.76, 1.0],
                 sun_intensity: 1.4,
                 skybox: true,
-                hdri_id: None,
-                rotation_deg: 0.0,
+                ..Environment::default()
             }),
             "studio" | "softbox" => Some(Environment {
                 intensity: 1.05,
@@ -564,8 +658,7 @@ impl Environment {
                 sun_color: [1.0, 0.98, 0.95],
                 sun_intensity: 2.4,
                 skybox: false,
-                hdri_id: None,
-                rotation_deg: 0.0,
+                ..Environment::default()
             }),
             "city" | "cyber" | "neon" => Some(Environment {
                 intensity: 0.9,
@@ -576,8 +669,7 @@ impl Environment {
                 sun_color: [0.45, 0.85, 1.0],
                 sun_intensity: 2.8,
                 skybox: true,
-                hdri_id: None,
-                rotation_deg: 0.0,
+                ..Environment::default()
             }),
             _ => None,
         }
@@ -635,6 +727,11 @@ pub struct PostProcess {
     pub saturation: f32,
     pub contrast: f32,
     pub srgb: bool,
+    /// Halvings of the picture that bloom spreads over (2..=7): each one doubles its width.
+    pub bloom_levels: u32,
+    pub lens: Lens,
+    /// Share of the viewport's pixels per side to draw with; 0 = decide by the effects in use.
+    pub resolution: f32,
 }
 
 impl Default for PostProcess {
@@ -655,6 +752,9 @@ impl Default for PostProcess {
             saturation: 1.0,
             contrast: 1.0,
             srgb: false,
+            bloom_levels: 4,
+            lens: Lens::default(),
+            resolution: 0.0,
         }
     }
 }
@@ -726,6 +826,11 @@ pub struct Scene {
     pub environment: Environment,
     pub fog: Fog,
     pub post: PostProcess,
+    pub volumetrics: Volumetrics,
+    pub particles: Vec<Emitter>,
+    pub controls: Controls,
+    /// The application sets the time itself, so motion waits for it.
+    pub paused: bool,
     /// Elapsed scene time in seconds (passed to custom shaders).
     pub time: f32,
     /// Bumped on every mutation.
@@ -756,7 +861,38 @@ impl Scene {
                 return (d, [color[0] * intensity, color[1] * intensity, color[2] * intensity]);
             }
         }
-        (Vec3::new(0.35, -0.7, -0.9).normalize(), [1.0, 1.0, 1.0])
+        self.sky_light().unwrap_or((Vec3::new(0.35, -0.7, -0.9).normalize(), [1.0, 1.0, 1.0]))
+    }
+
+    /// The light of an atmospheric sky's own sun: travel direction and colour, as authored colour
+    /// (the shader decodes it like any other).
+    fn sky_light(&self) -> Option<(Vec3, [f32; 3])> {
+        let env = &self.environment;
+        if !env.atmosphere || env.sun_light <= 0.0 || env.sun_dir[1] < -0.03 {
+            return None;
+        }
+        let sun = Vec3::from(env.sun_dir);
+        let color = sunlight(sun).map(|c| {
+            let c = c * env.sun_light * env.sun_intensity * 1.35;
+            if !self.post.srgb { c } else if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
+        });
+        Some((-sun, color))
+    }
+
+    /// The camera as the user's and the automatic movement have left it.
+    pub fn view_camera(&self) -> Camera {
+        Camera { position: self.controls.place(self.camera.position, self.camera.target, self.time), ..self.camera.clone() }
+    }
+
+    /// Whether the picture changes as time passes, without the application doing anything.
+    pub fn is_live(&self) -> bool {
+        self.controls.moving()
+            || (!self.paused
+                && (self.environment.moving()
+                    || self.particles.iter().any(|p| p.count > 0)
+                    || (self.volumetrics.active() && self.volumetrics.noise > 0.0)
+                    || self.post.lens.grain > 0.0
+                    || self.meshes.iter().any(|m| m.visible && (m.motion.is_some() || m.material.surface.is_water()))))
     }
 
     /// Sum of ambient lights, else a fixed default so unlit scenes stay readable.
@@ -848,6 +984,13 @@ impl Scene {
                 Light::Ambient { .. } => {}
             }
         }
+        if out.dir_count == 0 {
+            if let Some((dir, color)) = self.sky_light() {
+                out.dir[0] = [dir.x, dir.y, dir.z, 1.0];
+                out.dir_color[0] = [color[0], color[1], color[2], 0.0];
+                out.dir_count = 1;
+            }
+        }
         // Keep the previous default key light when no directional/spot/point/environment was named,
         // or when no directional light was supplied in legacy scenes.
         if out.dir_count == 0 && out.spot_count == 0 && self.environment.intensity <= 0.0 {
@@ -865,8 +1008,16 @@ impl Scene {
         let mut world = vec![Mat4::IDENTITY; n];
         let mut vis = vec![false; n];
         let mut state = vec![0u8; n]; // 0 = unvisited, 1 = visiting (cycle guard), 2 = done
+        fn local(mesh: &Mesh, time: f32) -> Mat4 {
+            match &mesh.motion {
+                // Instances move one by one, in `world_matrices_with`.
+                Some(motion) if mesh.instances.is_empty() => motion.apply(mesh.transform, time, 0),
+                _ => mesh.transform,
+            }
+        }
         fn resolve(
             i: usize,
+            time: f32,
             meshes: &[Mesh],
             world: &mut [Mat4],
             vis: &mut [bool],
@@ -877,24 +1028,24 @@ impl Scene {
             }
             if state[i] == 1 {
                 // Cycle guard: treat as root.
-                world[i] = meshes[i].transform;
+                world[i] = local(&meshes[i], time);
                 vis[i] = meshes[i].visible;
                 return;
             }
             state[i] = 1;
             let (pw, pv) = match meshes[i].parent {
                 Some(p) if p < meshes.len() && p != i => {
-                    resolve(p, meshes, world, vis, state);
+                    resolve(p, time, meshes, world, vis, state);
                     (world[p], vis[p])
                 }
                 _ => (Mat4::IDENTITY, true),
             };
-            world[i] = pw * meshes[i].transform;
+            world[i] = pw * local(&meshes[i], time);
             vis[i] = pv && meshes[i].visible;
             state[i] = 2;
         }
         for i in 0..n {
-            resolve(i, &self.meshes, &mut world, &mut vis, &mut state);
+            resolve(i, self.time, &self.meshes, &mut world, &mut vis, &mut state);
         }
         world.into_iter().zip(vis).collect()
     }
@@ -931,13 +1082,27 @@ impl Scene {
         (palette, offsets)
     }
 
-    /// Advance active animation clips by `dt` seconds and apply animated TRS & morph weights.
+    /// Advance only the movement the user started, for those who asked for less motion.
+    pub fn step_view(&mut self, dt: f32) -> bool {
+        let auto = std::mem::take(&mut self.controls.auto);
+        self.controls.step(dt.max(0.0));
+        self.controls.auto = auto;
+        self.controls.settle(self.camera.position, self.camera.target);
+        self.controls.coasting()
+    }
+
+    /// Advance time, the camera and active animation clips by `dt` seconds. False when nothing
+    /// will change any more until something is done to the scene.
     pub fn step_animations(&mut self, dt: f32) -> bool {
-        self.time += dt.max(0.0);
-        if self.anim_states.is_empty() || self.animations.is_empty() {
-            return false;
+        if !self.paused {
+            self.time += dt.max(0.0);
         }
-        let mut changed = false;
+        self.controls.step(dt.max(0.0));
+        self.controls.settle(self.camera.position, self.camera.target);
+        let mut changed = self.is_live();
+        if self.anim_states.is_empty() || self.animations.is_empty() {
+            return changed;
+        }
         let mut dirty_nodes: Vec<usize> = Vec::new();
         let mut dirty_morphs: Vec<usize> = Vec::new();
         for st in &mut self.anim_states {
@@ -1030,7 +1195,7 @@ impl Scene {
                     return false;
                 }
                 // Skinned meshes can deform outside their rest-pose local bounds; keep conservative margin.
-                let (c, r) = m.world_sphere_with(worlds[*i].0);
+                let (c, r) = m.world_sphere_with(worlds[*i].0, self.time);
                 let r = if m.skin_index.is_some() { r * 2.5 + 1.0 } else { r };
                 sphere_visible(&planes, Vec3::from(c), r)
             })
@@ -1050,12 +1215,12 @@ impl Scene {
             if matches!(mesh.geometry, Geometry::Empty) || !worlds[mi].1 {
                 continue;
             }
-            let (sc, sr) = mesh.world_sphere_with(worlds[mi].0);
+            let (sc, sr) = mesh.world_sphere_with(worlds[mi].0, self.time);
             if !ray_intersects_sphere(origin, dir, Vec3::from(sc), sr) {
                 continue;
             }
             let (verts, indices) = mesh.geometry.triangles();
-            let matrices = mesh.world_matrices_with(worlds[mi].0);
+            let matrices = mesh.world_matrices_with(worlds[mi].0, self.time);
             for (ii, world) in matrices.iter().enumerate() {
                 let c = world.transform_point3(Vec3::from(mesh.bounds.0));
                 let r = mesh.bounds.1
@@ -1118,7 +1283,7 @@ impl Scene {
 
     /// Raycast from normalized viewport coordinates `(nx, ny)` in `[0, 1]` (top-left origin).
     pub fn raycast_screen(&self, nx: f32, ny: f32, width: f32, height: f32) -> Vec<RaycastHit> {
-        let (origin, dir) = self.camera.screen_ray(nx, ny, width, height);
+        let (origin, dir) = self.view_camera().screen_ray(nx, ny, width, height);
         self.raycast(origin, dir)
     }
 }
@@ -1280,14 +1445,15 @@ fn sample_weights_channel(times: &[f32], values: &[f32], interp: AnimInterp, t: 
 }
 
 /// Sphere around every shadow-casting visible mesh using resolved world transforms.
-pub fn scene_sphere_with_worlds(meshes: &[Mesh], worlds: &[(Mat4, bool)]) -> (Vec3, f32) {
+pub fn scene_sphere_with_worlds(meshes: &[Mesh], worlds: &[(Mat4, bool)], time: f32) -> (Vec3, f32) {
     let (mut centre, mut radius) = (Vec3::ZERO, 0.0f32);
     let mut first = true;
     for (i, m) in meshes.iter().enumerate() {
-        if matches!(m.geometry, Geometry::Empty) || !worlds[i].1 {
+        // Water reaches the horizon and casts no shadow.
+        if matches!(m.geometry, Geometry::Empty) || !worlds[i].1 || m.material.surface.is_water() {
             continue;
         }
-        let (c, r) = m.world_sphere_with(worlds[i].0);
+        let (c, r) = m.world_sphere_with(worlds[i].0, time);
         let c = Vec3::from(c);
         if first {
             (centre, radius) = (c, r);
@@ -1311,7 +1477,7 @@ pub fn scene_sphere_with_worlds(meshes: &[Mesh], worlds: &[(Mat4, bool)]) -> (Ve
 /// Sphere around every shadow-casting visible mesh in the scene.
 pub fn scene_sphere(meshes: &[Mesh]) -> (Vec3, f32) {
     let worlds: Vec<(Mat4, bool)> = meshes.iter().map(|m| (m.transform, m.visible)).collect();
-    scene_sphere_with_worlds(meshes, &worlds)
+    scene_sphere_with_worlds(meshes, &worlds, 0.0)
 }
 
 fn shadow_up(dir: Vec3) -> Vec3 {
@@ -1924,6 +2090,15 @@ struct Desc {
     /// Shorthand for `post.toneMapping`.
     #[serde(default)]
     tonemap: Option<String>,
+    #[serde(default)]
+    volumetrics: Option<serde_json::Value>,
+    #[serde(default)]
+    particles: Option<serde_json::Value>,
+    /// Given: the application drives the time.
+    #[serde(default)]
+    time: Option<f32>,
+    #[serde(default)]
+    paused: bool,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -2010,6 +2185,9 @@ struct CameraDesc {
     look_at: [f32; 3],
     #[serde(default = "d_up")]
     up: [f32; 3],
+    /// `controls`, `autoOrbit` and `sway`.
+    #[serde(flatten)]
+    rest: serde_json::Map<String, serde_json::Value>,
 }
 
 impl Default for CameraDesc {
@@ -2021,6 +2199,7 @@ impl Default for CameraDesc {
             position: d_cam_pos(),
             look_at: d_target(),
             up: d_up(),
+            rest: Default::default(),
         }
     }
 }
@@ -2052,6 +2231,8 @@ struct MeshDesc {
     instances: Vec<TrDesc>,
     #[serde(default = "d_true")]
     visible: bool,
+    #[serde(default)]
+    motion: serde_json::Value,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2105,6 +2286,26 @@ struct GeoDesc {
     p: Option<f32>,
     #[serde(default)]
     q: Option<f32>,
+    /// Extruded text.
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    depth: Option<f32>,
+    #[serde(default)]
+    bevel: Option<f32>,
+    #[serde(default)]
+    spacing: Option<f32>,
+    #[serde(default)]
+    weight: Option<String>,
+    /// Terrain.
+    #[serde(default)]
+    seed: Option<u32>,
+    #[serde(default)]
+    frequency: Option<f32>,
+    #[serde(default)]
+    ridge: Option<f32>,
+    #[serde(default)]
+    basin: Option<f32>,
 }
 
 impl Default for GeoDesc {
@@ -2130,6 +2331,15 @@ impl Default for GeoDesc {
             subdivisions: None,
             p: None,
             q: None,
+            text: None,
+            depth: None,
+            bevel: None,
+            spacing: None,
+            weight: None,
+            seed: None,
+            frequency: None,
+            ridge: None,
+            basin: None,
         }
     }
 }
@@ -2178,6 +2388,28 @@ struct MatDesc {
     rim_color: Option<serde_json::Value>,
     #[serde(rename = "rimPower", default)]
     rim_power: Option<f32>,
+    #[serde(default)]
+    iridescence: f32,
+    #[serde(rename = "iridescenceIor", default)]
+    film_ior: Option<f32>,
+    #[serde(rename = "iridescenceThickness", default)]
+    film_nm: Option<f32>,
+    #[serde(default)]
+    dispersion: f32,
+    #[serde(rename = "sheenColor", default)]
+    sheen_color: Option<serde_json::Value>,
+    #[serde(rename = "sheenRoughness", default)]
+    sheen_roughness: Option<f32>,
+    #[serde(rename = "subsurfaceColor", default)]
+    subsurface_color: Option<serde_json::Value>,
+    #[serde(rename = "subsurfaceFocus", default)]
+    subsurface_focus: Option<f32>,
+    #[serde(default)]
+    anisotropy: f32,
+    #[serde(default)]
+    reflectivity: f32,
+    #[serde(default)]
+    surface: Option<serde_json::Value>,
     #[serde(rename = "shaderId", default)]
     shader_id: Option<u32>,
     #[serde(rename = "shaderUniforms", default)]
@@ -2225,6 +2457,17 @@ impl Default for MatDesc {
             attenuation_color: None,
             rim_color: None,
             rim_power: None,
+            iridescence: 0.0,
+            film_ior: None,
+            film_nm: None,
+            dispersion: 0.0,
+            sheen_color: None,
+            sheen_roughness: None,
+            subsurface_color: None,
+            subsurface_focus: None,
+            anisotropy: 0.0,
+            reflectivity: 0.0,
+            surface: None,
             shader_id: None,
             shader_uniforms: None,
             alpha_mode: None,
@@ -2363,7 +2606,7 @@ fn parse_color_rgba(name: &str, v: Option<&serde_json::Value>, def: [f32; 4]) ->
     }
 }
 
-fn parse_rgb_hdr(name: &str, v: Option<&serde_json::Value>, def: [f32; 3]) -> Result<[f32; 3], String> {
+pub(crate) fn parse_rgb_hdr(name: &str, v: Option<&serde_json::Value>, def: [f32; 3]) -> Result<[f32; 3], String> {
     let Some(val) = v else { return Ok(def) };
     match val {
         serde_json::Value::Number(n) => {
@@ -2389,6 +2632,21 @@ fn parse_rgb_hdr(name: &str, v: Option<&serde_json::Value>, def: [f32; 3]) -> Re
             .ok_or_else(|| format!("{name}: invalid color string \"{s}\"")),
         _ => Err(format!("{name}: expected [r,g,b], number, or CSS color string")),
     }
+}
+
+/// Like `parse_rgb_hdr`, with an alpha for four-number arrays and CSS colours.
+pub(crate) fn parse_hdr_rgba(name: &str, v: Option<&serde_json::Value>, def: [f32; 4]) -> Result<[f32; 4], String> {
+    let Some(v) = v else { return Ok(def) };
+    if v.is_string() {
+        return parse_color_rgba(name, Some(v), def);
+    }
+    let a = match v.as_array().filter(|a| a.len() == 4) {
+        Some(a) => a[3].as_f64().filter(|a| a.is_finite()).ok_or_else(|| format!("{name}: alpha must be a number"))?.clamp(0.0, 1.0) as f32,
+        None => def[3],
+    };
+    let rgb = v.as_array().map(|a| serde_json::Value::Array(a.iter().take(3).cloned().collect()));
+    let [r, g, b] = parse_rgb_hdr(name, rgb.as_ref().or(Some(v)), [def[0], def[1], def[2]])?;
+    Ok([r, g, b, a])
 }
 
 fn scale_vec(v: &[f32]) -> Result<[f32; 3], String> {
@@ -2489,7 +2747,24 @@ fn parse_material_desc(tag: &str, mat: &MatDesc) -> Result<Material, String> {
             }
         }
     }
+    let or = |v: Option<f32>, default: f32, lo: f32, hi: f32| v.filter(|v| v.is_finite()).unwrap_or(default).clamp(lo, hi);
+    let surface = SurfaceKind::parse(&format!("{tag}.material.surface"), mat.surface.as_ref())?;
     Ok(Material {
+        iridescence: or(Some(mat.iridescence), 0.0, 0.0, 1.0),
+        film_ior: or(mat.film_ior, 1.4, 1.0, 3.0),
+        film_nm: or(mat.film_nm, 420.0, 10.0, 3000.0),
+        dispersion: or(Some(mat.dispersion), 0.0, 0.0, 4.0),
+        sheen_color: parse_rgb_hdr(&format!("{tag}.material.sheenColor"), mat.sheen_color.as_ref(), [0.0; 3])?,
+        sheen_roughness: or(mat.sheen_roughness, 0.4, 0.07, 1.0),
+        subsurface_color: parse_rgb_hdr(&format!("{tag}.material.subsurfaceColor"), mat.subsurface_color.as_ref(), [0.0; 3])?,
+        subsurface_focus: if mat.subsurface_color.is_some() { or(mat.subsurface_focus, 3.0, 0.5, 64.0) } else { 0.0 },
+        anisotropy: or(Some(mat.anisotropy), 0.0, -0.98, 0.98),
+        // Water and puddles are mirrors unless told otherwise.
+        reflectivity: or(Some(mat.reflectivity), 0.0, 0.0, 1.0).max(match surface {
+            SurfaceKind::Water { .. } | SurfaceKind::Wet { .. } if mat.reflectivity == 0.0 => 1.0,
+            _ => 0.0,
+        }),
+        surface,
         base_color,
         metallic: mat.metallic,
         roughness: mat.roughness,
@@ -2533,8 +2808,8 @@ fn parse_mesh_desc(tag: &str, m: &MeshDesc) -> Result<Mesh, String> {
     let mut size_scale = [1.0f32; 3];
     let make_tris = |verts: Vec<Vertex3>, indices: Vec<u32>| Geometry::Tris {
         geo_id: next_geo_id(),
-        verts,
-        indices,
+        verts: Arc::new(verts),
+        indices: Arc::new(indices),
         base_verts: Vec::new(),
         morph_targets: Vec::new(),
     };
@@ -2770,9 +3045,58 @@ fn parse_mesh_desc(tag: &str, m: &MeshDesc) -> Result<Mesh, String> {
                 })
                 .collect();
             let base_verts = if morph_targets.is_empty() { Vec::new() } else { verts.clone() };
-            Geometry::Tris { geo_id: next_geo_id(), verts, indices, base_verts, morph_targets }
+            Geometry::Tris { geo_id: next_geo_id(), verts: Arc::new(verts), indices: Arc::new(indices), base_verts, morph_targets }
         }
-        other => return Err(format!("{tag}.geo.kind must be one of empty|box|plane|sphere|cylinder|cone|torus|capsule|icosphere|tris, got \"{other}\"")),
+        "roundedbox" | "rounded-box" => {
+            let s0 = at(0, 1.0);
+            let size = [s0, at(1, s0), at(2, s0)];
+            let (verts, indices) = build_rounded_box(size, m.geo.radius.unwrap_or(0.1), m.geo.segments.unwrap_or(6));
+            make_tris(verts, indices)
+        }
+        "gem" | "diamond" => {
+            if !sz.is_empty() {
+                let d = at(0, 0.5) * 2.0;
+                size_scale = [d, d, d];
+            }
+            let (verts, indices) = build_gem();
+            make_tris(verts, indices)
+        }
+        "ocean" => {
+            let (verts, indices) = build_ocean(at(0, 400.0).max(0.1), m.geo.segments.unwrap_or(128));
+            make_tris(verts, indices)
+        }
+        "terrain" => {
+            let s0 = at(0, 100.0).max(0.1);
+            let (verts, indices) = build_terrain(&Terrain {
+                size: [s0, at(1, s0).max(0.1)],
+                height: m.geo.height.unwrap_or(s0 * 0.15),
+                segments: m.geo.segments.unwrap_or(192),
+                seed: m.geo.seed.unwrap_or(1),
+                frequency: m.geo.frequency.unwrap_or(4.0),
+                ridge: m.geo.ridge.unwrap_or(0.75).clamp(0.0, 1.0),
+                basin: m.geo.basin.unwrap_or(0.0).clamp(0.0, 1.0),
+            });
+            make_tris(verts, indices)
+        }
+        "text" => {
+            let size = at(0, 1.0).max(1e-3);
+            let text = m.geo.text.clone().ok_or_else(|| format!("{tag}.geo: kind \"text\" needs \"text\""))?;
+            if text.chars().count() > 400 {
+                return Err(format!("{tag}.geo.text: over the 400-letter cap"));
+            }
+            let bold = match m.geo.weight.as_deref() {
+                None | Some("bold") => true,
+                Some("regular") => false,
+                Some(other) => return Err(format!("{tag}.geo.weight must be bold|regular, got \"{other}\"")),
+            };
+            let (verts, indices) = build_text(&Text3d { text, size, depth: m.geo.depth.unwrap_or(size * 0.25), bevel: m.geo.bevel.unwrap_or(size * 0.018), spacing: m.geo.spacing.unwrap_or(0.0), bold }).map_err(|e| format!("{tag}.geo: {e}"))?;
+            make_tris(verts, indices)
+        }
+        other => {
+            return Err(format!(
+                "{tag}.geo.kind must be one of empty|box|roundedBox|plane|sphere|cylinder|cone|torus|torusKnot|capsule|icosahedron|icosphere|gem|terrain|ocean|text|tris, got \"{other}\""
+            ))
+        }
     };
     if !m.morph_weights.is_empty() {
         geometry.apply_morph_weights(&m.morph_weights);
@@ -2799,6 +3123,7 @@ fn parse_mesh_desc(tag: &str, m: &MeshDesc) -> Result<Mesh, String> {
         instances,
         bounds,
         visible: m.visible,
+        motion: Motion::parse(tag, &m.motion)?,
     })
 }
 
@@ -2884,6 +3209,25 @@ fn parse_environment(v: Option<&serde_json::Value>) -> Result<Environment, Strin
                     if d.length_squared() > 1e-9 {
                         env.sun_dir = d.normalize().to_array();
                     }
+                }
+            }
+            for key in ["sunElevation", "sunAzimuth"] {
+                if let Some(v) = o.get(key) {
+                    let v = v.as_f64().filter(|v| v.is_finite()).ok_or_else(|| format!("scene.environment.{key} must be a number"))? as f32;
+                    let [x, y, z] = env.sun_dir;
+                    let (elevation, azimuth) = (y.clamp(-1.0, 1.0).asin().to_degrees(), x.atan2(-z).to_degrees());
+                    env.sun_dir = if key == "sunElevation" { sun_direction(v.clamp(-89.9, 89.9), azimuth) } else { sun_direction(elevation, v) };
+                }
+            }
+            for (key, slot, max) in [
+                ("clouds", &mut env.clouds, 1.0),
+                ("cloudSpeed", &mut env.cloud_speed, 100.0),
+                ("stars", &mut env.stars, 20.0),
+                ("aurora", &mut env.aurora, 20.0),
+                ("sunLight", &mut env.sun_light, 100.0),
+            ] {
+                if let Some(v) = o.get(key) {
+                    *slot = v.as_f64().filter(|v| v.is_finite()).ok_or_else(|| format!("scene.environment.{key} must be a number"))?.clamp(0.0, max) as f32;
                 }
             }
             if let Some(c) = o.get("sunColor") {
@@ -2992,6 +3336,9 @@ fn parse_post(v: Option<&serde_json::Value>) -> Result<PostProcess, String> {
                 if let Some(r) = bo.get("radius").and_then(|v| v.as_f64()) {
                     post.bloom_radius = (r as f32).clamp(0.1, 4.0);
                 }
+                if let Some(n) = bo.get("levels").and_then(|v| v.as_u64()) {
+                    post.bloom_levels = n.clamp(2, 7) as u32;
+                }
             }
             _ => {}
         }
@@ -3013,6 +3360,10 @@ fn parse_post(v: Option<&serde_json::Value>) -> Result<PostProcess, String> {
             }
             _ => {}
         }
+    }
+    post.lens = Lens::parse(o)?;
+    if let Some(v) = o.get("resolution") {
+        post.resolution = v.as_f64().filter(|v| v.is_finite()).ok_or("scene.post.resolution must be a number")?.clamp(0.25, 1.0) as f32;
     }
     if let Some(v) = o.get("vignette").and_then(|v| v.as_f64()) {
         post.vignette = (v as f32).clamp(0.0, 1.0);
@@ -3135,6 +3486,7 @@ impl Scene {
             environment.intensity = i.max(0.0);
         }
         let fog = parse_fog(desc.fog.as_ref())?;
+        let controls = Controls::parse(&c.rest, Controls::default())?;
         let mut post = parse_post(desc.post.as_ref())?;
         if let Some(tm) = &desc.tonemap {
             let named = parse_post(Some(&serde_json::json!({ "toneMapping": tm })))?;
@@ -3156,7 +3508,11 @@ impl Scene {
             environment,
             fog,
             post,
-            time: 0.0,
+            volumetrics: Volumetrics::parse(desc.volumetrics.as_ref())?,
+            particles: Emitter::parse_list(desc.particles.as_ref())?,
+            controls,
+            paused: desc.paused || desc.time.is_some(),
+            time: desc.time.filter(|t| t.is_finite()).unwrap_or(0.0),
             revision: 0,
         })
     }
@@ -3207,6 +3563,13 @@ impl SceneStore {
     pub fn upsert_json(&mut self, id: SceneId, desc_json: &str) -> Result<(), String> {
         let mut scene = Scene::from_json(desc_json)?;
         scene.revision = revision();
+        if let Some(old) = self.scenes.get(&id) {
+            // A new description continues where the old one was: clouds and the user's view stay put.
+            if !scene.paused {
+                scene.time = old.time;
+            }
+            scene.controls.keep_view(&old.controls);
+        }
         if self.scenes.insert(id, Arc::new(scene)).is_some() {
             self.remove_embedded(id);
         }
@@ -3311,6 +3674,7 @@ impl SceneStore {
         let Some(o) = val.as_object() else { return Err("camera must be an object".into()) };
         let scene = self.scenes.get_mut(&id).ok_or_else(|| "InvalidStateError: scene does not exist".to_string())?;
         let s = Arc::make_mut(scene);
+        s.controls = Controls::parse(o, s.controls)?;
         if let Some(f) = o.get("fovY").and_then(|v| v.as_f64()) {
             let f = f as f32;
             if !(f > 0.0 && f < 180.0) { return Err(format!("camera.fovY must be in (0, 180), got {f}")); }
@@ -3428,6 +3792,7 @@ impl SceneStore {
         let scene = self.scenes.get_mut(&id).ok_or_else(|| "InvalidStateError: scene does not exist".to_string())?;
         let s = Arc::make_mut(scene);
         s.time = time;
+        s.paused = true;
         s.revision = revision();
         Ok(())
     }
@@ -3558,6 +3923,50 @@ impl SceneStore {
         let s = Arc::make_mut(scene);
         s.fog = fog;
         s.revision = revision();
+        Ok(())
+    }
+
+    fn edit(&mut self, id: SceneId) -> Result<&mut Scene, String> {
+        let scene = self.scenes.get_mut(&id).ok_or_else(|| "InvalidStateError: scene does not exist".to_string())?;
+        let s = Arc::make_mut(scene);
+        s.revision = revision();
+        Ok(s)
+    }
+
+    pub fn set_volumetrics(&mut self, id: SceneId, json: &str) -> Result<(), String> {
+        let val: serde_json::Value = serde_json::from_str(json).map_err(|e| format!("volumetrics: invalid JSON: {e}"))?;
+        self.edit(id)?.volumetrics = Volumetrics::parse(Some(&val))?;
+        Ok(())
+    }
+
+    pub fn set_particles(&mut self, id: SceneId, json: &str) -> Result<(), String> {
+        let val: serde_json::Value = serde_json::from_str(json).map_err(|e| format!("particles: invalid JSON: {e}"))?;
+        self.edit(id)?.particles = Emitter::parse_list(Some(&val))?;
+        Ok(())
+    }
+
+    pub fn set_mesh_motion(&mut self, id: SceneId, index: usize, json: &str) -> Result<(), String> {
+        let val: serde_json::Value = serde_json::from_str(json).map_err(|e| format!("motion: invalid JSON: {e}"))?;
+        let motion = Motion::parse("mesh", &val)?;
+        let mesh = self.edit(id)?.meshes.get_mut(index).ok_or_else(|| format!("RangeError: mesh index {index} out of range"))?;
+        mesh.motion = motion;
+        Ok(())
+    }
+
+    /// The scenes that change without further input. With `still`, only what the user set moving.
+    pub fn live_ids(&self, still: bool) -> impl Iterator<Item = SceneId> + '_ {
+        self.scenes.iter().filter(move |(_, s)| if still { s.controls.coasting() } else { s.is_live() }).map(|(id, _)| *id)
+    }
+
+    pub fn step_view(&mut self, id: SceneId, dt: f32) -> Result<bool, String> {
+        Ok(self.edit(id)?.step_view(dt))
+    }
+
+    /// Let the user's input move the camera of a scene that has `controls`.
+    pub fn with_controls(&mut self, id: SceneId, change: impl FnOnce(&mut Controls)) -> Result<(), String> {
+        let s = self.edit(id)?;
+        change(&mut s.controls);
+        s.controls.settle(s.camera.position, s.camera.target);
         Ok(())
     }
 
@@ -3794,7 +4203,7 @@ mod tests {
         .unwrap();
         let Geometry::Tris { verts, indices, .. } = &s.meshes[0].geometry else { panic!("want tris") };
         assert_eq!((verts.len(), indices.len()), (4, 6));
-        for v in verts {
+        for v in verts.iter() {
             let l = (v.normal[0].powi(2) + v.normal[1].powi(2) + v.normal[2].powi(2)).sqrt();
             assert!((l - 1.0).abs() < 1e-5);
         }
@@ -3986,5 +4395,56 @@ mod tests {
                 + Vec3::from(verts[tri[2] as usize].normal);
             assert!(face_n.dot(avg_v_n) > 0.0, "torus knot triangle must face outward (CCW)");
         }
+    }
+
+    #[test]
+    fn a_scene_is_live_only_while_something_moves_by_itself() {
+        let live = |extra: &str| Scene::from_json(&format!(r#"{{"meshes":[{{"geo":{{"kind":"box"}}}}]{extra}}}"#)).unwrap().is_live();
+        assert!(!live(""));
+        assert!(!live(r#","environment":"atmosphere""#));
+        assert!(live(r#","environment":"cloudy""#));
+        assert!(live(r#","particles":["dust"]"#));
+        assert!(live(r#","camera":{"autoOrbit":5}"#));
+        // The application drives the time itself.
+        assert!(!live(r#","particles":["dust"],"time":3"#));
+        assert!(Scene::from_json(r#"{"meshes":[{"geo":{"kind":"ocean","segments":8},"material":{"surface":"water"}}]}"#).unwrap().is_live());
+    }
+
+    #[test]
+    fn describing_a_scene_again_keeps_its_time_and_view() {
+        let mut store = SceneStore::default();
+        let desc = r#"{"camera":{"position":[0,0,5],"controls":"orbit"},"particles":["dust"],"meshes":[]}"#;
+        store.upsert_json(1, desc).unwrap();
+        store.step_animations(1, 0.5).unwrap();
+        store.with_controls(1, |c| c.turn(0.25, 0.1, 0.016)).unwrap();
+        let (time, eye) = { let s = store.get(1).unwrap(); (s.time, s.view_camera().position) };
+        assert!(time == 0.5 && eye.distance(Vec3::new(0.0, 0.0, 5.0)) > 1.0);
+        store.upsert_json(1, desc).unwrap();
+        let s = store.get(1).unwrap();
+        assert_eq!(s.time, time);
+        assert!(s.view_camera().position.distance(eye) < 1e-4);
+    }
+
+    #[test]
+    fn new_shapes_and_surfaces_parse_and_report_mistakes() {
+        let mesh = |geo: &str, material: &str| Scene::from_json(&format!(r#"{{"meshes":[{{"geo":{geo},"material":{material}}}]}}"#));
+        for geo in [r#"{"kind":"roundedBox","size":[1,2,3],"radius":0.2}"#, r#"{"kind":"gem"}"#, r#"{"kind":"terrain","size":20,"segments":16}"#, r#"{"kind":"ocean","segments":16}"#, r#"{"kind":"text","text":"Hi"}"#] {
+            let s = mesh(geo, "{}").unwrap();
+            assert!(matches!(&s.meshes[0].geometry, Geometry::Tris { indices, .. } if indices.len() > 30), "{geo}");
+        }
+        assert!(mesh(r#"{"kind":"text"}"#, "{}").unwrap_err().contains("needs \"text\""));
+        assert!(mesh(r#"{"kind":"box"}"#, r#"{"surface":"lava"}"#).unwrap_err().contains("unknown surface"));
+        let water = mesh(r#"{"kind":"ocean","segments":16}"#, r#"{"surface":"water"}"#).unwrap();
+        assert!(water.meshes[0].material.reflectivity == 1.0 && water.meshes[0].material.samples_scene());
+    }
+
+    #[test]
+    fn an_atmospheric_sun_lights_the_scene_unless_it_has_its_own_light() {
+        let s = Scene::from_json(r#"{"environment":{"preset":"atmosphere","sunElevation":30},"meshes":[]}"#).unwrap();
+        assert!(s.lighting().dir_count == 1 && s.key_light().0.y < -0.4);
+        let s = Scene::from_json(r#"{"environment":"aurora","meshes":[]}"#).unwrap();
+        assert_eq!(s.lighting().dir_color[0], [0.0; 4]);
+        let s = Scene::from_json(r#"{"environment":"atmosphere","lights":[{"kind":"dir","dir":[1,0,0]}],"meshes":[]}"#).unwrap();
+        assert!(s.lighting().dir_count == 1 && s.key_light().0.x > 0.9);
     }
 }

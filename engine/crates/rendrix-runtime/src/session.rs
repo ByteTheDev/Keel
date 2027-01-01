@@ -109,6 +109,8 @@ struct InputState {
     range_drag: Option<(NodeId, String)>,
     /// A `resize` grip being dragged: (element, pointer start, border-box size at the start).
     resize_drag: Option<(NodeId, (f32, f32), (f32, f32))>,
+    /// A 3D scene whose camera is being dragged: (element, last position, time of the last move).
+    orbit: Option<(NodeId, (f32, f32), Instant)>,
     /// A text control with edits not yet announced with a `change` event.
     edit_dirty: Option<NodeId>,
     space_down_on: Option<NodeId>,
@@ -373,6 +375,46 @@ impl Session {
         }
     }
 
+    /// The 3D scene at a node whose camera controls satisfy `wanted`.
+    fn scene_controls(&self, target: Option<NodeId>, wanted: impl Fn(&rendrix_gfx::scene3d_fx::Controls) -> bool) -> Option<NodeId> {
+        let n = target?;
+        let e = self.engine.borrow();
+        e.display_list().scenes.as_ref()?.get(n as u64).filter(|s| wanted(&s.controls)).map(|_| n)
+    }
+
+    fn change_view(&mut self, scene: NodeId, change: impl FnOnce(&mut rendrix_gfx::scene3d_fx::Controls)) {
+        let mut e = self.engine.borrow_mut();
+        // The scene may have gone away in the middle of a drag.
+        if e.scenes_mut().with_controls(scene as u64, change).is_ok() {
+            e.doc.dirty.paint = true;
+        }
+    }
+
+    fn orbit_start(&mut self, scene: NodeId, x: f32, y: f32) {
+        self.input.orbit = Some((scene, (x, y), Instant::now()));
+        self.change_view(scene, |c| c.grab());
+    }
+
+    fn orbit_move(&mut self, x: f32, y: f32) {
+        let Some((scene, (x0, y0), last)) = self.input.orbit else { return };
+        if (x, y) == (x0, y0) {
+            return;
+        }
+        let now = Instant::now();
+        self.input.orbit = Some((scene, (x, y), now));
+        // The same gesture turns the view equally far at any size of the element.
+        let height = self.engine.borrow().element_rect(scene).map_or(1.0, |r| r[3].max(1.0));
+        let dt = now.duration_since(last).as_secs_f32();
+        self.change_view(scene, |c| c.turn((x - x0) / height, (y - y0) / height, dt));
+    }
+
+    fn orbit_end(&mut self) {
+        if let Some((scene, _, last)) = self.input.orbit.take() {
+            let still = last.elapsed().as_secs_f32();
+            self.change_view(scene, |c| c.release(still));
+        }
+    }
+
     pub fn pointer_move(&mut self, x: f32, y: f32) {
         self.pointer_move_inner(x, y, true);
     }
@@ -393,6 +435,9 @@ impl Session {
         }
         if let Some(id) = self.input.range_drag.as_ref().map(|d| d.0) {
             self.slide_range(id, x, y);
+        }
+        if !self.input.touch_mode {
+            self.orbit_move(x, y);
         }
         if let Some((id, (x0, y0), (w0, h0))) = self.input.resize_drag {
             self.engine.borrow_mut().resize_to(id, w0 + x - x0, h0 + y - y0);
@@ -531,6 +576,9 @@ impl Session {
                 return;
             }
         }
+        if let Some(scene) = self.scene_controls(target, |c| c.drag).filter(|_| !self.input.touch_mode) {
+            self.orbit_start(scene, x, y);
+        }
         // Pointer focus suppresses :focus-visible (keyboard focus shows it).
         self.engine.borrow_mut().doc.focus_modality_keyboard = false;
         let f = self.focus_target(t);
@@ -580,6 +628,9 @@ impl Session {
         self.input.drag = None;
         if button == 0 {
             self.input.resize_drag = None;
+            if !self.input.touch_mode {
+                self.orbit_end();
+            }
         }
         if let Some(t) = target {
             let up_count = if button == 0 { self.input.last_click.as_ref().map(|c| c.count).unwrap_or(1) } else { 1 };
@@ -628,6 +679,10 @@ impl Session {
             let data = EventData { dx: dx as f64, dy: dy as f64, ..self.base() };
             self.app.dispatch("wheel", target, data)
         };
+        if let Some(scene) = self.scene_controls(target, |c| c.zoom).filter(|_| allowed && dy != 0.0) {
+            self.change_view(scene, |c| c.zoom_by((dy * 0.002).exp()));
+            return;
+        }
         if allowed {
             let scrolled = self.engine.borrow_mut().scroll_by(x, y, dx, dy);
             if scrolled {
@@ -678,6 +733,13 @@ impl Session {
         if let (Some(_), Some(t)) = (&range_start, target) {
             // Movement along the track drags the thumb; the other axis may still pan.
             pan_mask &= if self.engine.borrow().range_orientation(t).0 { 1 } else { 2 };
+        }
+        // A scene with camera controls takes the drag instead of the scroller around it.
+        if let Some(scene) = self.scene_controls(target, |c| c.drag) {
+            pan_mask = 0;
+            if primary {
+                self.orbit_start(scene, x, y);
+            }
         }
         self.input.touches.push(TouchPoint { id, start: (x, y), pos: (x, y), target, t0: now, last_t: now, vel: (0.0, 0.0), panning: false, pointer_cancelled: false, prevented: false, long_press_fired: false, pan_mask, range_start, sliding: false });
         self.input.buttons |= 1;
@@ -744,6 +806,20 @@ impl Session {
                 self.slide_range(t, x, y);
             }
         }
+        if let Some((scene, ..)) = self.input.orbit {
+            match self.input.touches.as_slice() {
+                _ if self.input.touches[i].prevented => {}
+                [_] => self.orbit_move(x, y),
+                // Two fingers zoom by the change of the distance between them.
+                [a, b, ..] if i < 2 => {
+                    let other = if i == 0 { b.pos } else { a.pos };
+                    let apart = |p: (f32, f32)| (p.0 - other.0).hypot(p.1 - other.1).max(8.0);
+                    let factor = apart(prev) / apart((x, y));
+                    self.change_view(scene, |c| if c.zoom { c.zoom_by(factor) });
+                }
+                _ => {}
+            }
+        }
         let (prevented, start, pan_mask) = {
             let tp = &self.input.touches[i];
             (tp.prevented, tp.start, tp.pan_mask)
@@ -803,6 +879,12 @@ impl Session {
             self.commit_range(t, start);
         }
         let last = self.input.touches.is_empty();
+        if last {
+            self.orbit_end();
+        } else if let (Some((_, pos, _)), [rest]) = (&mut self.input.orbit, self.input.touches.as_slice()) {
+            // Carry on from the finger that is left, without a jump.
+            *pos = rest.pos;
+        }
         let moved = ((x - tp.start.0).powi(2) + (y - tp.start.1).powi(2)).sqrt() > TOUCH_SLOP;
         if last {
             self.input.buttons &= !1;
@@ -1521,6 +1603,104 @@ mod tests {
         session.frame();
         assert_eq!(session.query("#counter"), Some(button));
         assert_eq!(session.engine.borrow().doc.text_content(button), "1");
+    }
+
+    /// A session that shows one scene, 200 by 200 at the top left.
+    fn with_scene(json: &str) -> (Session, NodeId) {
+        use rendrix_host::{MemoryClipboard, VNode};
+        let mut session = Session::new(&AppSpec::default(), Box::new(MemoryClipboard::default()), (400.0, 300.0, 1.0));
+        let mut scene = VNode::element("rendrix-scene");
+        scene.attrs.push(("id".into(), "scene".into()));
+        scene.attrs.push(("style".into(), "display:block;position:absolute;left:0;top:0;width:200px;height:200px".into()));
+        scene.scene = Some(json.into());
+        session.app.commit(scene);
+        session.frame();
+        let node = session.query("#scene").expect("mounted scene");
+        (session, node)
+    }
+
+    fn eye(session: &Session, node: NodeId) -> [f32; 3] {
+        session.engine.borrow().display_list().scenes.as_ref().unwrap().get(node as u64).unwrap().view_camera().position.to_array()
+    }
+
+    fn near(a: [f32; 3], b: [f32; 3]) -> bool {
+        a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-3)
+    }
+
+    #[test]
+    fn dragging_and_scrolling_a_scene_with_controls_moves_its_camera() {
+        let (mut session, node) = with_scene(r#"{"camera":{"position":[0,0,5],"lookAt":[0,0,0],"controls":"orbit"},"meshes":[{"geo":{"kind":"box"}}]}"#);
+        assert!(!session.app.tick_info().wants_frame, "a still scene needs no frames");
+        // Moving without a button, or dragging outside, does nothing.
+        session.pointer_move(50.0, 50.0);
+        session.pointer_down(300.0, 250.0, 0);
+        session.pointer_move(100.0, 100.0);
+        session.pointer_up(100.0, 100.0, 0);
+        assert!(near(eye(&session, node), [0.0, 0.0, 5.0]));
+        session.pointer_down(100.0, 100.0, 0);
+        session.pointer_move(50.0, 100.0);
+        // A quarter of the height is 45 degrees; dragging left brings the right side into view.
+        assert!(near(eye(&session, node), [3.5355, 0.0, 3.5355]), "{:?}", eye(&session, node));
+        session.pointer_up(50.0, 100.0, 0);
+        assert!(session.app.tick_info().wants_frame, "a flick coasts on");
+        session.pointer_move(90.0, 90.0);
+        assert!(near(eye(&session, node), [3.5355, 0.0, 3.5355]), "released scenes do not follow the pointer");
+
+        let before = session.engine.borrow().display_list().scenes.as_ref().unwrap().get(node as u64).unwrap().controls;
+        session.wheel(100.0, 100.0, 0.0, 200.0);
+        assert!(session.engine.borrow().display_list().scenes.as_ref().unwrap().get(node as u64).unwrap().controls != before);
+    }
+
+    #[test]
+    fn a_scene_without_controls_ignores_drags() {
+        let (mut session, node) = with_scene(r#"{"camera":{"position":[0,0,5],"lookAt":[0,0,0]},"meshes":[{"geo":{"kind":"box"}}]}"#);
+        session.pointer_down(100.0, 100.0, 0);
+        session.pointer_move(20.0, 60.0);
+        session.pointer_up(20.0, 60.0, 0);
+        session.wheel(100.0, 100.0, 0.0, 200.0);
+        assert!(near(eye(&session, node), [0.0, 0.0, 5.0]));
+    }
+
+    #[test]
+    fn one_finger_turns_a_scene_and_two_zoom_it() {
+        let (mut session, node) = with_scene(r#"{"camera":{"position":[0,0,5],"lookAt":[0,0,0],"controls":"orbit"},"meshes":[{"geo":{"kind":"box"}}]}"#);
+        session.touch_start(1, 100.0, 100.0);
+        session.touch_move(1, 50.0, 100.0);
+        assert!(near(eye(&session, node), [3.5355, 0.0, 3.5355]), "{:?}", eye(&session, node));
+        session.touch_start(2, 150.0, 100.0);
+        // Twice as far apart: twice as close.
+        session.touch_move(2, 250.0, 100.0);
+        session.app.animation_frame();
+        for _ in 0..30 {
+            session.engine.borrow_mut().scenes_mut().step_view(node as u64, 0.05).unwrap();
+        }
+        let [x, y, z] = eye(&session, node);
+        assert!(((x * x + y * y + z * z).sqrt() - 2.5).abs() < 0.02, "{x} {y} {z}");
+        session.touch_end(2, 250.0, 100.0);
+        session.touch_end(1, 50.0, 100.0);
+        assert!(!session.touching());
+    }
+
+    #[test]
+    fn moving_scenes_ask_for_frames_only_while_they_can_be_seen() {
+        let moving = r#"{"camera":{"position":[0,0,5]},"meshes":[{"geo":{"kind":"box"},"motion":{"spin":90}}]}"#;
+        let (mut session, node) = with_scene(moving);
+        assert!(session.app.tick_info().wants_frame);
+        session.app.animation_frame();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        session.app.animation_frame();
+        let time = |s: &Session| s.engine.borrow().display_list().scenes.as_ref().unwrap().get(node as u64).unwrap().time;
+        assert!(time(&session) > 0.01);
+        // People who asked for less motion get a still picture.
+        session.engine.borrow_mut().set_reduced_motion(true);
+        let still = time(&session);
+        assert!(!session.app.tick_info().wants_frame);
+        session.app.animation_frame();
+        assert_eq!(time(&session), still);
+        session.engine.borrow_mut().set_reduced_motion(false);
+        session.engine.borrow_mut().doc.set_attr(node, "style", "display:none");
+        session.frame();
+        assert!(!session.app.tick_info().wants_frame);
     }
 
     #[test]

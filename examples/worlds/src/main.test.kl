@@ -1,0 +1,22 @@
+test "choosing a world goes round in both directions" {
+  state := State{world: 0, sun: 30.0}
+  choose(mut state, -1)
+  assert state.world == scenes.names().len() - 1
+  choose(mut state, state.world + 1)
+  assert state.world == 0
+  assert state.sun == scenes.first_sun(0)
+}
+
+test "every world has a scene, a headline and a caption" {
+  for i in 0..scenes.names().len() {
+    s := scenes.build(i, scenes.first_sun(i))
+    s.start_at(0.0)
+    assert scenes.headline(i).len() > 0
+    assert scenes.caption(i).len() > 0
+  }
+}
+
+test "only worlds with a sun show its control" {
+  assert render(State{world: 0, sun: 9.0}).child_count() == 5
+  assert render(State{world: 4, sun: 9.0}).child_count() == 4
+}

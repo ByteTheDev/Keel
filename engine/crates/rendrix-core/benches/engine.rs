@@ -40,7 +40,7 @@ fn engine_9k() -> Engine {
     let mut e = Engine::with_document(bench_document(ITEMS), Box::new(MapAssets::default()));
     e.set_viewport(1000.0, 700.0, 1.0);
     e.update(0.0);
-    assert_eq!(e.doc.node_count(), 9009, "bench tree shape changed; update benches + audit");
+    assert_eq!(e.doc.node_count(), ITEMS * 9 + 7, "bench tree shape changed; update benches + audit");
     e
 }
 

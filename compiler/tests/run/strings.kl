@@ -2,6 +2,20 @@
 fn shout(s Str) Str { "{s.upper()}!" }
 
 fn main() {
+  assert "".replace("a", "b") == ""
+  assert "a\x00a".replace("\x00", "!") == "a!a"
+  assert "éAz@[".lower.upper == "éAZ@["
+  original := "aBé-".repeat(1024)
+  assert original.replace("-", "_").lower == "abé_".repeat(1024)
+  assert original.upper == "ABé-".repeat(1024)
+  unchanged := original.replace("?", "!")
+  unchanged.push("!")
+  assert original == "aBé-".repeat(1024)
+  digits := "value="
+  digits += "{digits.len}"
+  digits += "{-9223372036854775807 - 1}"
+  digits += "{u8(255)}"
+  assert digits == "value=6-9223372036854775808255"
   s := "Hello, World"
   print("{s.len()} {s[0..5]} {s[7..]} {s[..5].lower()} {s[1]}")
   print(s.contains("World") && s.starts_with("He") && s.ends_with("ld"))
