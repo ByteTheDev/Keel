@@ -34,7 +34,7 @@ fn archives_messages_logs_and_the_machine_from_keel() {
 
 #[test]
 fn application_examples_type_check() {
-    for app in ["native_plugin", "frontend_showcase", "fullstack_notes"] {
+    for app in ["native_plugin", "frontend_showcase", "fullstack_notes", "worlds"] {
         let dir = format!("{}/../examples/{app}", env!("CARGO_MANIFEST_DIR"));
         let out = Command::new(env!("CARGO_BIN_EXE_keel")).args(["check", &dir]).output().unwrap();
         assert!(out.status.success(), "{app}: {}", String::from_utf8_lossy(&out.stderr));

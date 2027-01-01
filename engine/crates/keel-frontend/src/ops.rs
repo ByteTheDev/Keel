@@ -374,6 +374,9 @@ pub unsafe extern "C" fn keel_ui_scene_update(selector: *const c_char, what: i64
             6 => ("scene3d_set_fog", vec![json]),
             7 => ("scene3d_add_mesh", vec![json]),
             8 => ("scene3d_set_instances", vec![index_arg, json]),
+            9 => ("scene3d_set_volumetrics", vec![json]),
+            10 => ("scene3d_set_particles", vec![json]),
+            11 => ("scene3d_set_motion", vec![index_arg, json]),
             _ => return Err("unknown scene update".into()),
         };
         Ok(scene(selector, op, args)?.as_f64().unwrap_or(0.0) as i64)

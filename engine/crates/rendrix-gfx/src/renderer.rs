@@ -746,6 +746,11 @@ struct FrameU {
     shadow: [f32; 4],
     point_shadow: [f32; 4],
     viewport: [f32; 4],
+    sky0: [f32; 4],
+    sky1: [f32; 4],
+    vol0: [f32; 4],
+    vol1: [f32; 4],
+    vol2: [f32; 4],
 }
 
 /// Per-mesh material block (matches `MeshU` in `scene3d.wgsl`).
@@ -762,6 +767,12 @@ struct MeshU {
     atten: [f32; 4],
     user_u: [[f32; 4]; 4],
     rim: [f32; 4],
+    film: [f32; 4],
+    sheen: [f32; 4],
+    subsurface: [f32; 4],
+    surf: [f32; 4],
+    wave0: [f32; 4],
+    wave1: [f32; 4],
 }
 
 /// Per-pass post-processing uniform block (matches `PostU` in `scene3d_post.wgsl`).
@@ -774,6 +785,8 @@ struct PostU {
     p3: [f32; 4],
     inv_proj: [[f32; 4]; 4],
     proj: [[f32; 4]; 4],
+    p4: [f32; 4],
+    p5: [f32; 4],
 }
 
 /// One instance: world model matrix (4 rows) and its inverse-transpose (3 rows).
@@ -792,6 +805,20 @@ struct GpuMesh {
     count: u32,
 }
 
+/// How a mesh is drawn into the colour target.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum TdLayer {
+    Opaque,
+    Blend,
+    /// An opaque mesh drawn a second time, now with reflections of the finished picture.
+    Again,
+}
+
+/// The part of the 3D shader that custom materials and effects build on.
+fn td_shader_prefix() -> &'static str {
+    include_str!("scene3d.wgsl").split("// --- DEFAULT_FRAGMENT_START ---").next().unwrap_or("")
+}
+
 /// Forward PBR pipelines (keyed by (format, samples, transparent, cull)), custom WGSL
 /// material pipelines, skybox, shadow, SSAO, and HDR post-processing pipelines.
 struct TdPipelines {
@@ -799,9 +826,14 @@ struct TdPipelines {
     shadow_pl: wgpu::PipelineLayout,
     post_pl: wgpu::PipelineLayout,
     module: Option<wgpu::ShaderModule>,
+    fx_module: Option<wgpu::ShaderModule>,
     post_module: Option<wgpu::ShaderModule>,
-    forward: HashMap<(wgpu::TextureFormat, u32, bool, u8), wgpu::RenderPipeline>,
-    custom: HashMap<(u32, u64, wgpu::TextureFormat, u32, bool, u8), wgpu::RenderPipeline>,
+    forward: HashMap<(wgpu::TextureFormat, u32, TdLayer, u8), wgpu::RenderPipeline>,
+    custom: HashMap<(u32, u64, wgpu::TextureFormat, u32, TdLayer, u8), wgpu::RenderPipeline>,
+    /// Sky, volume and particle pipelines by fragment entry point.
+    fx: HashMap<(&'static str, wgpu::TextureFormat, u32), wgpu::RenderPipeline>,
+    /// Later additions to the post chain, by fragment entry point.
+    post: HashMap<&'static str, wgpu::RenderPipeline>,
     sky: HashMap<(wgpu::TextureFormat, u32), wgpu::RenderPipeline>,
     shadow: Option<wgpu::RenderPipeline>,
     ssao: Option<wgpu::RenderPipeline>,
@@ -837,7 +869,7 @@ impl TdPipelines {
         module: &wgpu::ShaderModule,
         format: wgpu::TextureFormat,
         samples: u32,
-        transparent: bool,
+        layer: TdLayer,
         cull: FaceCull,
         label: &str,
     ) -> wgpu::RenderPipeline {
@@ -861,7 +893,7 @@ impl TdPipelines {
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
-                    blend: Some(if transparent { wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING } else { wgpu::BlendState::REPLACE }),
+                    blend: Some(if layer == TdLayer::Blend { wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING } else { wgpu::BlendState::REPLACE }),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
@@ -873,8 +905,8 @@ impl TdPipelines {
             },
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: wgpu::TextureFormat::Depth24Plus,
-                depth_write_enabled: !transparent,
-                depth_compare: wgpu::CompareFunction::Less,
+                depth_write_enabled: layer != TdLayer::Blend,
+                depth_compare: if layer == TdLayer::Again { wgpu::CompareFunction::LessEqual } else { wgpu::CompareFunction::Less },
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
@@ -884,13 +916,13 @@ impl TdPipelines {
         })
     }
 
-    fn get(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat, samples: u32, transparent: bool, cull: FaceCull) -> wgpu::RenderPipeline {
+    fn get(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat, samples: u32, layer: TdLayer, cull: FaceCull) -> wgpu::RenderPipeline {
         let cull_idx = match cull {
             FaceCull::None => 0u8,
             FaceCull::Back => 1u8,
             FaceCull::Front => 2u8,
         };
-        let key = (format, samples, transparent, cull_idx);
+        let key = (format, samples, layer, cull_idx);
         if let Some(p) = self.forward.get(&key) {
             return p.clone();
         }
@@ -901,9 +933,9 @@ impl TdPipelines {
             self.module.as_ref().unwrap(),
             format,
             samples,
-            transparent,
+            layer,
             cull,
-            if transparent { "rendrix 3d blend" } else { "rendrix 3d opaque" },
+            if layer == TdLayer::Blend { "rendrix 3d blend" } else { "rendrix 3d opaque" },
         );
         self.forward.entry(key).or_insert(p).clone()
     }
@@ -916,7 +948,7 @@ impl TdPipelines {
         module: &wgpu::ShaderModule,
         format: wgpu::TextureFormat,
         samples: u32,
-        transparent: bool,
+        layer: TdLayer,
         cull: FaceCull,
     ) -> wgpu::RenderPipeline {
         let cull_idx = match cull {
@@ -924,7 +956,7 @@ impl TdPipelines {
             FaceCull::Back => 1u8,
             FaceCull::Front => 2u8,
         };
-        let key = (shader_id, shader_rev, format, samples, transparent, cull_idx);
+        let key = (shader_id, shader_rev, format, samples, layer, cull_idx);
         if let Some(p) = self.custom.get(&key) {
             return p.clone();
         }
@@ -934,7 +966,7 @@ impl TdPipelines {
             module,
             format,
             samples,
-            transparent,
+            layer,
             cull,
             "rendrix 3d custom material",
         );
@@ -984,6 +1016,73 @@ impl TdPipelines {
             cache: None,
         });
         self.sky.entry(key).or_insert(p).clone()
+    }
+
+    /// A pipeline of `scene3d_fx.wgsl`: a full-screen pass, or the particle sprites.
+    fn fx(&mut self, device: &wgpu::Device, entry: &'static str, format: wgpu::TextureFormat, samples: u32) -> wgpu::RenderPipeline {
+        let key = (entry, format, samples);
+        if let Some(p) = self.fx.get(&key) {
+            return p.clone();
+        }
+        let module = self.fx_module.get_or_insert_with(|| {
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("rendrix 3d effects shader"),
+                source: wgpu::ShaderSource::Wgsl(format!("{}\n{}", td_shader_prefix(), include_str!("scene3d_fx.wgsl")).into()),
+            })
+        });
+        let sprites = entry == "fs_sprite";
+        let blend = match entry {
+            "fs_sprite" => wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+            // Haze dims what is behind it and adds its own light. Coverage stays as it was.
+            "fs_volume_apply" => wgpu::BlendState {
+                color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::SrcAlpha, operation: wgpu::BlendOperation::Add },
+                alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
+            },
+            _ => wgpu::BlendState::REPLACE,
+        };
+        let depth_stencil = (sprites || entry == "fs_sky_full").then(|| wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth24Plus,
+            depth_write_enabled: false,
+            depth_compare: wgpu::CompareFunction::LessEqual,
+            stencil: Default::default(),
+            bias: Default::default(),
+        });
+        let p = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(entry),
+            layout: Some(&self.pl),
+            vertex: wgpu::VertexState { module, entry_point: Some(match entry {
+                    "fs_sprite" => "vs_sprite",
+                    "fs_sky_soft" | "fs_env_face" => "vs_sky_pass",
+                    _ => "vs_sky",
+                }), compilation_options: Default::default(), buffers: &[] },
+            fragment: Some(wgpu::FragmentState {
+                module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState { format, blend: Some(blend), write_mask: wgpu::ColorWrites::ALL })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil,
+            multisample: wgpu::MultisampleState { count: samples, mask: !0, alpha_to_coverage_enabled: false },
+            multiview: None,
+            cache: None,
+        });
+        self.fx.entry(key).or_insert(p).clone()
+    }
+
+    fn post(&mut self, device: &wgpu::Device, entry: &'static str, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
+        if let Some(p) = self.post.get(entry) {
+            return p.clone();
+        }
+        let _ = self.post_shader(device);
+        let blend = if entry == "fs_ssao_apply" {
+            let times = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::Src, operation: wgpu::BlendOperation::Add };
+            wgpu::BlendState { color: times, alpha: wgpu::BlendComponent { dst_factor: wgpu::BlendFactor::One, ..times } }
+        } else {
+            wgpu::BlendState::REPLACE
+        };
+        let p = Self::post_pipe(&self.post_pl, self.post_module.as_ref().unwrap(), entry, format, blend, entry, device);
+        self.post.entry(entry).or_insert(p).clone()
     }
 
     fn shadow(&mut self, device: &wgpu::Device) -> wgpu::RenderPipeline {
@@ -1138,12 +1237,19 @@ enum TdGeom {
     Tris(u64),
 }
 
+/// A mesh ready to draw: pipeline, textures, geometry, mesh slot and instance range.
+type TdItem = (wgpu::RenderPipeline, wgpu::BindGroup, TdGeom, usize, u32, u32);
+
 /// One mesh prepared for the 3D pass: material slot, textures and instance range.
 struct TdMeshSlot {
     slot: usize,
     geom: TdGeom,
     transparent: bool,
+    /// Drawn after the snapshot of the opaque meshes, which it samples.
     transmissive: bool,
+    /// Opaque, and drawn again after the snapshot to add screen-space reflections.
+    reflective: bool,
+    water: bool,
     cast_shadow: bool,
     cull: FaceCull,
     shader_id: Option<u32>,
@@ -1183,6 +1289,10 @@ struct TdHdrTarget {
     resolve_view: wgpu::TextureView,
     opaque_copy_tex: wgpu::Texture,
     opaque_copy_view: wgpu::TextureView,
+    /// One view per mip, for filling the smaller ones.
+    opaque_mips: Vec<wgpu::TextureView>,
+    /// Targets only some scenes need: soft sky, volume, lens and the depth of everything.
+    extra: HashMap<&'static str, (wgpu::TextureView, u32, u32)>,
     #[allow(dead_code)]
     depth_tex: wgpu::Texture,
     depth_view: wgpu::TextureView,
@@ -1193,8 +1303,23 @@ struct TdHdrTarget {
     ssao_raw: (wgpu::Texture, wgpu::TextureView, u32, u32),
     #[allow(dead_code)]
     ssao_blur: (wgpu::Texture, wgpu::TextureView, u32, u32),
-    bloom_mips: [(wgpu::Texture, wgpu::TextureView, u32, u32); 4],
+    bloom_mips: [(wgpu::Texture, wgpu::TextureView, u32, u32); 7],
 }
+
+/// The atmospheric sky of one scene as a cube map, blurred further in every mip.
+struct TdSky {
+    key: [u32; 20],
+    time: f32,
+    view: wgpu::TextureView,
+    /// `mips[mip] = (that mip as a cube, its six faces)`.
+    mips: Vec<(wgpu::TextureView, [wgpu::TextureView; 6])>,
+}
+
+const SKY_CUBE_SIZE: u32 = 128;
+const SKY_CUBE_MIPS: u32 = 6;
+/// How much further each mip spreads the one above it, in radians. Together they follow the
+/// width of a GGX lobe at roughness 0.2, 0.4, 0.6, 0.8 and 1.
+const SKY_CUBE_CONES: [f32; SKY_CUBE_MIPS as usize] = [0.0, 0.07, 0.24, 0.5, 0.75, 1.0];
 
 const TD_VERTEX_ATTRS: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
     0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Uint32x4, 4 => Float32x4
@@ -1340,6 +1465,7 @@ pub struct Renderer {
     td_versions: HashMap<TextureKey, u64>,
     /// Prefiltered PMREM HDRI cubemaps keyed by `hdri_id`: `(tex, view, max_mip, revision)`.
     td_hdris: HashMap<u32, (wgpu::Texture, wgpu::TextureView, u32, u64)>,
+    td_skies: HashMap<crate::scene3d::SceneId, TdSky>,
     td_hdri_revision: u64,
     /// Compiled custom WGSL 3D material shaders keyed by `shader_id`: `(module, revision)`.
     td_custom_shaders: HashMap<u32, (wgpu::ShaderModule, u64)>,
@@ -1615,6 +1741,12 @@ impl Renderer {
                     ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: NonZeroU64::new(JOINT_PALETTE_BYTES) },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 11,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+                    count: None,
+                },
             ],
         });
         let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -1801,7 +1933,10 @@ impl Renderer {
             shadow_pl: td_shadow_pl,
             post_pl: td_post_pl,
             module: None,
+            fx_module: None,
             post_module: None,
+            fx: HashMap::new(),
+            post: HashMap::new(),
             forward: HashMap::new(),
             custom: HashMap::new(),
             sky: HashMap::new(),
@@ -1883,6 +2018,7 @@ impl Renderer {
             td_texture_revision: 0,
             td_versions: HashMap::new(),
             td_hdris: HashMap::new(),
+            td_skies: HashMap::new(),
             td_hdri_revision: 0,
             td_custom_shaders: HashMap::new(),
             td_shader_revision: 0,
@@ -2037,17 +2173,20 @@ impl Renderer {
             (None, None)
         };
         let (resolve_tex, resolve_view) = make_color(w, h, 1, wgpu::TextureUsages::COPY_SRC, "rendrix 3d hdr resolve");
+        // The smaller copies blur what rough glass and rough mirrors show.
+        let snapshot_mips = if self.webgl2 { 1 } else { (w.min(h).ilog2() + 1).min(6) };
         let opaque_copy_tex = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("rendrix 3d opaque copy"),
             size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-            mip_level_count: 1,
+            mip_level_count: snapshot_mips,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         });
         let opaque_copy_view = opaque_copy_tex.create_view(&Default::default());
+        let opaque_mips = (0..snapshot_mips).map(|m| opaque_copy_tex.create_view(&wgpu::TextureViewDescriptor { base_mip_level: m, mip_level_count: Some(1), ..Default::default() })).collect();
         let depth_tex = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("rendrix 3d hdr depth"),
             size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
@@ -2083,6 +2222,8 @@ impl Renderer {
             resolve_view,
             opaque_copy_tex,
             opaque_copy_view,
+            opaque_mips,
+            extra: HashMap::new(),
             depth_tex,
             depth_view,
             depth_1x_tex,
@@ -2092,6 +2233,78 @@ impl Renderer {
             bloom_mips,
         });
         self.td_hdr_targets.len() - 1
+    }
+
+    /// A target that belongs to an HDR target but is only made when a scene needs it.
+    fn extra_target(&mut self, idx: usize, name: &'static str, w: u32, h: u32, depth: bool) -> wgpu::TextureView {
+        let format = self.td_hdr_targets[idx].format;
+        let device = &self.device;
+        let make = || {
+            let tex = if depth {
+                make_depth(device, w, h, name)
+            } else {
+                device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some(name),
+                    size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+            };
+            (tex.create_view(&Default::default()), w, h)
+        };
+        self.td_hdr_targets[idx].extra.entry(name).or_insert_with(make).0.clone()
+    }
+
+    /// The sky cube of a scene, and whether it has to be drawn again.
+    fn sky_cube(&mut self, id: crate::scene3d::SceneId, scene: &crate::scene3d::Scene) -> (wgpu::TextureView, bool) {
+        let env = &scene.environment;
+        let mut key = [0u32; 20];
+        let fields = env.sky_color.iter().chain(&env.horizon_color).chain(&env.ground_color).chain(&env.sun_dir).chain(&env.sun_color);
+        for (k, v) in key.iter_mut().zip(fields.copied().chain([env.sun_intensity, env.clouds, env.cloud_speed, env.aurora, scene.post.srgb as u8 as f32 + env.space as u8 as f32 * 2.0])) {
+            *k = v.to_bits();
+        }
+        let drifts = (env.clouds > 0.0 && env.cloud_speed > 0.0) || env.aurora > 0.0;
+        if let Some(sky) = self.td_skies.get_mut(&id) {
+            // Reflections of a drifting sky follow it a few times a second.
+            let stale = sky.key != key || (drifts && (scene.time - sky.time).abs() > 0.2);
+            if stale {
+                (sky.key, sky.time) = (key, scene.time);
+            }
+            return (sky.view.clone(), stale);
+        }
+        let tex = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("rendrix 3d sky cube"),
+            size: wgpu::Extent3d { width: SKY_CUBE_SIZE, height: SKY_CUBE_SIZE, depth_or_array_layers: 6 },
+            mip_level_count: SKY_CUBE_MIPS,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let cube = |base_mip_level: u32, mips: u32| tex.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::Cube), base_mip_level, mip_level_count: Some(mips), ..Default::default() });
+        let mips = (0..SKY_CUBE_MIPS)
+            .map(|mip| {
+                let faces = std::array::from_fn(|face| {
+                    tex.create_view(&wgpu::TextureViewDescriptor {
+                        dimension: Some(wgpu::TextureViewDimension::D2),
+                        base_mip_level: mip,
+                        mip_level_count: Some(1),
+                        base_array_layer: face as u32,
+                        array_layer_count: Some(1),
+                        ..Default::default()
+                    })
+                });
+                (cube(mip, 1), faces)
+            })
+            .collect();
+        let view = cube(0, SKY_CUBE_MIPS);
+        self.td_skies.insert(id, TdSky { key, time: scene.time, view: view.clone(), mips });
+        (view, true)
     }
 
     fn material_bind(&mut self, keys: [Option<TextureKey>; 5]) -> wgpu::BindGroup {
@@ -2183,6 +2396,7 @@ impl Renderer {
         spot_view: &wgpu::TextureView,
         env_cube_view: &wgpu::TextureView,
         opaque_copy_view: &wgpu::TextureView,
+        scene_depth_view: &wgpu::TextureView,
         shadow_sampler: &wgpu::Sampler,
         env_sampler: &wgpu::Sampler,
     ) -> wgpu::BindGroup {
@@ -2214,6 +2428,7 @@ impl Renderer {
                         size: NonZeroU64::new(JOINT_PALETTE_BYTES),
                     }),
                 },
+                wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(scene_depth_view) },
             ],
         })
     }
@@ -2321,7 +2536,8 @@ impl Renderer {
         self.td_shadow = Some(TdShadow { size, dir, spot, cube, dir_view, cascade_views, spot_view, cube_view, face_views });
     }
 
-    /// One depth-only pass (shadow map or SSAO depth prepass) supporting GPU skinning.
+    /// One depth-only pass (shadow map or camera depth) supporting GPU skinning. `keep` adds to
+    /// the depth that is already there.
     fn draw_depth_pass(
         &mut self,
         enc: &mut wgpu::CommandEncoder,
@@ -2331,6 +2547,7 @@ impl Renderer {
         ms: u64,
         meshes: &[TdMeshSlot],
         only_shadow_casters: bool,
+        keep: bool,
     ) {
         let shadow_pipe = self.td_pipelines.shadow(&self.device);
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -2338,7 +2555,7 @@ impl Renderer {
             color_attachments: &[],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view,
-                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                depth_ops: Some(wgpu::Operations { load: if keep { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(1.0) }, store: wgpu::StoreOp::Store }),
                 stencil_ops: None,
             }),
             timestamp_writes: None,
@@ -2348,9 +2565,6 @@ impl Renderer {
         pass.set_vertex_buffer(1, self.td_inst_buf.slice(..));
         for m in meshes {
             if only_shadow_casters && !m.cast_shadow {
-                continue;
-            }
-            if !only_shadow_casters && (m.transparent || m.transmissive) {
                 continue;
             }
             let Some(gpu) = self.resolve_gpu_mesh(m.geom) else { continue };
@@ -2584,10 +2798,7 @@ impl Renderer {
         self.td_custom_shaders.retain(|id, _| store.is_some_and(|s| s.custom_shaders.contains_key(id)));
         self.td_pipelines.custom.clear();
         if let Some(store) = store {
-            let prefix = include_str!("scene3d.wgsl")
-                .split("// --- DEFAULT_FRAGMENT_START ---")
-                .next()
-                .unwrap_or("");
+            let prefix = td_shader_prefix();
             for (&id, (wgsl, rev)) in &store.custom_shaders {
                 if self.td_custom_shaders.get(&id).is_some_and(|e| e.1 == *rev) {
                     continue;
@@ -3220,7 +3431,7 @@ impl Renderer {
         enc: &mut wgpu::CommandEncoder,
         seed_from: Option<(&TargetTex, u32, u32)>,
     ) {
-        if !list.has_layers && seed_from.is_none() {
+        if !list.has_layers && seed_from.is_none() && !(list.has_3d && scene_is_covered(&list.items)) {
             let mut slot = self.take_draw_slot();
             self.render_chunk(list, text, enc, target, None, size_px, scale, true, true, &mut slot);
             self.active_draw_slots.push(slot);
@@ -4912,7 +5123,22 @@ impl Renderer {
             background: [f32; 4],
             skybox: bool,
             post: crate::scene3d::PostProcess,
+            /// Pixels the scene is drawn with.
+            inner: [u32; 2],
+            /// Distance that is in focus.
+            focus: f32,
+            time: f32,
+            /// The frame block for meshes drawn before the snapshot exists.
+            first_frame_slot: usize,
+            volume: bool,
+            /// The computed sky's cube map and its scene, when it must be drawn again.
+            sky_cube: Option<wgpu::TextureView>,
+            sky_refresh: Option<crate::scene3d::SceneId>,
+            /// Mesh slots that hold emitters, with their particle counts.
+            emitters: Vec<(usize, u32)>,
         }
+        // Mesh slots with the settings of each sky cube pass, shared by every scene.
+        let mut sky_slots: Option<usize> = None;
 
         let mut frames: Vec<FrameU> = Vec::new();
         let mut meshes: Vec<MeshU> = Vec::new();
@@ -4927,7 +5153,8 @@ impl Renderer {
                 continue;
             }
             let Some(scene) = store.get(d.scene_id) else { continue };
-            if scene.meshes.is_empty() && !scene.environment.skybox && scene.background[3] <= 0.0 {
+            let fills = scene.environment.skybox || scene.background[3] > 0.0 || scene.particles.iter().any(|e| e.count > 0);
+            if scene.meshes.is_empty() && !fills {
                 continue;
             }
             let (tx, ty) = (size_px.0 as f32, size_px.1 as f32);
@@ -4937,8 +5164,10 @@ impl Renderer {
             if vw < 1.0 || vh < 1.0 {
                 continue;
             }
-            let view_mat = scene.camera.view();
-            let proj_mat = scene.camera.proj(vw, vh);
+            let camera = scene.view_camera();
+            let eye = [camera.position.x, camera.position.y, camera.position.z, scene.time];
+            let view_mat = camera.view();
+            let proj_mat = camera.proj(vw, vh);
             let vp = proj_mat * view_mat;
             let inv_vp = vp.inverse();
             let inv_proj = proj_mat.inverse();
@@ -4946,7 +5175,7 @@ impl Renderer {
             let worlds = scene.compute_world_transforms();
             let (palette_vec, joint_offsets) = scene.compute_skin_matrices(&worlds);
             let visible = scene.visible_meshes_with_worlds(&vp, &worlds);
-            if visible.is_empty() && !scene.environment.skybox && scene.background[3] <= 0.0 {
+            if visible.is_empty() && !fills {
                 continue;
             }
 
@@ -4962,17 +5191,17 @@ impl Renderer {
             let mut shadow_spot = None;
             let mut shadow_faces = None;
             let mut csm_vps = [glam::Mat4::IDENTITY; 3];
-            let mut csm_splits = [scene.camera.far; 3];
+            let mut csm_splits = [camera.far; 3];
             let mut csm_count = 1u32;
             let mut spot_vp = glam::Mat4::IDENTITY;
             let mut point_shadow = [0.0f32; 4];
 
             if scene.shadows.enabled && !scene.meshes.is_empty() {
-                let (centre, radius) = scene_sphere_with_worlds(&scene.meshes, &worlds);
+                let (centre, radius) = scene_sphere_with_worlds(&scene.meshes, &worlds, scene.time);
                 let (travel, _) = scene.key_light();
                 csm_count = scene.shadows.cascades.clamp(1, 3);
                 let (vps, splits) = csm_shadow_vps(
-                    &scene.camera,
+                    &camera,
                     vw,
                     vh,
                     travel,
@@ -4985,7 +5214,7 @@ impl Renderer {
                 csm_splits = splits;
                 for c in 0..csm_count as usize {
                     shadow_cascades.push(frames.len());
-                    frames.push(FrameU { view_proj: csm_vps[c].to_cols_array_2d(), ..FrameU::zeroed() });
+                    frames.push(FrameU { view_proj: csm_vps[c].to_cols_array_2d(), cam_pos: eye, ..FrameU::zeroed() });
                 }
                 if scene.shadows.spot {
                     let spot = scene.lights.iter().find_map(|l| match l {
@@ -4997,7 +5226,7 @@ impl Renderer {
                     if let Some((pos, dir, outer, range)) = spot {
                         spot_vp = spot_shadow_vp(pos, dir, outer, range);
                         shadow_spot = Some(frames.len());
-                        frames.push(FrameU { view_proj: spot_vp.to_cols_array_2d(), ..FrameU::zeroed() });
+                        frames.push(FrameU { view_proj: spot_vp.to_cols_array_2d(), cam_pos: eye, ..FrameU::zeroed() });
                     }
                 }
                 if scene.shadows.point {
@@ -5012,22 +5241,48 @@ impl Renderer {
                         let mut slots = [0usize; 6];
                         for (i, face_vp) in point_shadow_vps(pos, far).into_iter().enumerate() {
                             slots[i] = frames.len();
-                            frames.push(FrameU { view_proj: face_vp.to_cols_array_2d(), ..FrameU::zeroed() });
+                            frames.push(FrameU { view_proj: face_vp.to_cols_array_2d(), cam_pos: eye, ..FrameU::zeroed() });
                         }
                         shadow_faces = Some(slots);
                     }
                 }
             }
             let map = scene.shadows.map_size;
-            let env = scene.environment;
+            let mut env = scene.environment;
+            let effects = !self.webgl2;
+            let computed_sky = env.atmosphere && effects;
+            if env.atmosphere && !effects {
+                // Without the effect passes, blend two colours that suit the height of the sun.
+                let day = (env.sun_dir[1] * 4.0 + 0.4).clamp(0.02, 1.0);
+                let low = (1.0 - env.sun_dir[1].abs() * 3.0).clamp(0.0, 1.0);
+                env.sky_color = [0.28 * day, 0.47 * day, 0.82 * day];
+                env.horizon_color = [(0.62 + 0.35 * low) * day, 0.68 * day, (0.8 - 0.45 * low) * day];
+            }
+            let (sky_cube, sky_refresh) = if computed_sky {
+                let (view, stale) = self.sky_cube(d.scene_id, scene);
+                (Some(view), stale.then_some(d.scene_id))
+            } else {
+                (None, None)
+            };
+            let vol = &scene.volumetrics;
+            let volume = vol.active() && effects;
+            // Costly effects keep to a pixel budget; the composite pass enlarges the result.
+            let costly = effects && (computed_sky || volume || scene.post.lens.blur > 0.0 || scene.meshes.iter().any(|m| m.material.reflectivity > 0.0));
+            let full = [(vw as u32).max(1), (vh as u32).max(1)];
+            let scale = match scene.post.resolution {
+                s if s > 0.0 => s,
+                _ if costly => (2_100_000.0 / (full[0] as f32 * full[1] as f32)).sqrt().min(1.0),
+                _ => 1.0,
+            };
+            let [inner_w, inner_h] = full.map(|v| ((v as f32 * scale).round() as u32).max(1));
             let fog = scene.fog;
             let hdri_info = env.hdri_id.and_then(|id| self.td_hdris.get(&id).map(|e| (id, e.2)));
-            let hdri_max_mip = hdri_info.map_or(0.0, |(_, max_mip)| (max_mip as f32).max(1.0));
+            let hdri_max_mip = if computed_sky { (SKY_CUBE_MIPS - 1) as f32 } else { hdri_info.map_or(0.0, |(_, max_mip)| (max_mip as f32).max(1.0)) };
             let frame = FrameU {
                 view_proj: vp.to_cols_array_2d(),
                 inv_view_proj: inv_vp.to_cols_array_2d(),
                 view_mat: view_mat.to_cols_array_2d(),
-                cam_pos: [scene.camera.position.x, scene.camera.position.y, scene.camera.position.z, scene.time],
+                cam_pos: eye,
                 dir: lighting.dir,
                 dir_color: lighting.dir_color,
                 point: lighting.point,
@@ -5042,7 +5297,7 @@ impl Renderer {
                 hemi_ground: [lighting.hemi_ground[0], lighting.hemi_ground[1], lighting.hemi_ground[2], if env.skybox { 1.0 } else { 0.0 }],
                 env_sky: [env.sky_color[0], env.sky_color[1], env.sky_color[2], env.sun_intensity],
                 env_horizon: [env.horizon_color[0], env.horizon_color[1], env.horizon_color[2], hdri_max_mip],
-                env_ground: [env.ground_color[0], env.ground_color[1], env.ground_color[2], env.rotation_deg.to_radians()],
+                env_ground: [env.ground_color[0], env.ground_color[1], env.ground_color[2], if computed_sky { 0.0 } else { env.rotation_deg.to_radians() }],
                 env_sun_dir: [env.sun_dir[0], env.sun_dir[1], env.sun_dir[2], csm_count as f32],
                 env_sun_color: [env.sun_color[0], env.sun_color[1], env.sun_color[2], if shadow_spot.is_some() { 1.0 } else { 0.0 }],
                 fog_color: [fog.color[0], fog.color[1], fog.color[2], fog.mode as u8 as f32],
@@ -5056,7 +5311,12 @@ impl Renderer {
                 spot_vp: spot_vp.to_cols_array_2d(),
                 shadow: [scene.shadows.enabled as u8 as f32, map as f32, 1.0 / map as f32, scene.shadows.bias],
                 point_shadow,
-                viewport: [vw, vh, 1.0 / vw, 1.0 / vh],
+                viewport: [inner_w as f32, inner_h as f32, 1.0 / inner_w as f32, 1.0 / inner_h as f32],
+                sky0: [if env.space { 2.0 } else { computed_sky as u8 as f32 }, env.clouds, env.stars, env.aurora],
+                sky1: [env.cloud_speed, if effects { inner_w.min(inner_h).ilog2().min(5) as f32 } else { 0.0 }, camera.near, camera.far],
+                vol0: [vol.density, vol.anisotropy, vol.falloff, vol.base],
+                vol1: [vol.noise, vol.ambient, vol.reach.min(camera.far), if volume { vol.steps as f32 } else { 0.0 }],
+                vol2: [vol.color[0], vol.color[1], vol.color[2], vol.intensity],
             };
 
             let mut mesh_slots = Vec::with_capacity(visible.len());
@@ -5078,7 +5338,7 @@ impl Renderer {
                     }
                 };
                 let world_mat = worlds[mi].0;
-                let (centre, radius) = mesh.world_sphere_with(world_mat);
+                let (centre, radius) = mesh.world_sphere_with(world_mat, scene.time);
                 if radius < 1e-9 {
                     continue;
                 }
@@ -5094,6 +5354,7 @@ impl Renderer {
                 let ao_em_flag = (if tex_keys[3].is_some() { 1.0 } else { 0.0 })
                     + (if tex_keys[4].is_some() { 2.0 } else { 0.0 });
                 let joint_offset = joint_offsets.get(mi).copied().unwrap_or(0) as f32;
+                let (surface, wave0, wave1) = mat.surface.pack();
                 let uni = MeshU {
                     base: mat.base_color,
                     emissive: [
@@ -5120,11 +5381,17 @@ impl Renderer {
                     atten: [mat.attenuation_color[0], mat.attenuation_color[1], mat.attenuation_color[2], 0.0],
                     user_u: mat.shader_uniforms,
                     rim: [mat.rim_color[0], mat.rim_color[1], mat.rim_color[2], mat.rim_power],
+                    film: [mat.iridescence, mat.film_ior, mat.film_nm, mat.dispersion],
+                    sheen: [mat.sheen_color[0], mat.sheen_color[1], mat.sheen_color[2], mat.sheen_roughness],
+                    subsurface: [mat.subsurface_color[0], mat.subsurface_color[1], mat.subsurface_color[2], mat.subsurface_focus],
+                    surf: [mat.anisotropy, if effects { mat.reflectivity } else { 0.0 }, surface, 0.0],
+                    wave0,
+                    wave1,
                 };
                 let slot = meshes.len();
                 meshes.push(uni);
                 let inst_first = instances.len() as u32;
-                for world in mesh.world_matrices_with(world_mat).iter() {
+                for world in mesh.world_matrices_with(world_mat, scene.time).iter() {
                     let normal = world.inverse().transpose();
                     let n = normal.to_cols_array_2d();
                     instances.push(Inst3 {
@@ -5141,14 +5408,17 @@ impl Renderer {
                     meshes.pop();
                     continue;
                 }
-                let cam = scene.camera.position;
+                let cam = camera.position;
                 let dc = [centre[0] - cam.x, centre[1] - cam.y, centre[2] - cam.z];
-                let is_transmissive = mat.transmission > 0.001;
+                let water = mat.surface.is_water();
+                let is_transmissive = mat.transmission > 0.001 || water;
                 mesh_slots.push(TdMeshSlot {
                     slot,
                     geom,
                     transparent: mat.alpha_mode == AlphaMode::Blend && !is_transmissive,
                     transmissive: is_transmissive,
+                    reflective: !is_transmissive && mat.alpha_mode != AlphaMode::Blend && mat.reflectivity > 0.0 && effects,
+                    water,
                     cast_shadow: mat.cast_shadow,
                     cull: mat.cull,
                     shader_id: mat.shader_id,
@@ -5158,7 +5428,7 @@ impl Renderer {
                     inst_count,
                 });
             }
-            if mesh_slots.is_empty() && !scene.environment.skybox && scene.background[3] <= 0.0 {
+            if mesh_slots.is_empty() && !fills {
                 continue;
             }
             let mut opaque = Vec::new();
@@ -5173,11 +5443,37 @@ impl Renderer {
                     opaque.push(m);
                 }
             }
-            transmissive.sort_by(|a, b| b.depth.partial_cmp(&a.depth).unwrap_or(std::cmp::Ordering::Equal));
+            // Water lies below the glass that floats on it, and its centre says nothing about that.
+            transmissive.sort_by(|a, b| b.water.cmp(&a.water).then(b.depth.partial_cmp(&a.depth).unwrap_or(std::cmp::Ordering::Equal)));
             transparent.sort_by(|a, b| b.depth.partial_cmp(&a.depth).unwrap_or(std::cmp::Ordering::Equal));
 
             let frame_slot = frames.len();
             frames.push(frame);
+            let first_frame_slot = frames.len();
+            frames.push(FrameU { sky1: [frame.sky1[0], -1.0, frame.sky1[2], frame.sky1[3]], ..frame });
+            if sky_refresh.is_some() && sky_slots.is_none() {
+                sky_slots = Some(meshes.len());
+                for cone in SKY_CUBE_CONES {
+                    meshes.extend((0..6).map(|face| MeshU { base: [face as f32, cone, 0.0, 0.0], ..MeshU::zeroed() }));
+                }
+            }
+            let mut emitters = Vec::new();
+            for e in scene.particles.iter().filter(|e| e.count > 0) {
+                emitters.push((meshes.len(), e.count));
+                let (pos, v, g) = (e.position, e.velocity, e.gravity);
+                meshes.push(MeshU {
+                    base: e.color,
+                    emissive: e.color2,
+                    pbr: [e.size, e.size_variation, e.lifetime, e.stretch],
+                    extra: [e.shape as u8 as f32, e.additive as u8 as f32, e.turbulence, e.turbulence_speed],
+                    uv_xf: [pos.x, pos.y, pos.z, e.spin.to_radians()],
+                    maps: [e.extent.x, e.extent.y, e.extent.z, e.burst],
+                    trans: [v.x, v.y, v.z, e.speed_variation],
+                    atten: [g.x, g.y, g.z, e.seed],
+                    rim: [e.fade[0], e.fade[1], e.twinkle, e.softness],
+                    ..MeshU::zeroed()
+                });
+            }
             prepared.push(TdPreparedDraw {
                 frame_slot,
                 palette_idx,
@@ -5185,8 +5481,8 @@ impl Renderer {
                 scissor: [cx0 as u32, cy0 as u32, vw as u32, vh as u32],
                 proj: proj_mat.to_cols_array_2d(),
                 inv_proj: inv_proj.to_cols_array_2d(),
-                cam_near: scene.camera.near,
-                cam_far: scene.camera.far,
+                cam_near: camera.near,
+                cam_far: camera.far,
                 opaque,
                 transmissive,
                 transparent,
@@ -5199,9 +5495,18 @@ impl Renderer {
                 background: scene.background,
                 skybox: scene.environment.skybox,
                 post: scene.post,
+                inner: [inner_w, inner_h],
+                focus: if scene.post.lens.focus > 0.0 { scene.post.lens.focus } else { camera.position.distance(camera.target).max(camera.near) },
+                time: scene.time,
+                first_frame_slot,
+                volume,
+                sky_cube,
+                sky_refresh,
+                emitters,
             });
         }
 
+        self.td_skies.retain(|id, _| store.get(*id).is_some());
         if !self.td_tris.is_empty() {
             // Keep geometry buffers referenced by any live scene in the store.
             self.td_tris.retain(|id, _| {
@@ -5221,7 +5526,7 @@ impl Renderer {
 
         // Write all frame, mesh, instance, joint palette, and post uniforms up front.
         self.ensure_td_capacity(frames.len(), meshes.len().max(1), instances.len().max(1), joint_palettes.len().max(1));
-        self.ensure_td_post_capacity(prepared.len() * 14);
+        self.ensure_td_post_capacity(prepared.len() * 32);
         let (fs, ms, ps) = (self.td_frame_slot(), self.td_mesh_slot(), self.td_post_slot());
         let fs_nz = NonZeroU64::new(fs).unwrap();
         let ms_nz = NonZeroU64::new(ms).unwrap();
@@ -5269,21 +5574,20 @@ impl Renderer {
                     None => continue,
                 };
                 for (ci, &slot) in p.shadow_cascades.iter().enumerate() {
-                    self.draw_depth_pass(enc, &cascade_views[ci], &shadow_bind, (slot as u64 * fs) as u32, ms, &p.opaque, true);
+                    self.draw_depth_pass(enc, &cascade_views[ci], &shadow_bind, (slot as u64 * fs) as u32, ms, &p.opaque, true, false);
                 }
                 if let Some(spot_slot) = p.shadow_spot {
-                    self.draw_depth_pass(enc, &spot_view, &shadow_bind, (spot_slot as u64 * fs) as u32, ms, &p.opaque, true);
+                    self.draw_depth_pass(enc, &spot_view, &shadow_bind, (spot_slot as u64 * fs) as u32, ms, &p.opaque, true, false);
                 }
                 if let Some(slots) = p.shadow_faces {
                     for (i, face) in faces.iter().enumerate() {
-                        self.draw_depth_pass(enc, face, &shadow_bind, (slots[i] as u64 * fs) as u32, ms, &p.opaque, true);
+                        self.draw_depth_pass(enc, face, &shadow_bind, (slots[i] as u64 * fs) as u32, ms, &p.opaque, true, false);
                     }
                 }
             }
 
             // 2. Ensure offscreen HDR (+ 4x MSAA + Opaque Snapshot + SSAO + Bloom) target
-            let vp_w = p.scissor[2].max(1);
-            let vp_h = p.scissor[3].max(1);
+            let [vp_w, vp_h] = p.inner;
             let hdr_idx = self.ensure_hdr_target(vp_w, vp_h, p.post.msaa);
             let hdr_format = self.td_hdr_targets[hdr_idx].format;
             let hdr_samples = self.td_hdr_targets[hdr_idx].samples;
@@ -5306,40 +5610,73 @@ impl Renderer {
 
             let (dir_view, cube_view, spot_view) = self.shadow_views();
             let env_cube_view = p
-                .hdri_id
-                .and_then(|id| self.td_hdris.get(&id).map(|e| e.1.clone()))
+                .sky_cube
+                .clone()
+                .or_else(|| p.hdri_id.and_then(|id| self.td_hdris.get(&id).map(|e| e.1.clone())))
                 .unwrap_or_else(|| dummy_env_view.clone());
-            let td_bind = Self::make_td_bind(
-                &self.device,
-                &self.td_layout,
-                &self.td_frame_buf,
-                &self.td_mesh_buf,
-                &self.td_joint_buf,
-                fs_nz,
-                ms_nz,
-                joint_off,
-                &dir_view,
-                &cube_view,
-                &spot_view,
-                &env_cube_view,
-                &opaque_copy_view,
-                &self.td_shadow_sampler,
-                &self.td_env_sampler,
-            );
+            // The same bindings with another environment, picture or depth to read.
+            let bind = |this: &Self, env: &wgpu::TextureView, picture: &wgpu::TextureView, depth: &wgpu::TextureView| {
+                Self::make_td_bind(
+                    &this.device,
+                    &this.td_layout,
+                    &this.td_frame_buf,
+                    &this.td_mesh_buf,
+                    &this.td_joint_buf,
+                    fs_nz,
+                    ms_nz,
+                    joint_off,
+                    &dir_view,
+                    &cube_view,
+                    &spot_view,
+                    env,
+                    picture,
+                    depth,
+                    &this.td_shadow_sampler,
+                    &this.td_env_sampler,
+                )
+            };
+            let frame_off = (p.frame_slot as u64 * fs) as u32;
+
+            // 2b. The computed sky: its cube map for reflections when it changed, and the soft
+            // parts of what the camera sees at a resolution that stays affordable on any screen.
+            if let (Some(id), Some(first)) = (p.sky_refresh, sky_slots) {
+                let cube_format = wgpu::TextureFormat::Rgba16Float;
+                let draw_pipe = self.td_pipelines.fx(&self.device, "fs_env_face", cube_format, 1);
+                let blur_pipe = self.td_pipelines.fx(&self.device, "fs_env_blur", cube_format, 1);
+                if let Some(sky) = self.td_skies.get(&id) {
+                    for (mip, (_, faces)) in sky.mips.iter().enumerate() {
+                        let source = if mip == 0 { &dummy_env_view } else { &sky.mips[mip - 1].0 };
+                        let bg = bind(self, source, &self.td_black_view, &dummy_depth_view);
+                        for (face, view) in faces.iter().enumerate() {
+                            let slot = (first + mip * 6 + face) as u64;
+                            self.full_screen(enc, if mip == 0 { &draw_pipe } else { &blur_pipe }, view, wgpu::LoadOp::Clear(wgpu::Color::BLACK), |pass| {
+                                pass.set_bind_group(0, &bg, &[frame_off, (slot * ms) as u32]);
+                                pass.set_bind_group(1, &self.td_default_mat_bind, &[]);
+                            });
+                        }
+                    }
+                }
+            }
+            let soft_sky = (p.skybox && p.sky_cube.is_some()).then(|| {
+                let scale = (440_000.0 / (vp_w as f32 * vp_h as f32)).sqrt().min(1.0);
+                let (w, h) = (((vp_w as f32 * scale) as u32).max(1), ((vp_h as f32 * scale) as u32).max(1));
+                self.extra_target(hdr_idx, "rendrix 3d soft sky", w, h, false)
+            });
+            let first_bind = bind(self, &env_cube_view, soft_sky.as_ref().unwrap_or(&opaque_copy_view), &depth_1x_view);
+            let td_bind = bind(self, &env_cube_view, &opaque_copy_view, &depth_1x_view);
 
             // Helper to resolve default or custom WGSL pipeline for a mesh.
-            let mut build_draw_list = |slots: &[TdMeshSlot], force_opaque_pipe: bool| -> Vec<(wgpu::RenderPipeline, wgpu::BindGroup, TdGeom, usize, u32, u32)> {
-                let mut items = Vec::with_capacity(slots.len());
+            let mut build_draw_list = |slots: &mut dyn Iterator<Item = &TdMeshSlot>, layer: TdLayer| -> Vec<TdItem> {
+                let mut items = Vec::new();
                 for pm in slots {
-                    let transparent = if force_opaque_pipe { false } else { pm.transparent };
                     let pipe = if let Some(sid) = pm.shader_id {
                         if let Some((module, rev)) = self.td_custom_shaders.get(&sid) {
-                            self.td_pipelines.get_custom(&self.device, sid, *rev, module, hdr_format, hdr_samples, transparent, pm.cull)
+                            self.td_pipelines.get_custom(&self.device, sid, *rev, module, hdr_format, hdr_samples, layer, pm.cull)
                         } else {
-                            self.td_pipelines.get(&self.device, hdr_format, hdr_samples, transparent, pm.cull)
+                            self.td_pipelines.get(&self.device, hdr_format, hdr_samples, layer, pm.cull)
                         }
                     } else {
-                        self.td_pipelines.get(&self.device, hdr_format, hdr_samples, transparent, pm.cull)
+                        self.td_pipelines.get(&self.device, hdr_format, hdr_samples, layer, pm.cull)
                     };
                     let mat_bg = self.material_bind(pm.tex_keys);
                     items.push((pipe, mat_bg, pm.geom, pm.slot, pm.inst_first, pm.inst_count));
@@ -5347,21 +5684,35 @@ impl Renderer {
                 items
             };
 
-            let opaque_draws = build_draw_list(&p.opaque, true);
-            let transmissive_draws = build_draw_list(&p.transmissive, true);
-            let transparent_draws = build_draw_list(&p.transparent, false);
+            let opaque_draws = build_draw_list(&mut p.opaque.iter(), TdLayer::Opaque);
+            let transmissive_draws = build_draw_list(&mut p.transmissive.iter(), TdLayer::Opaque);
+            let reflective_draws = build_draw_list(&mut p.opaque.iter().filter(|m| m.reflective), TdLayer::Again);
+            let transparent_draws = build_draw_list(&mut p.transparent.iter(), TdLayer::Blend);
             let sky_pipe = if p.skybox {
-                Some(self.td_pipelines.sky(&self.device, hdr_format, hdr_samples))
+                Some(if soft_sky.is_some() { self.td_pipelines.fx(&self.device, "fs_sky_full", hdr_format, hdr_samples) } else { self.td_pipelines.sky(&self.device, hdr_format, hdr_samples) })
             } else {
                 None
             };
 
-            let frame_off = (p.frame_slot as u64 * fs) as u32;
+            let sprite_pipe = (!p.emitters.is_empty()).then(|| self.td_pipelines.fx(&self.device, "fs_sprite", hdr_format, hdr_samples));
+            let first_off = (p.first_frame_slot as u64 * fs) as u32;
+            let blurs = p.post.lens.blur > 0.0 && !self.webgl2;
+            let needs_depth = blurs || p.volume || sprite_pipe.is_some() || !reflective_draws.is_empty() || p.transmissive.iter().any(|m| m.water);
 
             // 3. Optional SSAO (1x depth prepass + 16-tap hemisphere SSAO + depth-aware bilateral blur)
             let ssao_active = p.post.ssao_enabled && p.post.ssao_intensity > 1e-3 && !self.webgl2 && !p.opaque.is_empty();
+            if ssao_active || needs_depth || soft_sky.is_some() {
+                self.draw_depth_pass(enc, &depth_1x_view, &shadow_bind, frame_off, ms, &p.opaque, false, false);
+            }
+            if let Some(view) = &soft_sky {
+                let pipe = self.td_pipelines.fx(&self.device, "fs_sky_soft", hdr_format, 1);
+                let bg = bind(self, &env_cube_view, &self.td_black_view, &depth_1x_view);
+                self.full_screen(enc, &pipe, view, wgpu::LoadOp::Clear(wgpu::Color::BLACK), |pass| {
+                    pass.set_bind_group(0, &bg, &[frame_off, 0]);
+                    pass.set_bind_group(1, &self.td_default_mat_bind, &[]);
+                });
+            }
             let ssao_view = if ssao_active {
-                self.draw_depth_pass(enc, &depth_1x_view, &shadow_bind, frame_off, ms, &p.opaque, false);
 
                 let ssao_pipe = self.td_pipelines.ssao(&self.device, hdr_format);
                 let ssao_blur_pipe = self.td_pipelines.ssao_blur(&self.device, hdr_format);
@@ -5375,6 +5726,7 @@ impl Renderer {
                     p3: [p.post.ssao_radius, p.post.ssao_bias, p.cam_near, p.cam_far],
                     inv_proj: p.inv_proj,
                     proj: p.proj,
+                    ..PostU::zeroed()
                 };
                 self.queue.write_buffer(&self.td_post_buf, ssao_off as u64, bytemuck::bytes_of(&ssao_u));
                 let ssao_bg = self.make_post_bind(&self.white_view, &self.td_black_view, &self.white_view, &depth_1x_view);
@@ -5404,6 +5756,7 @@ impl Renderer {
                     p3: [0.0; 4],
                     inv_proj: p.inv_proj,
                     proj: p.proj,
+                    ..PostU::zeroed()
                 };
                 self.queue.write_buffer(&self.td_post_buf, blur_off as u64, bytemuck::bytes_of(&blur_u));
                 let blur_bg = self.make_post_bind(&ssao_raw_view, &self.td_black_view, &self.white_view, &dummy_depth_view);
@@ -5429,7 +5782,7 @@ impl Renderer {
             };
 
             // 4. HDR (+ 4x MSAA) Forward Scene Pass 1 (opaque + skybox; plus transparent if no transmissive meshes)
-            let has_transmissive = !transmissive_draws.is_empty();
+            let has_transmissive = !transmissive_draws.is_empty() || !reflective_draws.is_empty();
             let srgb_dec = |c: f32| if p.post.srgb { if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) } } else { c };
             let bg = p.background;
             let clear_col = wgpu::Color {
@@ -5462,36 +5815,21 @@ impl Renderer {
                     occlusion_query_set: None,
                 });
                 pass.set_vertex_buffer(1, self.td_inst_buf.slice(..));
-                for (pipe, mat_bg, geom, slot, inst_first, inst_count) in &opaque_draws {
-                    let Some(gpu) = self.resolve_gpu_mesh(*geom) else { continue };
-                    pass.set_pipeline(pipe);
-                    let mesh_off = (*slot as u64 * ms) as u32;
-                    pass.set_bind_group(0, &td_bind, &[frame_off, mesh_off]);
-                    pass.set_bind_group(1, mat_bg, &[]);
-                    pass.set_vertex_buffer(0, gpu.vbuf.slice(..));
-                    pass.set_index_buffer(gpu.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..gpu.count, 0, *inst_first..(*inst_first + *inst_count));
-                    drawn += 1;
-                    inst_total += *inst_count as usize;
-                }
+                let mut count = |(d, n): (usize, usize)| {
+                    drawn += d;
+                    inst_total += n;
+                };
+                count(self.draw_td_items(&mut pass, &opaque_draws, &first_bind, first_off, ms));
                 if let Some(sp) = &sky_pipe {
                     pass.set_pipeline(sp);
-                    pass.set_bind_group(0, &td_bind, &[frame_off, 0]);
+                    pass.set_bind_group(0, &first_bind, &[first_off, 0]);
                     pass.set_bind_group(1, &self.td_default_mat_bind, &[]);
                     pass.draw(0..3, 0..1);
                 }
                 if !has_transmissive {
-                    for (pipe, mat_bg, geom, slot, inst_first, inst_count) in &transparent_draws {
-                        let Some(gpu) = self.resolve_gpu_mesh(*geom) else { continue };
-                        pass.set_pipeline(pipe);
-                        let mesh_off = (*slot as u64 * ms) as u32;
-                        pass.set_bind_group(0, &td_bind, &[frame_off, mesh_off]);
-                        pass.set_bind_group(1, mat_bg, &[]);
-                        pass.set_vertex_buffer(0, gpu.vbuf.slice(..));
-                        pass.set_index_buffer(gpu.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                        pass.draw_indexed(0..gpu.count, 0, *inst_first..(*inst_first + *inst_count));
-                        drawn += 1;
-                        inst_total += *inst_count as usize;
+                    count(self.draw_td_items(&mut pass, &transparent_draws, &first_bind, first_off, ms));
+                    if let Some(pipe) = &sprite_pipe {
+                        count(self.draw_sprites(&mut pass, pipe, &p.emitters, &first_bind, first_off, ms));
                     }
                 }
             }
@@ -5503,6 +5841,19 @@ impl Renderer {
                     self.td_hdr_targets[hdr_idx].opaque_copy_tex.as_image_copy(),
                     wgpu::Extent3d { width: vp_w, height: vp_h, depth_or_array_layers: 1 },
                 );
+                let mips = self.td_hdr_targets[hdr_idx].opaque_mips.clone();
+                if mips.len() > 1 {
+                    let pipe = self.td_pipelines.post(&self.device, "fs_halve", hdr_format);
+                    for m in 1..mips.len() {
+                        let (w, h) = ((vp_w >> (m - 1)).max(1), (vp_h >> (m - 1)).max(1));
+                        let off = (post_cursor as u64 * ps) as u32;
+                        post_cursor += 1;
+                        let u = PostU { p2: [1.0, 1.0 / w as f32, 1.0 / h as f32, 0.0], ..PostU::zeroed() };
+                        self.queue.write_buffer(&self.td_post_buf, off as u64, bytemuck::bytes_of(&u));
+                        let bg = self.make_post_bind(&mips[m - 1], &self.td_black_view, &self.white_view, &dummy_depth_view);
+                        self.full_screen(enc, &pipe, &mips[m], wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), |pass| pass.set_bind_group(0, &bg, &[off]));
+                    }
+                }
                 let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("rendrix 3d hdr pass 2 transmissive"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -5522,27 +5873,77 @@ impl Renderer {
                     occlusion_query_set: None,
                 });
                 pass.set_vertex_buffer(1, self.td_inst_buf.slice(..));
-                for (pipe, mat_bg, geom, slot, inst_first, inst_count) in transmissive_draws.iter().chain(transparent_draws.iter()) {
-                    let Some(gpu) = self.resolve_gpu_mesh(*geom) else { continue };
-                    pass.set_pipeline(pipe);
-                    let mesh_off = (*slot as u64 * ms) as u32;
-                    pass.set_bind_group(0, &td_bind, &[frame_off, mesh_off]);
-                    pass.set_bind_group(1, mat_bg, &[]);
-                    pass.set_vertex_buffer(0, gpu.vbuf.slice(..));
-                    pass.set_index_buffer(gpu.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..gpu.count, 0, *inst_first..(*inst_first + *inst_count));
-                    drawn += 1;
-                    inst_total += *inst_count as usize;
+                for items in [&reflective_draws, &transmissive_draws, &transparent_draws] {
+                    let (d, n) = self.draw_td_items(&mut pass, items, &td_bind, frame_off, ms);
+                    drawn += d;
+                    inst_total += n;
+                }
+                if let Some(pipe) = &sprite_pipe {
+                    let (d, n) = self.draw_sprites(&mut pass, pipe, &p.emitters, &td_bind, frame_off, ms);
+                    drawn += d;
+                    inst_total += n;
                 }
             }
 
-            // 5. Optional 4-level Kawase Bloom pyramid
-            let scene_resolve = self.td_hdr_targets[hdr_idx].resolve_view.clone();
-            let bloom_view = if p.post.bloom_enabled && p.post.bloom_intensity > 1e-4 && !self.webgl2 {
-                let mips: [(wgpu::TextureView, u32, u32); 4] = std::array::from_fn(|i| {
-                    let m = &self.td_hdr_targets[hdr_idx].bloom_mips[i];
-                    (m.1.clone(), m.2, m.3)
+            // 4c. Volumetric light and depth of field. Both need the depth of everything solid.
+            let mut scene_resolve = self.td_hdr_targets[hdr_idx].resolve_view.clone();
+            let covers = p.volume || blurs;
+            let mut all_depth_view = depth_1x_view.clone();
+            if covers && !p.transmissive.is_empty() {
+                all_depth_view = self.extra_target(hdr_idx, "rendrix 3d depth of all", vp_w, vp_h, true);
+                self.draw_depth_pass(enc, &all_depth_view, &shadow_bind, frame_off, ms, &p.opaque, false, false);
+                self.draw_depth_pass(enc, &all_depth_view, &shadow_bind, frame_off, ms, &p.transmissive, false, true);
+            }
+            if covers && ssao_active {
+                // Shade the corners now: haze and blur must not be darkened afterwards.
+                let off = (post_cursor as u64 * ps) as u32;
+                post_cursor += 1;
+                let u = PostU { p2: [1.0, 1.0 / vp_w as f32, 1.0 / vp_h as f32, p.post.ssao_intensity], ..PostU::zeroed() };
+                self.queue.write_buffer(&self.td_post_buf, off as u64, bytemuck::bytes_of(&u));
+                let pipe = self.td_pipelines.post(&self.device, "fs_ssao_apply", hdr_format);
+                let bg = self.make_post_bind(&self.white_view, &self.td_black_view, &ssao_view, &dummy_depth_view);
+                self.full_screen(enc, &pipe, &scene_resolve, wgpu::LoadOp::Load, |pass| pass.set_bind_group(0, &bg, &[off]));
+            }
+            if p.volume {
+                let scale = (440_000.0 / (vp_w as f32 * vp_h as f32)).sqrt().min(0.5);
+                let (w, h) = (((vp_w as f32 * scale) as u32).max(1), ((vp_h as f32 * scale) as u32).max(1));
+                let volume_view = self.extra_target(hdr_idx, "rendrix 3d volume", w, h, false);
+                let march = self.td_pipelines.fx(&self.device, "fs_volume", hdr_format, 1);
+                let apply = self.td_pipelines.fx(&self.device, "fs_volume_apply", hdr_format, 1);
+                let march_bind = bind(self, &env_cube_view, &self.td_black_view, &all_depth_view);
+                let apply_bind = bind(self, &env_cube_view, &volume_view, &all_depth_view);
+                self.full_screen(enc, &march, &volume_view, wgpu::LoadOp::Clear(wgpu::Color::BLACK), |pass| {
+                    pass.set_bind_group(0, &march_bind, &[frame_off, 0]);
+                    pass.set_bind_group(1, &self.td_default_mat_bind, &[]);
                 });
+                self.full_screen(enc, &apply, &scene_resolve, wgpu::LoadOp::Load, |pass| {
+                    pass.set_bind_group(0, &apply_bind, &[frame_off, 0]);
+                    pass.set_bind_group(1, &self.td_default_mat_bind, &[]);
+                });
+            }
+            if blurs {
+                let lens_view = self.extra_target(hdr_idx, "rendrix 3d lens", vp_w, vp_h, false);
+                let off = (post_cursor as u64 * ps) as u32;
+                post_cursor += 1;
+                let u = PostU {
+                    p2: [1.0, 1.0 / vp_w as f32, 1.0 / vp_h as f32, 0.0],
+                    p3: [0.0, 0.0, p.cam_near, p.cam_far],
+                    p5: [p.focus, p.post.lens.aperture, p.post.lens.blur * vp_h as f32, 0.0],
+                    ..PostU::zeroed()
+                };
+                self.queue.write_buffer(&self.td_post_buf, off as u64, bytemuck::bytes_of(&u));
+                let pipe = self.td_pipelines.post(&self.device, "fs_dof", hdr_format);
+                let bg = self.make_post_bind(&scene_resolve, &self.td_black_view, &self.white_view, &all_depth_view);
+                self.full_screen(enc, &pipe, &lens_view, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), |pass| pass.set_bind_group(0, &bg, &[off]));
+                scene_resolve = lens_view;
+            }
+
+            // 5. Optional Kawase bloom pyramid, which lens flares are made from as well
+            let flare = if self.webgl2 { 0.0 } else { p.post.lens.flare };
+            let blooms = p.post.bloom_enabled && p.post.bloom_intensity > 1e-4 && !self.webgl2;
+            let bloom_view = if blooms || flare > 0.0 {
+                let levels = (p.post.bloom_levels as usize).clamp(2, 7);
+                let mips: Vec<(wgpu::TextureView, u32, u32)> = self.td_hdr_targets[hdr_idx].bloom_mips[..levels].iter().map(|m| (m.1.clone(), m.2, m.3)).collect();
                 let extract_pipe = self.td_pipelines.bloom_extract(&self.device, hdr_format);
                 let down_pipe = self.td_pipelines.bloom_down(&self.device, hdr_format);
                 let up_pipe = self.td_pipelines.bloom_up(&self.device, hdr_format);
@@ -5561,6 +5962,7 @@ impl Renderer {
                     p3: [0.0; 4],
                     inv_proj: p.inv_proj,
                     proj: p.proj,
+                    ..PostU::zeroed()
                 });
                 let bg0 = self.make_post_bind(&scene_resolve, &self.td_black_view, &self.white_view, &dummy_depth_view);
                 {
@@ -5580,7 +5982,7 @@ impl Renderer {
                     pass.draw(0..3, 0..1);
                 }
 
-                for i in 0..3 {
+                for i in 0..levels - 1 {
                     let off = push_post(PostU {
                         p0: [1.0, 0.0, 0.0, 0.0],
                         p1: [0.0, p.post.bloom_radius, 0.0, 1.0],
@@ -5588,6 +5990,7 @@ impl Renderer {
                         p3: [0.0; 4],
                         inv_proj: p.inv_proj,
                         proj: p.proj,
+                        ..PostU::zeroed()
                     });
                     let bg = self.make_post_bind(&mips[i].0, &self.td_black_view, &self.white_view, &dummy_depth_view);
                     let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -5606,7 +6009,7 @@ impl Renderer {
                     pass.draw(0..3, 0..1);
                 }
 
-                for i in (0..3).rev() {
+                for i in (0..levels - 1).rev() {
                     let off = push_post(PostU {
                         p0: [1.0, 0.0, 0.0, 0.0],
                         p1: [0.0, p.post.bloom_radius, 0.0, 1.0],
@@ -5614,6 +6017,7 @@ impl Renderer {
                         p3: [0.0; 4],
                         inv_proj: p.inv_proj,
                         proj: p.proj,
+                        ..PostU::zeroed()
                     });
                     let bg = self.make_post_bind(&mips[i + 1].0, &self.td_black_view, &self.white_view, &dummy_depth_view);
                     let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -5644,18 +6048,21 @@ impl Renderer {
                     p.post.exposure,
                     p.post.tone_mapping as u8 as f32,
                     if p.post.srgb { 1.0 } else { 0.0 },
-                    if p.post.bloom_enabled && !self.webgl2 { p.post.bloom_intensity } else { 0.0 },
+                    // Every level adds its share, so a wider bloom is not a brighter one.
+                    if blooms { p.post.bloom_intensity * 4.0 / p.post.bloom_levels.clamp(2, 7) as f32 } else { 0.0 },
                 ],
                 p1: [p.post.bloom_threshold, p.post.bloom_radius, p.post.vignette, p.post.saturation],
                 p2: [
                     p.post.contrast,
                     1.0 / vp_w as f32,
                     1.0 / vp_h as f32,
-                    if ssao_active { p.post.ssao_intensity } else { 0.0 },
+                    if ssao_active && !covers { p.post.ssao_intensity } else { 0.0 },
                 ],
                 p3: [p.post.ssao_radius, p.post.ssao_bias, p.cam_near, p.cam_far],
                 inv_proj: p.inv_proj,
                 proj: p.proj,
+                p4: [p.post.lens.aberration, p.post.lens.grain, p.time, flare],
+                p5: [0.0, 0.0, 0.0, (p.sky_cube.is_some() || p.volume) as u8 as f32],
             };
             self.queue.write_buffer(&self.td_post_buf, comp_off as u64, bytemuck::bytes_of(&comp_u));
             let comp_pipe = self.td_pipelines.composite(&self.device, self.format);
@@ -5682,6 +6089,49 @@ impl Renderer {
         self.last_3d_draws = drawn;
         self.last_3d_instances = inst_total;
         drawn
+    }
+
+    /// One triangle over the whole of `target`; `bind` sets the bind groups.
+    fn full_screen(&self, enc: &mut wgpu::CommandEncoder, pipe: &wgpu::RenderPipeline, target: &wgpu::TextureView, load: wgpu::LoadOp<wgpu::Color>, bind: impl FnOnce(&mut wgpu::RenderPass<'_>)) {
+        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("rendrix 3d full-screen pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: target, resolve_target: None, ops: wgpu::Operations { load, store: wgpu::StoreOp::Store } })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+        pass.set_pipeline(pipe);
+        bind(&mut pass);
+        pass.draw(0..3, 0..1);
+    }
+
+    /// Draw prepared meshes; returns the numbers of draw calls and instances.
+    fn draw_td_items(&self, pass: &mut wgpu::RenderPass<'_>, items: &[TdItem], bind: &wgpu::BindGroup, frame_off: u32, ms: u64) -> (usize, usize) {
+        let mut total = (0, 0);
+        for (pipe, mat_bg, geom, slot, inst_first, inst_count) in items {
+            let Some(gpu) = self.resolve_gpu_mesh(*geom) else { continue };
+            pass.set_pipeline(pipe);
+            pass.set_bind_group(0, bind, &[frame_off, (*slot as u64 * ms) as u32]);
+            pass.set_bind_group(1, mat_bg, &[]);
+            pass.set_vertex_buffer(0, gpu.vbuf.slice(..));
+            pass.set_index_buffer(gpu.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..gpu.count, 0, *inst_first..(*inst_first + *inst_count));
+            total = (total.0 + 1, total.1 + *inst_count as usize);
+        }
+        total
+    }
+
+    /// Draw emitters: `(mesh slot, particles)` each.
+    fn draw_sprites(&self, pass: &mut wgpu::RenderPass<'_>, pipe: &wgpu::RenderPipeline, emitters: &[(usize, u32)], bind: &wgpu::BindGroup, frame_off: u32, ms: u64) -> (usize, usize) {
+        pass.set_pipeline(pipe);
+        pass.set_bind_group(1, &self.td_default_mat_bind, &[]);
+        let mut total = (0, 0);
+        for (slot, count) in emitters {
+            pass.set_bind_group(0, bind, &[frame_off, (*slot as u64 * ms) as u32]);
+            pass.draw(0..6, 0..*count);
+            total = (total.0 + 1, total.1 + *count as usize);
+        }
+        total
     }
 
     /// Depth texture for the 3D pass, recreated only when the viewport size changes.
@@ -6096,7 +6546,18 @@ fn matching_pop(items: &[Item], start: usize) -> usize {
     items.len().saturating_sub(1)
 }
 
-/// Split a display list into flat runs and isolated layers. Ancestor transform/clip
+/// Whether an item puts 2D pixels on the page.
+fn paints(item: &Item) -> bool {
+    matches!(item, Item::Rect(_) | Item::Shadow(_) | Item::Text(_) | Item::Image(_))
+}
+
+/// Whether anything is painted after a 3D viewport, and so may lie on top of it.
+fn scene_is_covered(items: &[Item]) -> bool {
+    items.iter().skip_while(|i| !matches!(i, Item::Scene3D(_))).any(paints)
+}
+
+/// Split a display list into flat runs and isolated layers. A run draws its 3D viewports last, so
+/// what is painted after a viewport starts a new run on top of it. Ancestor transform/clip
 /// markers open at a boundary are replayed around each run and each layer's children so
 /// flatten state (and hit-test geometry) stays identical to the un-split frame.
 fn plan_segments(items: &[Item]) -> Vec<Segment> {
@@ -6106,6 +6567,7 @@ fn plan_segments(items: &[Item]) -> Vec<Segment> {
     // What was open where the current run starts. The run may close some of it, but everything
     // before that point is still drawn inside it.
     let mut prefix: Vec<Item> = Vec::new();
+    let mut has_scene = false;
     let flush = |chunk: &mut Vec<Item>, prefix: &[Item], open: &[Item], out: &mut Vec<Segment>| {
         if !chunk.is_empty() {
             let mut flat = prefix.to_vec();
@@ -6127,10 +6589,17 @@ fn plan_segments(items: &[Item]) -> Vec<Segment> {
                 });
                 i = (end + 1).min(items.len());
                 prefix = open.clone();
+                has_scene = false;
                 continue;
             }
             Item::PopLayer => {}
             item => {
+                if has_scene && paints(item) {
+                    flush(&mut chunk, &prefix, &open, &mut out);
+                    prefix = open.clone();
+                    has_scene = false;
+                }
+                has_scene |= matches!(item, Item::Scene3D(_));
                 if is_open(item) {
                     open.push(item.clone());
                 } else if is_close(item) {
@@ -6793,6 +7262,37 @@ mod tests {
         let img = r.render_to_rgba(&l, &mut t, (64, 64), 1.0);
         assert_eq!(r.last_3d_meshes, 0);
         assert!(img.chunks_exact(4).all(|p| p == [255, 255, 255, 255]));
+    }
+
+    /// Paint order holds between 2D content and 3D viewports, inside clips and next to layers too.
+    #[test]
+    fn what_is_painted_after_a_scene_covers_it() {
+        let Some(ctx) = GpuContext::headless().ok() else { return };
+        let mut r = Renderer::new(ctx.device, ctx.queue, wgpu::TextureFormat::Rgba8Unorm);
+        let mut t = TextSystem::new();
+        let id = 0x3D00_0002u64;
+        let mut l = DisplayList::new(64.0, 64.0, Color::WHITE);
+        l.scenes_mut().upsert_json(id, r#"{"background":[1,0,0,1],"meshes":[]}"#).unwrap();
+        l.push(rect(0.0, 0.0, 64.0, 64.0, Color { r: 0.0, g: 1.0, b: 0.0, a: 1.0 }));
+        l.push(Item::PushClip { rect: [0.0, 0.0, 64.0, 32.0], radius: 0.0 });
+        l.push(Item::Scene3D(Scene3DItem { scene_id: id, rect: [0.0, 0.0, 64.0, 64.0] }));
+        l.push(rect(0.0, 0.0, 16.0, 64.0, Color { r: 0.0, g: 0.0, b: 1.0, a: 1.0 }));
+        l.push(Item::PopClip);
+        l.push(rect(32.0, 0.0, 16.0, 64.0, Color { r: 0.0, g: 0.0, b: 1.0, a: 1.0 }));
+        let (red, green, blue) = ([255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]);
+        for layered in [false, true] {
+            if layered {
+                l.push(Item::PushLayer(LayerInfo { opacity: 0.5, ..Default::default() }));
+                l.push(Item::PopLayer);
+            }
+            let img = r.render_to_rgba(&l, &mut t, (64, 64), 1.0);
+            assert_eq!(px(&img, 64, 8, 8), blue, "over the scene, inside its clip");
+            assert_eq!(px(&img, 64, 40, 8), blue, "over the scene, after its clip");
+            assert_eq!(px(&img, 64, 24, 8), red, "the scene itself");
+            assert_eq!(px(&img, 64, 8, 48), green, "the clip still ends the scene and what covers it");
+            assert_eq!(px(&img, 64, 40, 48), blue, "the clip is closed again");
+        }
+        l.scenes_mut().remove(id);
     }
 
     /// Regression: all draws share one encoder/submit, so uniform writes must use
