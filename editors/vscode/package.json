@@ -1,0 +1,46 @@
+{
+  "name": "keel-language",
+  "displayName": "Keel",
+  "description": "Syntax highlighting and file icons for the Keel language (.kl)",
+  "version": "0.3.0",
+  "publisher": "keel",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ByteTheDev/Keel"
+  },
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "keel",
+        "aliases": ["Keel", "keel"],
+        "extensions": [".kl"],
+        "configuration": "./language-configuration.json",
+        "icon": {
+          "light": "./icons/keel-file.png",
+          "dark": "./icons/keel-file.png"
+        }
+      }
+    ],
+    "grammars": [
+      {
+        "language": "keel",
+        "scopeName": "source.keel",
+        "path": "./syntaxes/keel.tmLanguage.json"
+      }
+    ],
+    "iconThemes": [
+      {
+        "id": "keel-icons",
+        "label": "Keel File Icons",
+        "path": "./icon-theme.json"
+      }
+    ]
+  }
+}
