@@ -33,6 +33,10 @@ if grep -qE 'keel_(native|net|crypto|zip|wasm)_' "$work/app.c"; then
   (cd "$root/engine" && cargo rustc --release --target "$target" -p keel-native --lib --crate-type staticlib)
   libs+=("$built/libkeel_native.a")
 fi
+if grep -q 'keel_physics_' "$work/app.c"; then
+  (cd "$root/engine" && cargo rustc --release --target "$target" -p keel-physics --lib --crate-type staticlib)
+  libs+=("$built/libkeel_physics.a")
+fi
 
 cat > "$work/start.c" <<'C'
 int keel_app_main(int argc, char **argv);

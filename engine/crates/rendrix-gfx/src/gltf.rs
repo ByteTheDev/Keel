@@ -1,16 +1,21 @@
-//! Static-mesh glTF 2.0 import: `.gltf` with embedded `data:` buffers and `.glb`.
+//! glTF 2.0 import: `.gltf` with embedded `data:` buffers and `.glb`.
 //!
-//! The loader turns a file into the same JSON scene description the script API already speaks
-//! (`scene3d::Scene::from_json`), so nothing downstream knows glTF exists: hierarchy becomes
-//! world matrices, primitives become `tris` geometry, `pbrMetallicRoughness` becomes the material
-//! fields the PBR pass shades, and base-colour images are staged for the material texture ids.
+//! The loader turns a file into the same JSON scene description applications write
+//! (`scene3d::Scene::from_json`), so nothing downstream knows glTF exists: primitives become
+//! `tris` geometry, `pbrMetallicRoughness` becomes the material fields the PBR pass shades, and
+//! images are staged for the material texture ids. A file with skins or animations keeps its
+//! hierarchy, one scene node for each glTF node; any other file becomes flat meshes with world
+//! matrices.
 //!
-//! ## Scope (deliberately narrow)
+//! ## Scope
 //!
 //! * One scene (the file's default scene, or every root node when it declares none).
 //! * Triangle primitives with `POSITION`; `NORMAL` is derived when absent (area-weighted),
-//!   `TEXCOORD_0` is used when present. Sparse accessors, morph targets and skinning are not
-//!   supported, and neither is animation — a node's rest transform is its world transform.
+//!   `TEXCOORD_0` is used when present.
+//! * Skins (`JOINTS_0` and `WEIGHTS_0`: four joints a vertex), morph targets for positions and
+//!   normals, and animations of translation, rotation, scale and weights with `LINEAR`, `STEP`
+//!   and `CUBICSPLINE` interpolation.
+//! * Not supported: a second set of texture coordinates or joints, vertex colours, cameras.
 //! * Buffers must be embedded (`data:` URI) or the GLB binary chunk. External `.bin` files and
 //!   remote URIs are rejected with a message naming the gap.
 //! * Images may be `data:` URIs or buffer views; PNG and JPEG decode through the `image` crate.
@@ -86,6 +91,8 @@ pub fn load(bytes: &[u8], desc_json: &str) -> Result<Loaded, String> {
     let has_hierarchy_anim = !file.skins.is_empty() || !file.animations.is_empty();
     // Map glTF node index -> scene mesh/node index when preserving hierarchy for skins/animations.
     let mut gltf_to_scene_node: HashMap<usize, usize> = HashMap::new();
+    // A mesh of several primitives is several scene nodes, which share its morph weights.
+    let mut primitives_of: HashMap<usize, Vec<usize>> = HashMap::new();
 
     if has_hierarchy_anim {
         // Preserve full scene graph: every visited glTF node becomes a scene node with `parent`
@@ -111,6 +118,7 @@ pub fn load(bytes: &[u8], desc_json: &str) -> Result<Loaded, String> {
                     prep.triangles += obj.1;
                     let mut mesh_json = obj.0;
                     let idx_here = prep.meshes.len();
+                    primitives_of.entry(index).or_default().push(idx_here);
                     if first_idx.is_none() {
                         first_idx = Some(idx_here);
                         mesh_json["transform"] = serde_json::json!({ "matrix": local.to_cols_array() });
@@ -244,13 +252,16 @@ pub fn load(bytes: &[u8], desc_json: &str) -> Result<Loaded, String> {
             let Some(sampler) = anim.samplers.get(ch.sampler) else { continue };
             let times = read_f32_values(&file, &buffers, sampler.input)?;
             let values = read_f32_values(&file, &buffers, sampler.output)?;
-            channels_json.push(serde_json::json!({
-                "targetNode": target_node,
-                "path": ch.target.path,
-                "interp": sampler.interpolation.as_deref().unwrap_or("LINEAR"),
-                "times": times,
-                "values": values,
-            }));
+            let targets = if ch.target.path == "weights" { primitives_of.get(&gltf_node).cloned().unwrap_or_default() } else { vec![target_node] };
+            for target in targets {
+                channels_json.push(serde_json::json!({
+                    "targetNode": target,
+                    "path": ch.target.path,
+                    "interp": sampler.interpolation.as_deref().unwrap_or("LINEAR"),
+                    "times": times,
+                    "values": values,
+                }));
+            }
         }
         if !channels_json.is_empty() {
             anims_json.push(serde_json::json!({ "name": name, "channels": channels_json }));
@@ -646,9 +657,28 @@ struct Accessor {
     count: usize,
     #[serde(rename = "type")]
     kind: String,
-    #[allow(dead_code)]
     #[serde(default)]
     normalized: bool,
+    #[serde(default)]
+    sparse: Option<Sparse>,
+}
+
+/// Elements that differ from the accessor's own, or from zero when it has no data.
+#[derive(Deserialize)]
+struct Sparse {
+    count: usize,
+    indices: SparsePart,
+    values: SparsePart,
+}
+
+#[derive(Deserialize)]
+struct SparsePart {
+    #[serde(rename = "bufferView")]
+    buffer_view: usize,
+    #[serde(default, rename = "byteOffset")]
+    byte_offset: usize,
+    #[serde(default, rename = "componentType")]
+    component_type: u32,
 }
 
 #[derive(Deserialize)]
@@ -767,6 +797,7 @@ fn base64_decode(s: &str) -> Option<Vec<u8>> {
 /// Typed read of one accessor, honouring `byteStride` (interleaved buffers are common).
 fn accessor_bytes<'a>(file: &File, buffers: &'a [Vec<u8>], index: usize) -> Result<(&'a [u8], usize, usize), String> {
     let acc = file.accessors.get(index).ok_or_else(|| format!("glTF: accessor {index} is missing"))?;
+    let (comps, comp_size) = element(acc, index)?;
     let view_index = acc.buffer_view.ok_or_else(|| format!("glTF: accessor {index} has no bufferView"))?;
     let view = file.buffer_views.get(view_index).ok_or_else(|| format!("glTF: bufferView {view_index} is missing"))?;
     let buf = buffers.get(view.buffer).ok_or_else(|| format!("glTF: buffer {} is missing", view.buffer))?;
@@ -775,6 +806,16 @@ fn accessor_bytes<'a>(file: &File, buffers: &'a [Vec<u8>], index: usize) -> Resu
     if start > end {
         return Err(format!("glTF: accessor {index} starts past its bufferView"));
     }
+    let stride = view.byte_stride.unwrap_or(comps * comp_size).max(comps * comp_size);
+    let span = acc.count.saturating_sub(1).saturating_mul(stride) + comps * comp_size;
+    if acc.count > 0 && start + span > end {
+        return Err(format!("glTF: accessor {index} needs {span} bytes but its bufferView has {}", end - start));
+    }
+    Ok((&buf[start..end], stride, comps))
+}
+
+/// Components of an element, and bytes of a component.
+fn element(acc: &Accessor, index: usize) -> Result<(usize, usize), String> {
     let comps = match acc.kind.as_str() {
         "SCALAR" => 1,
         "VEC2" => 2,
@@ -789,26 +830,62 @@ fn accessor_bytes<'a>(file: &File, buffers: &'a [Vec<u8>], index: usize) -> Resu
         5125 | 5126 => 4,
         other => return Err(format!("glTF: accessor {index} componentType {other} is not supported")),
     };
-    let stride = view.byte_stride.unwrap_or(comps * comp_size).max(comps * comp_size);
-    let span = acc.count.saturating_sub(1).saturating_mul(stride) + comps * comp_size;
-    if acc.count > 0 && start + span > end {
-        return Err(format!("glTF: accessor {index} needs {span} bytes but its bufferView has {}", end - start));
-    }
-    Ok((&buf[start..end], stride, comps))
+    Ok((comps, comp_size))
+}
+
+/// One number as `componentType` stores it. Whole numbers are shares of their largest value when
+/// `normalized`.
+fn component(b: &[u8], kind: u32, normalized: bool) -> f32 {
+    let (v, max) = match kind {
+        5120 => (b[0] as i8 as f32, 127.0),
+        5121 => (b[0] as f32, 255.0),
+        5122 => (i16::from_le_bytes([b[0], b[1]]) as f32, 32767.0),
+        5123 => (u16::from_le_bytes([b[0], b[1]]) as f32, 65535.0),
+        5125 => (u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f32, u32::MAX as f32),
+        _ => return f32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+    };
+    if normalized { (v / max).max(-1.0) } else { v }
 }
 
 fn read_f32_values(file: &File, buffers: &[Vec<u8>], index: usize) -> Result<Vec<f32>, String> {
+    read_numbers(file, buffers, index, false)
+}
+
+fn read_numbers(file: &File, buffers: &[Vec<u8>], index: usize, normalized: bool) -> Result<Vec<f32>, String> {
     let acc = file.accessors.get(index).ok_or_else(|| format!("glTF: accessor {index} is missing"))?;
-    if acc.component_type != 5126 {
-        return Err(format!("glTF: accessor {index} is not f32 (componentType {})", acc.component_type));
+    let (comps, size) = element(acc, index)?;
+    let read = |bytes: &[u8]| component(bytes, acc.component_type, acc.normalized || normalized);
+    if acc.count > 16_000_000 {
+        return Err(format!("glTF: accessor {index} is absurdly large"));
     }
-    let (bytes, stride, comps) = accessor_bytes(file, buffers, index)?;
     let mut out = Vec::with_capacity(acc.count * comps);
-    for i in 0..acc.count {
-        let at = i * stride;
-        for c in 0..comps {
-            let p = at + c * 4;
-            out.push(f32::from_le_bytes([bytes[p], bytes[p + 1], bytes[p + 2], bytes[p + 3]]));
+    if acc.buffer_view.is_some() || acc.sparse.is_none() {
+        let (bytes, stride, _) = accessor_bytes(file, buffers, index)?;
+        for i in 0..acc.count {
+            out.extend((0..comps).map(|c| read(&bytes[i * stride + c * size..])));
+        }
+    } else {
+        out.resize(acc.count * comps, 0.0);
+    }
+    if let Some(sparse) = &acc.sparse {
+        let part = |part: &SparsePart, len: usize| {
+            let view = file.buffer_views.get(part.buffer_view)?;
+            let start = view.byte_offset.checked_add(part.byte_offset)?;
+            buffers.get(view.buffer)?.get(start..start.checked_add(sparse.count.checked_mul(len)?)?)
+        };
+        let wide = match sparse.indices.component_type {
+            5121 => 1,
+            5123 => 2,
+            5125 => 4,
+            other => return Err(format!("glTF: accessor {index} has sparse indices of componentType {other}")),
+        };
+        let (at, values) = part(&sparse.indices, wide).zip(part(&sparse.values, comps * size)).ok_or_else(|| format!("glTF: accessor {index} has sparse data past its buffer"))?;
+        for (at, value) in at.chunks_exact(wide).zip(values.chunks_exact(comps * size)) {
+            let at = at.iter().rev().fold(0usize, |n, b| n << 8 | *b as usize);
+            let to = out.get_mut(at * comps..(at + 1) * comps).ok_or_else(|| format!("glTF: accessor {index} has a sparse index past its end"))?;
+            for (to, v) in to.iter_mut().zip(value.chunks_exact(size)) {
+                *to = read(v);
+            }
         }
     }
     Ok(out)
@@ -825,25 +902,6 @@ fn read_u16_vec4(file: &File, buffers: &[Vec<u8>], index: usize) -> Result<Vec<u
                 5121 => bytes[at + c] as u16,
                 5123 => u16::from_le_bytes([bytes[at + c * 2], bytes[at + c * 2 + 1]]),
                 other => return Err(format!("glTF: joints accessor {index} has componentType {other}")),
-            };
-            out.push(v);
-        }
-    }
-    Ok(out)
-}
-
-fn read_weights_vec4(file: &File, buffers: &[Vec<u8>], index: usize) -> Result<Vec<f32>, String> {
-    let acc = file.accessors.get(index).ok_or_else(|| format!("glTF: accessor {index} is missing"))?;
-    let (bytes, stride, comps) = accessor_bytes(file, buffers, index)?;
-    let mut out = Vec::with_capacity(acc.count * comps);
-    for i in 0..acc.count {
-        let at = i * stride;
-        for c in 0..comps {
-            let v = match acc.component_type {
-                5126 => f32::from_le_bytes([bytes[at + c * 4], bytes[at + c * 4 + 1], bytes[at + c * 4 + 2], bytes[at + c * 4 + 3]]),
-                5121 => bytes[at + c] as f32 / 255.0,
-                5123 => u16::from_le_bytes([bytes[at + c * 2], bytes[at + c * 2 + 1]]) as f32 / 65535.0,
-                other => return Err(format!("glTF: weights accessor {index} has componentType {other}")),
             };
             out.push(v);
         }
@@ -917,7 +975,7 @@ fn primitive_json(
         None => Vec::new(),
     };
     let weights = match prim.attributes.get("WEIGHTS_0") {
-        Some(i) => read_weights_vec4(file, buffers, *i)?,
+        Some(i) => read_numbers(file, buffers, *i, true)?,
         None => Vec::new(),
     };
     let mut morph_targets_json = Vec::new();

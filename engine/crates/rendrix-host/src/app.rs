@@ -65,8 +65,6 @@ pub struct App {
     pub(crate) file_values: HashMap<NodeId, Vec<String>>,
     /// Scene assets already loaded, by kind and id.
     pub(crate) scene_assets: HashMap<(NodeId, String), String>,
-    /// Scenes with a model animation playing.
-    pub(crate) animated_scenes: HashSet<NodeId>,
     pub(crate) transition: Option<u32>,
     /// The next commit is animated as a view transition.
     pub(crate) transition_next: bool,
@@ -99,7 +97,6 @@ impl App {
             file_inputs: Vec::new(),
             file_values: HashMap::new(),
             scene_assets: HashMap::new(),
-            animated_scenes: HashSet::new(),
             transition: None,
             transition_next: false,
             transition_ends: None,
@@ -143,7 +140,7 @@ impl App {
             timers.push(Timer { node: b.node, every, due });
         }
         self.timers = timers;
-        if !globals.iter().any(|b| b.listener.kind == "frame") && self.animated_scenes.is_empty() && self.live_scenes().is_empty() {
+        if !globals.iter().any(|b| b.listener.kind == "frame") && self.live_scenes().is_empty() {
             self.last_frame = None;
         }
         self.globals = globals;
@@ -389,7 +386,7 @@ impl App {
             next = Some(next.map_or(poll, |t| t.min(poll)));
         }
         TickInfo {
-            wants_frame: self.hears("frame") || !self.animated_scenes.is_empty() || !self.live_scenes().is_empty() || !h.window_commands.is_empty(),
+            wants_frame: self.hears("frame") || !self.live_scenes().is_empty() || !h.window_commands.is_empty(),
             next_timer_ms: next,
             pending_io: !self.images.is_empty() || h.desktop_events_queued() || h.media.is_active() || !h.signals.is_empty() || h.gpu.borrow().busy(),
         }
@@ -408,21 +405,15 @@ impl App {
     /// Announce a frame to whoever animates.
     pub fn animation_frame(&mut self) {
         let live = self.live_scenes();
-        if !self.hears("frame") && self.animated_scenes.is_empty() && live.is_empty() {
+        if !self.hears("frame") && live.is_empty() {
             self.last_frame = None;
             return;
         }
         let time = self.now_ms() / 1000.0;
         let dt = self.last_frame.map_or(0.0, |t| (time - t).clamp(0.0, 0.1));
         self.last_frame = Some(time);
-        for n in self.animated_scenes.clone() {
-            let stepped = self.host.borrow_mut().call("scene3d_step_animations", &[Val::Num(n as f64), Val::Num(dt)]);
-            if !matches!(stepped, Ok(Val::Bool(true))) && dt > 0.0 {
-                self.animated_scenes.remove(&n);
-            }
-        }
         let op = if self.engine.borrow().reduced_motion { "scene3d_step_view" } else { "scene3d_step_animations" };
-        for n in live.into_iter().filter(|n| !self.animated_scenes.contains(n)) {
+        for n in live {
             // A scene that was removed since simply has nothing to step.
             let _ = self.host.borrow_mut().call(op, &[Val::Num(n as f64), Val::Num(dt)]);
         }
@@ -688,7 +679,6 @@ impl App {
         self.animations.retain(|_, a| !gone(&a.0));
         self.popovers.retain(|n| !gone(n));
         self.modals.retain(|n| !gone(n));
-        self.animated_scenes.retain(|n| !gone(n));
         self.scene_assets.retain(|k, _| !gone(&k.0));
         self.file_inputs.retain(|f| !gone(&f.1));
     }

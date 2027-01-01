@@ -26,6 +26,7 @@ pub const STD_FILES: &[(&str, &str)] = &[
     ("db", include_str!("../std/db.kl")),
     ("ui", include_str!("../std/ui.kl")),
     ("frontend", include_str!("../std/frontend.kl")),
+    ("physics", include_str!("../std/physics.kl")),
 ];
 
 /// One user source file.
@@ -53,7 +54,7 @@ fn standard_modules(inputs: &[Input]) -> std::collections::HashSet<&str> {
                 "Conn" | "Listener" => { needed.insert("tcp"); }
                 "Db" => { needed.insert("db"); }
                 "Response" | "WebSocket" | "WebSocketServer" | "WebSocketSender" => { needed.insert("net"); }
-                "os" | "fs" | "time" | "fmt" | "json" | "tcp" | "http" | "db" | "ui" | "frontend" | "net" | "crypto" | "compress" | "wasm" | "system" | "random" => { needed.insert(name); }
+                "os" | "fs" | "time" | "fmt" | "json" | "tcp" | "http" | "db" | "ui" | "frontend" | "net" | "crypto" | "compress" | "wasm" | "system" | "random" | "physics" => { needed.insert(name); }
                 _ => {}
             }
         }
@@ -521,12 +522,16 @@ fn compile_units(path: &str, units: &[Unit], link: &Link, out: &std::path::Path)
     result
 }
 
+/// The engine's shared libraries and the packages that build them. A program links those whose
+/// modules it uses.
+pub const NATIVE_LIBRARIES: [(&str, &str); 3] = [("keel_frontend", "keel-frontend"), ("keel_native", "keel-native"), ("keel_physics", "keel-physics")];
+
 /// Links generated C or objects with the runtime and the program's own C code.
 fn link_program(inputs: &[std::path::PathBuf], link: &Link, out: &std::path::Path, size: bool) -> Result<(), String> {
     let rt = runtime_dir(size)?;
     let mut args = cflags(size);
     let mut dirs: Vec<std::path::PathBuf> = Vec::new();
-    for (lib, package) in [("keel_frontend", "keel-frontend"), ("keel_native", "keel-native")] {
+    for (lib, package) in NATIVE_LIBRARIES {
         if link.libs.iter().any(|l| l == lib) {
             dirs.push(native_library_dir(lib, package)?);
         }
@@ -534,7 +539,7 @@ fn link_program(inputs: &[std::path::PathBuf], link: &Link, out: &std::path::Pat
     dirs.dedup();
     // Windows has no rpath: the engine's DLLs have to sit beside the executable.
     if cfg!(windows) {
-        for lib in ["keel_frontend", "keel_native"] {
+        for (lib, _) in NATIVE_LIBRARIES {
             let file = library_file(lib);
             let Some(dll) = dirs.iter().map(|dir| dir.join(&file)).find(|p| link.libs.iter().any(|l| l == lib) && p.is_file()) else {
                 continue;
@@ -593,7 +598,7 @@ fn link_program(inputs: &[std::path::PathBuf], link: &Link, out: &std::path::Pat
     if cfg!(windows) {
         // self-contained executables with the same 8 MB main stack as Linux; dynamic frontend DLLs
         // cannot be statically linked into the C executable.
-        let shared = link.libs.iter().any(|lib| lib == "keel_frontend" || lib == "keel_native");
+        let shared = link.libs.iter().any(|lib| NATIVE_LIBRARIES.iter().any(|(native, _)| lib == native));
         if shared {
             args.extend(["-lws2_32", "-Wl,--stack,8388608"].iter().map(|s| s.to_string()));
         } else {
@@ -618,7 +623,7 @@ pub fn library_file(name: &str) -> String {
 }
 
 /// The directory holding one of the engine's libraries, building it there if this is a checkout.
-fn native_library_dir(name: &str, package: &str) -> Result<std::path::PathBuf, String> {
+pub fn native_library_dir(name: &str, package: &str) -> Result<std::path::PathBuf, String> {
     let lib_file = library_file(name);
     if let Some(path) = std::env::var_os("KEEL_FRONTEND_LIB_DIR") {
         return std::fs::canonicalize(&path).map_err(|e| format!("KEEL_FRONTEND_LIB_DIR: {e}"));

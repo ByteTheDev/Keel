@@ -1,5 +1,5 @@
 //! Scripted offscreen driver for native Keel applications.
-use crate::session::Session;
+use crate::session::{KeyInput, Session};
 use crate::shell::{Next, Shell};
 use crate::spec::AppSpec;
 use rendrix_gfx::{GpuContext, Renderer};
@@ -14,11 +14,18 @@ use std::time::{Duration, Instant};
 pub enum Step {
     Wait { ms: u64 },
     Click { selector: String },
+    /// Hold a key until `key_up`. `code` defaults to the key's own name.
+    KeyDown { key: String, code: Option<String> },
+    KeyUp { key: String, code: Option<String> },
     Screenshot { path: PathBuf },
     ExpectText { selector: String, contains: String },
     ExpectAttr { selector: String, name: String, equals: String },
     ExpectVisible { selector: String },
     ExpectNoErrors,
+}
+
+fn key_input(key: String, code: Option<String>) -> KeyInput {
+    KeyInput { code: code.unwrap_or_else(|| key.clone()), key, ..Default::default() }
 }
 
 pub struct HeadlessShell {
@@ -114,6 +121,10 @@ impl Shell for HeadlessShell {
                     self.session.pointer_down(x, y, 0);
                     self.session.pointer_up(x, y, 0);
                 }
+                Some(Step::KeyDown { key, code }) => {
+                    self.session.key_down(key_input(key, code));
+                }
+                Some(Step::KeyUp { key, code }) => self.session.key_up(key_input(key, code)),
                 Some(Step::Screenshot { path }) => self.screenshot(&path)?,
                 Some(Step::ExpectText { selector, contains }) => {
                     let node = self.session.query(&selector).ok_or_else(|| format!("no element matches '{selector}'"))?;

@@ -599,7 +599,7 @@ fn parse_port(s Str) i64 !Error {
   stem are an error (E505). A single file given to `keel run`/`keel build` is a one-module
   project whose module is `main`.
 * **No imports.** Other modules are referenced by path (`user.load(..)`, `user.User`);
-  the compiler finds them. Standard modules (`io fs net time json tcp http db os fmt math ui frontend crypto compress wasm system random`) are
+  the compiler finds them. Standard modules (`io fs net time json tcp http db os fmt math ui frontend crypto compress wasm system random physics`) are
   always in scope. A local variable shadows a module of the same name. A user module may not
   reuse a standard module name (E503).
 * **Visibility.** Every top-level name is public, except names starting with `_`, which are
@@ -1256,5 +1256,6 @@ fn GpuDevice.buffer(self, size i64, usage i64) GpuBuffer !Error +io
 // compress: gzip, zlib, deflate, ZIP and TAR
 // wasm: sandboxed WebAssembly modules   // system: processes, files, watching, IPC, logs,
 //                                          updates, desktop registration, machine figures
+// physics: rigid bodies, characters, contacts and rays (docs/physics.md)
 // `keel guide <module>` lists each.
 ```

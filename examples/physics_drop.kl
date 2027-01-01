@@ -1,0 +1,39 @@
+// Physics without a window: a tower of boxes, a ball that knocks it over, and someone who walks.
+// Run: keel run examples/physics_drop.kl
+fn tower(mut w physics.World, x f64, count i64) Vec<physics.Body> !Error {
+  out := Vec<physics.Body>.new()
+  for i in 0..count { out.push(w.add_dynamic(physics.cuboid(1.0, 0.6, 1.0), x, 0.3 + 0.6 * f64(i), 0.0)?) }
+  out
+}
+
+fn main() !Error {
+  w := physics.world(9.81)
+  floor := w.add_fixed(physics.cuboid(60.0, 1.0, 60.0), 0.0, -0.5, 0.0)?
+  boxes := tower(mut w, 0.0, 6)?
+  ball := w.add_dynamic(physics.ball(0.5), -8.0, 1.5, 0.0)?
+  w.set_mass(ball, 8.0)?
+  w.set_velocity(ball, 14.0, 2.0, 0.0)?
+  walker := w.add_character(0.3, 1.8, 0.0, 0.95, 6.0)?
+  w.walk(walker, 1.4, 0.0)?
+
+  for second in 0..3 {
+    for i in 0..60 { w.step(1.0 / 60.0)? }
+    p := w.position(ball)?
+    print("{second + 1} s: ball at {fmt.fixed(p.x, 1)}, {fmt.fixed(p.y, 1)}; walker at {fmt.fixed(w.position(walker)?.x, 1)}")
+  }
+  hits := 0
+  for c in w.contacts()? {
+    if c.began && c.has(ball) && !c.has(floor) { hits += 1 }
+  }
+  fallen := 0
+  for i in 0..boxes.len() {
+    if w.position(boxes[i])?.y < 0.25 + 0.6 * f64(i) { fallen += 1 }
+  }
+  print("the ball touched {hits} boxes, and {fallen} of {boxes.len()} came down")
+
+  down := physics.Vec3{x: 0.0, y: -1.0, z: 0.0}
+  match w.ray(physics.Vec3{x: 20.0, y: 10.0, z: 0.0}, down, 100.0, physics.nobody())? {
+    Some(hit) => print("straight down it is {fmt.fixed(hit.distance, 1)} to the ground")
+    None => print("no ground here")
+  }
+}

@@ -38,6 +38,10 @@ if grep -qE 'keel_(native|net|crypto|zip|wasm)_' "$work/app.c"; then
   (cd "$root/engine" && cargo rustc --release --target aarch64-linux-android -p keel-native --lib --crate-type staticlib)
   libs+=("$target/libkeel_native.a")
 fi
+if grep -q 'keel_physics_' "$work/app.c"; then
+  (cd "$root/engine" && cargo rustc --release --target aarch64-linux-android -p keel-physics --lib --crate-type staticlib)
+  libs+=("$target/libkeel_physics.a")
+fi
 
 # The application's own C files are part of it.
 own=()

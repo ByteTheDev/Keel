@@ -687,7 +687,9 @@ fn text_maybe_visible(x: f32, y: f32, w: f32, clip: [f32; 4]) -> bool {
 
 // ---- 3D HDR PBR forward + post-processing pass --------------------------------------
 
-const MAX_JOINTS: usize = 128;
+/// Joints one palette holds, the first of them the identity. A scene has as many palettes as its
+/// characters need; 16 KiB is the largest uniform binding every GPU offers.
+const MAX_JOINTS: usize = crate::models3d::MAX_SKIN_JOINTS + 1;
 const JOINT_PALETTE_BYTES: u64 = (MAX_JOINTS * 64) as u64;
 
 /// Interleaved 3D vertex: position + normal + UV + skeletal skinning joints & weights.
@@ -1238,11 +1240,13 @@ enum TdGeom {
 }
 
 /// A mesh ready to draw: pipeline, textures, geometry, mesh slot and instance range.
-type TdItem = (wgpu::RenderPipeline, wgpu::BindGroup, TdGeom, usize, u32, u32);
+type TdItem = (wgpu::RenderPipeline, wgpu::BindGroup, TdGeom, usize, u32, u32, u32);
 
 /// One mesh prepared for the 3D pass: material slot, textures and instance range.
 struct TdMeshSlot {
     slot: usize,
+    /// Byte offset of the palette with the mesh's joints.
+    joints: u32,
     geom: TdGeom,
     transparent: bool,
     /// Drawn after the snapshot of the opaque meshes, which it samples.
@@ -1738,7 +1742,7 @@ impl Renderer {
                 wgpu::BindGroupLayoutEntry {
                     binding: 10,
                     visibility: wgpu::ShaderStages::VERTEX,
-                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: NonZeroU64::new(JOINT_PALETTE_BYTES) },
+                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: true, min_binding_size: NonZeroU64::new(JOINT_PALETTE_BYTES) },
                     count: None,
                 },
                 wgpu::BindGroupLayoutEntry {
@@ -1918,7 +1922,7 @@ impl Renderer {
                 wgpu::BindGroupLayoutEntry {
                     binding: 10,
                     visibility: wgpu::ShaderStages::VERTEX,
-                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: NonZeroU64::new(JOINT_PALETTE_BYTES) },
+                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: true, min_binding_size: NonZeroU64::new(JOINT_PALETTE_BYTES) },
                     count: None,
                 },
             ],
@@ -2356,7 +2360,6 @@ impl Renderer {
         joint_buf: &wgpu::Buffer,
         frame_slot: NonZeroU64,
         mesh_slot: NonZeroU64,
-        joint_offset: u64,
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("rendrix 3d shadow bind"),
@@ -2374,7 +2377,7 @@ impl Renderer {
                     binding: 10,
                     resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                         buffer: joint_buf,
-                        offset: joint_offset,
+                        offset: 0,
                         size: NonZeroU64::new(JOINT_PALETTE_BYTES),
                     }),
                 },
@@ -2390,7 +2393,6 @@ impl Renderer {
         joint_buf: &wgpu::Buffer,
         frame_slot: NonZeroU64,
         mesh_slot: NonZeroU64,
-        joint_offset: u64,
         dir_view: &wgpu::TextureView,
         cube_view: &wgpu::TextureView,
         spot_view: &wgpu::TextureView,
@@ -2424,7 +2426,7 @@ impl Renderer {
                     binding: 10,
                     resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                         buffer: joint_buf,
-                        offset: joint_offset,
+                        offset: 0,
                         size: NonZeroU64::new(JOINT_PALETTE_BYTES),
                     }),
                 },
@@ -2569,7 +2571,7 @@ impl Renderer {
             }
             let Some(gpu) = self.resolve_gpu_mesh(m.geom) else { continue };
             let mesh_off = (m.slot as u64 * ms) as u32;
-            pass.set_bind_group(0, shadow_bind, &[frame_off, mesh_off]);
+            pass.set_bind_group(0, shadow_bind, &[frame_off, mesh_off, m.joints]);
             pass.set_vertex_buffer(0, gpu.vbuf.slice(..));
             pass.set_index_buffer(gpu.ibuf.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..gpu.count, 0, m.inst_first..m.inst_first + m.inst_count);
@@ -5060,6 +5062,15 @@ impl Renderer {
     }
 }
 
+/// Uniform blocks one after the other, each at the offset its dynamic binding needs.
+fn in_slots<T: Pod>(items: &[T], slot: u64) -> Vec<u8> {
+    let mut out = vec![0; items.len() * slot as usize];
+    for (to, item) in out.chunks_exact_mut(slot as usize).zip(items) {
+        to[..std::mem::size_of::<T>()].copy_from_slice(bytemuck::bytes_of(item));
+    }
+    out
+}
+
 impl Renderer {
     /// Composite 3D scene viewports over an already-rendered 2D frame.
     ///
@@ -5104,7 +5115,6 @@ impl Renderer {
 
         struct TdPreparedDraw {
             frame_slot: usize,
-            palette_idx: usize,
             vp: [f32; 4],
             scissor: [u32; 4],
             proj: [[f32; 4]; 4],
@@ -5143,9 +5153,8 @@ impl Renderer {
         let mut frames: Vec<FrameU> = Vec::new();
         let mut meshes: Vec<MeshU> = Vec::new();
         let mut instances: Vec<Inst3> = Vec::new();
-        let mut joint_palettes: Vec<[[[f32; 4]; 4]; MAX_JOINTS]> = Vec::new();
+        let mut joints: Vec<[[f32; 4]; 4]> = Vec::new();
         let mut prepared: Vec<TdPreparedDraw> = Vec::new();
-        let mut used_geos: Vec<u64> = Vec::new();
 
         for d in draws {
             let (rx, ry, rw, rh) = (d.rect_px[0], d.rect_px[1], d.rect_px[2], d.rect_px[3]);
@@ -5179,12 +5188,10 @@ impl Renderer {
                 continue;
             }
 
-            let palette_idx = joint_palettes.len();
-            let mut fixed_palette = [glam::Mat4::IDENTITY.to_cols_array_2d(); MAX_JOINTS];
-            for (i, m) in palette_vec.iter().take(MAX_JOINTS).enumerate() {
-                fixed_palette[i] = *m;
-            }
-            joint_palettes.push(fixed_palette);
+            // Each scene begins with a palette of its own.
+            joints.resize(joints.len().next_multiple_of(MAX_JOINTS), [[0.0; 4]; 4]);
+            let first_joint = joints.len();
+            joints.extend(palette_vec);
 
             let lighting = scene.lighting();
             let mut shadow_cascades: Vec<usize> = Vec::new();
@@ -5332,10 +5339,7 @@ impl Renderer {
                     Geometry::Torus => TdGeom::Torus,
                     Geometry::Capsule => TdGeom::Capsule,
                     Geometry::Icosphere => TdGeom::Icosphere,
-                    Geometry::Tris { geo_id, .. } => {
-                        used_geos.push(*geo_id);
-                        TdGeom::Tris(*geo_id)
-                    }
+                    Geometry::Tris { geo_id, .. } => TdGeom::Tris(*geo_id),
                 };
                 let world_mat = worlds[mi].0;
                 let (centre, radius) = mesh.world_sphere_with(world_mat, scene.time);
@@ -5353,7 +5357,7 @@ impl Renderer {
                 ];
                 let ao_em_flag = (if tex_keys[3].is_some() { 1.0 } else { 0.0 })
                     + (if tex_keys[4].is_some() { 2.0 } else { 0.0 });
-                let joint_offset = joint_offsets.get(mi).copied().unwrap_or(0) as f32;
+                let joint = joint_offsets.get(mi).map_or(0, |&o| if o == 0 { 0 } else { first_joint + o as usize });
                 let (surface, wave0, wave1) = mat.surface.pack();
                 let uni = MeshU {
                     base: mat.base_color,
@@ -5377,7 +5381,7 @@ impl Renderer {
                         if tex_keys[2].is_some() { 1.0 } else { 0.0 },
                         ao_em_flag,
                     ],
-                    trans: [mat.transmission, mat.ior, mat.thickness, joint_offset],
+                    trans: [mat.transmission, mat.ior, mat.thickness, (joint % MAX_JOINTS) as f32],
                     atten: [mat.attenuation_color[0], mat.attenuation_color[1], mat.attenuation_color[2], 0.0],
                     user_u: mat.shader_uniforms,
                     rim: [mat.rim_color[0], mat.rim_color[1], mat.rim_color[2], mat.rim_power],
@@ -5414,6 +5418,7 @@ impl Renderer {
                 let is_transmissive = mat.transmission > 0.001 || water;
                 mesh_slots.push(TdMeshSlot {
                     slot,
+                    joints: (joint / MAX_JOINTS) as u32 * JOINT_PALETTE_BYTES as u32,
                     geom,
                     transparent: mat.alpha_mode == AlphaMode::Blend && !is_transmissive,
                     transmissive: is_transmissive,
@@ -5476,7 +5481,6 @@ impl Renderer {
             }
             prepared.push(TdPreparedDraw {
                 frame_slot,
-                palette_idx,
                 vp: [cx0, cy0, vw, vh],
                 scissor: [cx0 as u32, cy0 as u32, vw as u32, vh as u32],
                 proj: proj_mat.to_cols_array_2d(),
@@ -5509,14 +5513,14 @@ impl Renderer {
         self.td_skies.retain(|id, _| store.get(*id).is_some());
         if !self.td_tris.is_empty() {
             // Keep geometry buffers referenced by any live scene in the store.
-            self.td_tris.retain(|id, _| {
-                used_geos.contains(id)
-                    || store.ids().into_iter().any(|sid| {
-                        store.get(sid).is_some_and(|s| {
-                            s.meshes.iter().any(|m| matches!(m.geometry, Geometry::Tris { geo_id, .. } if geo_id == *id))
-                        })
-                    })
-            });
+            let live: std::collections::HashSet<u64> = store
+                .ids()
+                .into_iter()
+                .filter_map(|id| store.get(id))
+                .flat_map(|s| &s.meshes)
+                .filter_map(|m| if let Geometry::Tris { geo_id, .. } = m.geometry { Some(geo_id) } else { None })
+                .collect();
+            self.td_tris.retain(|id, _| live.contains(id));
         }
         if prepared.is_empty() {
             self.last_3d_draws = 0;
@@ -5525,20 +5529,14 @@ impl Renderer {
         }
 
         // Write all frame, mesh, instance, joint palette, and post uniforms up front.
-        self.ensure_td_capacity(frames.len(), meshes.len().max(1), instances.len().max(1), joint_palettes.len().max(1));
+        self.ensure_td_capacity(frames.len(), meshes.len().max(1), instances.len().max(1), joints.len().div_ceil(MAX_JOINTS).max(1));
         self.ensure_td_post_capacity(prepared.len() * 32);
         let (fs, ms, ps) = (self.td_frame_slot(), self.td_mesh_slot(), self.td_post_slot());
         let fs_nz = NonZeroU64::new(fs).unwrap();
         let ms_nz = NonZeroU64::new(ms).unwrap();
-        for (i, f) in frames.iter().enumerate() {
-            self.queue.write_buffer(&self.td_frame_buf, i as u64 * fs, bytemuck::bytes_of(f));
-        }
-        for (i, m) in meshes.iter().enumerate() {
-            self.queue.write_buffer(&self.td_mesh_buf, i as u64 * ms, bytemuck::bytes_of(m));
-        }
-        for (i, pal) in joint_palettes.iter().enumerate() {
-            self.queue.write_buffer(&self.td_joint_buf, i as u64 * JOINT_PALETTE_BYTES, bytemuck::cast_slice(pal));
-        }
+        self.queue.write_buffer(&self.td_frame_buf, 0, &in_slots(&frames, fs));
+        self.queue.write_buffer(&self.td_mesh_buf, 0, &in_slots(&meshes, ms));
+        self.queue.write_buffer(&self.td_joint_buf, 0, bytemuck::cast_slice(&joints));
         if !instances.is_empty() {
             self.queue.write_buffer(&self.td_inst_buf, 0, bytemuck::cast_slice(&instances));
         }
@@ -5554,7 +5552,6 @@ impl Renderer {
 
         for p in prepared {
             let _ = &p.all_shadow_meshes;
-            let joint_off = p.palette_idx as u64 * JOINT_PALETTE_BYTES;
             let shadow_bind = Self::make_td_shadow_bind(
                 &self.device,
                 &self.td_shadow_layout,
@@ -5563,7 +5560,6 @@ impl Renderer {
                 &self.td_joint_buf,
                 fs_nz,
                 ms_nz,
-                joint_off,
             );
 
             // 1. Shadow passes (3-cascade CSM directional + spot perspective + 6-face point cube)
@@ -5624,7 +5620,6 @@ impl Renderer {
                     &this.td_joint_buf,
                     fs_nz,
                     ms_nz,
-                    joint_off,
                     &dir_view,
                     &cube_view,
                     &spot_view,
@@ -5650,7 +5645,7 @@ impl Renderer {
                         for (face, view) in faces.iter().enumerate() {
                             let slot = (first + mip * 6 + face) as u64;
                             self.full_screen(enc, if mip == 0 { &draw_pipe } else { &blur_pipe }, view, wgpu::LoadOp::Clear(wgpu::Color::BLACK), |pass| {
-                                pass.set_bind_group(0, &bg, &[frame_off, (slot * ms) as u32]);
+                                pass.set_bind_group(0, &bg, &[frame_off, (slot * ms) as u32, 0]);
                                 pass.set_bind_group(1, &self.td_default_mat_bind, &[]);
                             });
                         }
@@ -5679,7 +5674,7 @@ impl Renderer {
                         self.td_pipelines.get(&self.device, hdr_format, hdr_samples, layer, pm.cull)
                     };
                     let mat_bg = self.material_bind(pm.tex_keys);
-                    items.push((pipe, mat_bg, pm.geom, pm.slot, pm.inst_first, pm.inst_count));
+                    items.push((pipe, mat_bg, pm.geom, pm.slot, pm.joints, pm.inst_first, pm.inst_count));
                 }
                 items
             };
@@ -5708,7 +5703,7 @@ impl Renderer {
                 let pipe = self.td_pipelines.fx(&self.device, "fs_sky_soft", hdr_format, 1);
                 let bg = bind(self, &env_cube_view, &self.td_black_view, &depth_1x_view);
                 self.full_screen(enc, &pipe, view, wgpu::LoadOp::Clear(wgpu::Color::BLACK), |pass| {
-                    pass.set_bind_group(0, &bg, &[frame_off, 0]);
+                    pass.set_bind_group(0, &bg, &[frame_off, 0, 0]);
                     pass.set_bind_group(1, &self.td_default_mat_bind, &[]);
                 });
             }
@@ -5822,7 +5817,7 @@ impl Renderer {
                 count(self.draw_td_items(&mut pass, &opaque_draws, &first_bind, first_off, ms));
                 if let Some(sp) = &sky_pipe {
                     pass.set_pipeline(sp);
-                    pass.set_bind_group(0, &first_bind, &[first_off, 0]);
+                    pass.set_bind_group(0, &first_bind, &[first_off, 0, 0]);
                     pass.set_bind_group(1, &self.td_default_mat_bind, &[]);
                     pass.draw(0..3, 0..1);
                 }
@@ -5913,11 +5908,11 @@ impl Renderer {
                 let march_bind = bind(self, &env_cube_view, &self.td_black_view, &all_depth_view);
                 let apply_bind = bind(self, &env_cube_view, &volume_view, &all_depth_view);
                 self.full_screen(enc, &march, &volume_view, wgpu::LoadOp::Clear(wgpu::Color::BLACK), |pass| {
-                    pass.set_bind_group(0, &march_bind, &[frame_off, 0]);
+                    pass.set_bind_group(0, &march_bind, &[frame_off, 0, 0]);
                     pass.set_bind_group(1, &self.td_default_mat_bind, &[]);
                 });
                 self.full_screen(enc, &apply, &scene_resolve, wgpu::LoadOp::Load, |pass| {
-                    pass.set_bind_group(0, &apply_bind, &[frame_off, 0]);
+                    pass.set_bind_group(0, &apply_bind, &[frame_off, 0, 0]);
                     pass.set_bind_group(1, &self.td_default_mat_bind, &[]);
                 });
             }
@@ -6108,10 +6103,10 @@ impl Renderer {
     /// Draw prepared meshes; returns the numbers of draw calls and instances.
     fn draw_td_items(&self, pass: &mut wgpu::RenderPass<'_>, items: &[TdItem], bind: &wgpu::BindGroup, frame_off: u32, ms: u64) -> (usize, usize) {
         let mut total = (0, 0);
-        for (pipe, mat_bg, geom, slot, inst_first, inst_count) in items {
+        for (pipe, mat_bg, geom, slot, joints, inst_first, inst_count) in items {
             let Some(gpu) = self.resolve_gpu_mesh(*geom) else { continue };
             pass.set_pipeline(pipe);
-            pass.set_bind_group(0, bind, &[frame_off, (*slot as u64 * ms) as u32]);
+            pass.set_bind_group(0, bind, &[frame_off, (*slot as u64 * ms) as u32, *joints]);
             pass.set_bind_group(1, mat_bg, &[]);
             pass.set_vertex_buffer(0, gpu.vbuf.slice(..));
             pass.set_index_buffer(gpu.ibuf.slice(..), wgpu::IndexFormat::Uint32);
@@ -6127,7 +6122,7 @@ impl Renderer {
         pass.set_bind_group(1, &self.td_default_mat_bind, &[]);
         let mut total = (0, 0);
         for (slot, count) in emitters {
-            pass.set_bind_group(0, bind, &[frame_off, (*slot as u64 * ms) as u32]);
+            pass.set_bind_group(0, bind, &[frame_off, (*slot as u64 * ms) as u32, 0]);
             pass.draw(0..6, 0..*count);
             total = (total.0 + 1, total.1 + *count as usize);
         }

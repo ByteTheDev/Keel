@@ -9,6 +9,7 @@ pub mod effects;
 pub mod geometry3d;
 pub mod gltf;
 pub mod hdri;
+pub mod models3d;
 pub mod renderer;
 pub mod scene3d;
 pub mod scene3d_fx;

@@ -358,34 +358,78 @@ pub(crate) fn run(host: &Host, op: &str, args: &[Val]) -> Result<Val, String> {
             engine.doc.dirty.paint = true;
             Ok(Val::Str(json))
         }
-        "scene3d_append_gltf" => {
+        // A model the scene's description has: source, name, transform.
+        "scene3d_add_model" => {
             let n = node(args, 0)?;
-            let src = str_of(args, 1);
-            let tr_json = args.get(2).and_then(|v| v.as_str()).unwrap_or("");
-            let bytes = load_gltf_bytes(host, n, &src)?;
-            let loaded = rendrix_gfx::gltf::load(&bytes, "{}")?;
-            let root_mat = if tr_json.trim().is_empty() || tr_json.trim() == "{}" {
-                None
-            } else {
-                let v: serde_json::Value = serde_json::from_str(tr_json).map_err(|e| format!("transform: {e}"))?;
-                let pos = json_vec3(v.get("pos"), [0.0; 3]);
-                let rot = json_vec3(v.get("rotEulerDeg").or_else(|| v.get("rot")), [0.0; 3]);
-                let scl = match v.get("scale") {
-                    Some(serde_json::Value::Number(n)) => {
-                        let s = n.as_f64().unwrap_or(1.0) as f32;
-                        [s, s, s]
-                    }
-                    other => json_vec3(other, [1.0; 3]),
-                };
-                Some(rendrix_gfx::scene3d::mat4_from_trs(pos, rot, scl))
-            };
+            let (src, name) = (str_of(args, 1), str_of(args, 2));
+            let place = transform_of(args.get(3).and_then(|v| v.as_str()).unwrap_or(""))?;
+            Ok(Val::Num(add_model(host, n, &src, &name, place, true)? as f64))
+        }
+        // The `index`th model of the description: transform, or visibility.
+        "scene3d_set_model" => {
+            let n = node(args, 0)?;
+            let index = num_arg(args, 1)? as usize;
             let mut engine = host.engine.borrow_mut();
-            let indices = engine.scenes_mut().append_gltf(n as u64, loaded, root_mat)?;
+            let root = engine.display_list().scenes.as_ref().and_then(|s| s.get(n as u64)).and_then(|s| s.models.get(index)).map(|m| m.root).ok_or("the scene has no such model")?;
+            match args.get(2) {
+                Some(Val::Bool(visible)) => engine.scenes_mut().set_mesh_visible(n as u64, root, *visible)?,
+                other => engine.scenes_mut().set_mesh_transform(n as u64, root, other.and_then(|v| v.as_str()).unwrap_or("{}"))?,
+            }
             engine.doc.dirty.paint = true;
-            Ok(Val::Str(serde_json::to_string(&indices).unwrap_or_else(|_| "[]".into())))
+            Ok(Val::Null)
+        }
+        // The `index`th model of the description: clip ("" stops), loop, speed, fade.
+        "scene3d_play_model" => {
+            let n = node(args, 0)?;
+            let index = num_arg(args, 1)? as usize;
+            let (clip, looping) = (str_of(args, 2), args.get(3).map(|v| v.as_bool()).unwrap_or(true));
+            let (speed, fade) = (num_arg(args, 4)? as f32, num_arg(args, 5)? as f32);
+            let mut engine = host.engine.borrow_mut();
+            let (id, clip) = {
+                let model = engine.display_list().scenes.as_ref().and_then(|s| s.get(n as u64)).and_then(|s| s.models.get(index)).ok_or("the scene has no such model")?;
+                (model.id, if clip.is_empty() { None } else { Some(model.clip(&clip)?) })
+            };
+            engine.scenes_mut().with_player(n as u64, id, |p, _| {
+                match clip {
+                    Some(clip) => p.play(clip, looping, speed, fade),
+                    None => p.stop(fade),
+                }
+                Ok(())
+            })?;
+            engine.doc.dirty.paint = true;
+            Ok(Val::Null)
         }
         _ => Err(format!("unknown native operation '{op}'")),
     }
+}
+
+/// Import a file unless the scene has it already, and add a copy of it.
+pub fn add_model(host: &Host, n: u32, src: &str, name: &str, place: Transform, declared: bool) -> Result<u32, String> {
+    let known = host.engine.borrow().display_list().scenes.as_ref().is_some_and(|s| s.has_template(n as u64, src));
+    let loaded = if known { None } else { Some(rendrix_gfx::gltf::load(&load_gltf_bytes(host, n, src)?, "{}")?) };
+    let mut engine = host.engine.borrow_mut();
+    let scenes = engine.scenes_mut();
+    if scenes.get(n as u64).is_none() {
+        return Err("the element has no scene to add a model to".into());
+    }
+    if let Some(loaded) = loaded {
+        scenes.add_template(n as u64, src, loaded)?;
+    }
+    let id = scenes.add_model(n as u64, src, Some(name).filter(|n| !n.is_empty()), rendrix_gfx::scene3d::mat4_from_trs(place.0, place.1, place.2), declared)?;
+    engine.doc.dirty.paint = true;
+    Ok(id)
+}
+
+/// Position, rotation in degrees around x, y and z, and scale.
+pub type Transform = ([f32; 3], [f32; 3], [f32; 3]);
+
+fn transform_of(json: &str) -> Result<Transform, String> {
+    let v: serde_json::Value = if json.trim().is_empty() { serde_json::Value::Null } else { serde_json::from_str(json).map_err(|e| format!("transform: {e}"))? };
+    let scale = match v.get("scale") {
+        Some(serde_json::Value::Number(n)) => [n.as_f64().unwrap_or(1.0) as f32; 3],
+        other => json_vec3(other, [1.0; 3]),
+    };
+    Ok((json_vec3(v.get("pos"), [0.0; 3]), json_vec3(v.get("rotEulerDeg").or_else(|| v.get("rot")), [0.0; 3]), scale))
 }
 
 fn json_vec3(v: Option<&serde_json::Value>, def: [f32; 3]) -> [f32; 3] {

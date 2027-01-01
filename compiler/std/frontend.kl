@@ -74,6 +74,33 @@ extern "c:keel_frontend" fn keel_ui_scene_visible(selector Str, index i64, visib
 extern "c:keel_frontend" fn keel_ui_scene_gltf(selector Str, source Str) i64 +io
 extern "c:keel_frontend" fn keel_ui_scene_play(selector Str, animation i64) i64 +io
 extern "c:keel_frontend" fn keel_ui_scene_stop(selector Str) i64 +io
+extern "c:keel_frontend" fn keel_ui_scene_play_clip(selector Str, clip Str, looping bool, speed f64) i64 +io
+extern "c:keel_frontend" fn keel_ui_scene_find(selector Str, name Str) i64 +io
+extern "c:keel_frontend" fn keel_ui_scene_parent(selector Str, mesh i64, parent i64) i64 +io
+extern "c:keel_frontend" fn keel_ui_scene_remove(selector Str, mesh i64) i64 +io
+extern "c:keel_frontend" fn keel_ui_scene_morph(selector Str, mesh i64, weights []f64, len i64) i64 +io
+extern "c:keel_frontend" fn keel_ui_scene_poses(selector Str, meshes []i64, count i64, poses []f64, len i64) i64 +io
+extern "c:keel_frontend" fn keel_ui_scene_copies(selector Str, mesh i64, poses []f64, len i64) i64 +io
+extern "c:keel_frontend" fn keel_ui_scene_copy_add(selector Str, mesh i64, x f64, y f64, z f64, sx f64, sy f64, sz f64) i64 +io
+extern "c:keel_frontend" fn keel_ui_scene_copy_remove(selector Str, mesh i64, copy i64) i64 +io
+extern "c:keel_frontend" fn keel_ui_scene_copy_count(selector Str, mesh i64) i64 +io
+extern "c:keel_frontend" fn keel_ui_scene_look(selector Str, px f64, py f64, pz f64, lx f64, ly f64, lz f64) i64 +io
+extern "c:keel_frontend" fn keel_ui_scene_world(selector Str, mesh i64, mut out []f64, len i64) i64 +io
+extern "c:keel_frontend" fn keel_ui_clip_count(selector Str, model i64) i64 +io
+extern "c:keel_frontend" fn keel_ui_clip_name(selector Str, model i64, index i64) Str +io
+extern "c:keel_frontend" fn keel_ui_clip_duration(selector Str, model i64, index i64) f64 +io
+extern "c:keel_frontend" fn keel_ui_model_add(selector Str, source Str, name Str, x f64, y f64, z f64, turn f64, scale f64) i64 +io
+extern "c:keel_frontend" fn keel_ui_model_find(selector Str, name Str, index i64) i64 +io
+extern "c:keel_frontend" fn keel_ui_model_count(selector Str) i64 +io
+extern "c:keel_frontend" fn keel_ui_model_remove(selector Str, model i64) i64 +io
+extern "c:keel_frontend" fn keel_ui_model_node(selector Str, model i64, name Str) i64 +io
+extern "c:keel_frontend" fn keel_ui_model_play(selector Str, model i64, clip Str, looping bool, speed f64, fade f64) i64 +io
+extern "c:keel_frontend" fn keel_ui_model_set(selector Str, model i64, what i64, value f64) i64 +io
+extern "c:keel_frontend" fn keel_ui_model_animator(selector Str, model i64, animator i64, fade f64) i64 +io
+extern "c:keel_frontend" fn keel_ui_model_param(selector Str, model i64, name Str, value f64) i64 +io
+extern "c:keel_frontend" fn keel_ui_model_text(selector Str, model i64, what i64) Str +io
+extern "c:keel_frontend" fn keel_ui_model_num(selector Str, model i64, what i64) f64 +io
+extern "c:keel_frontend" fn keel_ui_model_morph(selector Str, model i64, node Str, weights []f64, len i64) i64 +io
 extern "c:keel_frontend" fn keel_ui_error_count() i64 +io
 extern "c:keel_frontend" fn keel_ui_error_at(index i64) Str +io
 extern "c:keel_frontend" fn keel_ui_stat(path Str) i64 +io
@@ -124,6 +151,7 @@ resource Geometry drop keel_ui_release
 resource Light drop keel_ui_release
 resource Scene drop keel_ui_release
 resource Mesh drop keel_ui_release
+resource Animator drop keel_ui_release
 resource Spec drop keel_ui_release
 resource Tray drop keel_ui_release
 resource Submenu drop keel_ui_release
@@ -759,6 +787,9 @@ fn Mesh.orbit(mut self, degrees f64, x f64, y f64, z f64) {
 }
 // Shift the motion in time, so that meshes do not move in step.
 fn Mesh.phase(mut self, v f64) { _set(self._id(), "motion", "phase", v) }
+// Hang this mesh on another mesh or model of the scene, by name: it moves with it, and its place
+// is relative to it. Every mesh may hang on one other.
+fn Mesh.inside(mut self, parent Str) { _set_str(self._id(), "", "parentName", parent) }
 fn Scene.add(mut self, m Mesh) { _must(keel_ui_spec_child(self._id(), "meshes", "[]", m._id())) }
 
 // The sky. Call `environment` first with "atmosphere", "cloudy", "goldenhour", "aurora" or
@@ -926,6 +957,88 @@ fn Node.child(mut self, own child Node) { _must(keel_ui_node_child(self._id(), c
 fn Node.text_child(mut self, value Str) { self.child(text(value)) }
 fn Node.shader(mut self, s Shader) { _must(keel_ui_node_shader(self._id(), s._id())) }
 fn Node.drawing(mut self, c Canvas2d) { _must(keel_ui_node_drawing(self._id(), c._id())) }
+// A glTF or GLB file standing in the scene, `turn` degrees around the vertical. `clip` plays over
+// and over ("" for none); changing it in the next view crossfades. A scene may hold any number of
+// models and copies of the same file. `window.model(selector, name)` reaches it while it runs.
+fn Scene.model(mut self, name Str, source Str, x f64, y f64, z f64, turn f64, scale f64, clip Str) {
+  m := keel_ui_spec()
+  _set_str(m, "", "name", name)
+  _set_str(m, "", "src", source)
+  _set_str(m, "", "play", clip)
+  _set_vec(m, "transform", "pos", [x, y, z])
+  _set_vec(m, "transform", "rotEulerDeg", [0.0, turn, 0.0])
+  _set(m, "transform", "scale", scale)
+  _add(self._id(), "models", m)
+}
+
+// ---------- Animators ----------
+
+// States that each play a clip of a model, and rules that say when to go from one to another.
+// The engine follows them every frame; the program only sets the numbers the rules look at:
+//
+//   moves := frontend.animator()
+//   moves.state("idle", "Idle")
+//   moves.gait("walk", "Walk", "speed", 1.6)
+//   moves.when("idle", "walk", "speed", ">", 0.1, 0.2)
+//   moves.when("walk", "idle", "speed", "<=", 0.1, 0.25)
+//   hero.animate(moves, 0.0)?
+//   hero.set("speed", 1.2)?
+extern "c:keel_frontend" fn keel_ui_adopt_animator(id i64) Animator
+extern "c:keel_frontend" fn keel_ui_spec_last(id i64, path Str, key Str, child i64) i64
+fn animator() Animator { keel_ui_adopt_animator(keel_ui_spec()) }
+fn _state(name Str, clip Str, looping bool) i64 {
+  s := keel_ui_spec()
+  _set_str(s, "", "name", name)
+  _set_str(s, "", "clip", clip)
+  _must(keel_ui_spec_bool(s, "", "loop", looping))
+  s
+}
+// A state whose clip repeats. The first state added is the one it starts in.
+fn Animator.state(mut self, name Str, clip Str) { _add(self._id(), "states", _state(name, clip, true)) }
+// A state whose clip plays once and then holds its last pose, such as a jump or a wave.
+fn Animator.once(mut self, name Str, clip Str) { _add(self._id(), "states", _state(name, clip, false)) }
+// A step that follows the ground: the clip plays at its own speed when `param` is `pace`, and
+// faster or slower in proportion. Going from one gait to another keeps the feet in step.
+fn Animator.gait(mut self, name Str, clip Str, param Str, pace f64) {
+  s := _state(name, clip, true)
+  _set_str(s, "", "gait", param)
+  _set(s, "", "unit", pace)
+  _add(self._id(), "states", s)
+}
+fn _rule(from Str, to Str, fade f64) i64 {
+  r := keel_ui_spec()
+  _set_str(r, "", "from", from)
+  _set_str(r, "", "to", to)
+  _set(r, "", "fade", fade)
+  r
+}
+fn _condition(param Str, op Str, value f64) i64 {
+  c := keel_ui_spec()
+  _set_str(c, "", "param", param)
+  _set_str(c, "", "op", op)
+  _set(c, "", "value", value)
+  c
+}
+// Go from one state ("*" for any) to another while `param` compares to `value`, fading for `fade`
+// seconds. `op` is <, <=, ==, !=, >= or >. Rules are tried in the order they were added.
+fn Animator.when(mut self, from Str, to Str, param Str, op Str, value f64, fade f64) {
+  r := _rule(from, to, fade)
+  _add(r, "when", _condition(param, op, value))
+  _add(self._id(), "rules", r)
+}
+// Go on when the clip of a `once` state ends; the fade is over just as it does.
+fn Animator.after(mut self, from Str, to Str, fade f64) {
+  r := _rule(from, to, fade)
+  _must(keel_ui_spec_bool(r, "", "atEnd", true))
+  _add(self._id(), "rules", r)
+}
+// One more condition for the rule added last: all of them have to hold.
+fn Animator.and_when(mut self, param Str, op Str, value f64) {
+  c := _condition(param, op, value)
+  _must(keel_ui_spec_last(self._id(), "rules", "when", c))
+  keel_ui_release(c)
+}
+
 fn Node.scene(mut self, s Scene) { _must(keel_ui_node_scene(self._id(), s._id())) }
 // A scene kept as JSON data (a file or a server response).
 fn Node.scene_json(mut self, source Str) { _must(keel_ui_node_scene_json(self._id(), source)) }
@@ -973,6 +1086,139 @@ fn Window.set_mesh_visible(self, selector Str, mesh i64, visible bool) !Error +i
 fn Window.load_gltf(self, selector Str, source Str) !Error +io { _ok(keel_ui_scene_gltf(selector, source))? }
 fn Window.play_animation(self, selector Str, animation i64) !Error +io { _ok(keel_ui_scene_play(selector, animation))? }
 fn Window.stop_animation(self, selector Str) !Error +io { _ok(keel_ui_scene_stop(selector))? }
+
+// The calls below change a running scene without a new view, so they are fit for every frame.
+// Meshes go by number: what `add_mesh`, `add_shape`, `mesh_index` and `Model.node` return.
+// A number stays the same until its mesh is removed.
+fn Window.mesh_index(self, selector Str, name Str) i64 !Error +io { _handle(keel_ui_scene_find(selector, name))? }
+fn Window.move_camera(self, selector Str, x f64, y f64, z f64, look_x f64, look_y f64, look_z f64) !Error +io {
+  _ok(keel_ui_scene_look(selector, x, y, z, look_x, look_y, look_z))?
+}
+// Hang a mesh on another: it moves with it, and its place is now relative to it. -1 lets go.
+fn Window.set_mesh_parent(self, selector Str, mesh i64, parent i64) !Error +io { _ok(keel_ui_scene_parent(selector, mesh, parent))? }
+// Take away a mesh that was added live, with what hangs on it.
+fn Window.remove_mesh(self, selector Str, mesh i64) !Error +io { _ok(keel_ui_scene_remove(selector, mesh))? }
+// Blend a mesh towards its morph targets: one weight for each.
+fn Window.set_morph(self, selector Str, mesh i64, weights []f64) !Error +io { _ok(keel_ui_scene_morph(selector, mesh, weights, weights.len()))? }
+// Place many meshes at once. Each takes seven numbers of `poses`: x, y, z and a rotation as a
+// quaternion x, y, z, w. This is what `physics.World.moved` gives.
+fn Window.set_poses(self, selector Str, meshes []i64, poses []f64) !Error +io {
+  _ok(keel_ui_scene_poses(selector, meshes, meshes.len(), poses, poses.len()))?
+}
+// Where a mesh is in the world now, in the same seven numbers, with its parents and clips applied.
+fn Window.world_pose(self, selector Str, mesh i64) Vec<f64> !Error +io {
+  out := [0.0; 7]
+  _ok(keel_ui_scene_world(selector, mesh, mut out, out.len()))?
+  out
+}
+// Copies of one mesh, drawn in one call. The mesh itself is copy 0.
+fn Window.copies(self, selector Str, mesh i64) i64 !Error +io { _handle(keel_ui_scene_copy_count(selector, mesh))? }
+fn Window.add_copy(self, selector Str, mesh i64, x f64, y f64, z f64, sx f64, sy f64, sz f64) i64 !Error +io {
+  _handle(keel_ui_scene_copy_add(selector, mesh, x, y, z, sx, sy, sz))?
+}
+// The copies after the removed one move down by one.
+fn Window.remove_copy(self, selector Str, mesh i64, copy i64) !Error +io { _ok(keel_ui_scene_copy_remove(selector, mesh, copy))? }
+// Place all the copies, seven numbers each as in `set_poses`. There are then as many copies as poses.
+fn Window.set_copies(self, selector Str, mesh i64, poses []f64) !Error +io {
+  _ok(keel_ui_scene_copies(selector, mesh, poses, poses.len()))?
+}
+
+// ---------- Models and their animation ----------
+
+// An animation a file has; `duration` is in seconds.
+struct Clip { name Str, duration f64 }
+
+fn _clips(selector Str, model i64) Vec<Clip> !Error +io {
+  out := Vec<Clip>.new()
+  for i in 0.._handle(keel_ui_clip_count(selector, model))? {
+    out.push(Clip{name: keel_ui_clip_name(selector, model, i), duration: keel_ui_clip_duration(selector, model, i)})
+  }
+  out
+}
+// The scene's own clips, those of `load_gltf`. A model has its own: `Model.clips`.
+fn Window.animations(self, selector Str) Vec<Clip> !Error +io { _clips(selector, 0)? }
+// Play one of them by name. `speed` 1 is as saved, and below 0 runs backwards.
+fn Window.play_clip(self, selector Str, clip Str, looping bool, speed f64) !Error +io {
+  _ok(keel_ui_scene_play_clip(selector, clip, looping, speed))?
+}
+
+// One copy of a glTF or GLB file in a scene, with an animation of its own. This is a plain value
+// that names the copy; its calls fail once the copy or the scene is gone.
+struct Model { _view Str, _id i64 }
+
+// What a model is playing. `weight` is how far the clip has faded in, 0 to 1.
+struct Playing { clip Str, time f64, duration f64, weight f64, ended bool }
+
+// Add a file to a running scene, next to what is there, `turn` degrees around the vertical. The
+// file is read once, however many copies there are. `name` may be "".
+fn Window.add_model(self, selector Str, source Str, name Str, x f64, y f64, z f64, turn f64, scale f64) Model !Error +io {
+  id := _handle(keel_ui_model_add(selector, source, name, x, y, z, turn, scale))?
+  Model{_view: selector.copy(), _id: id}
+}
+fn Window.model(self, selector Str, name Str) Model !Error +io {
+  if name == "" { return Err(Other("a model is looked up by its name; see Window.models")) }
+  id := _handle(keel_ui_model_find(selector, name, 0))?
+  Model{_view: selector.copy(), _id: id}
+}
+// All of them. After `load_gltf` the whole scene is one model.
+fn Window.models(self, selector Str) Vec<Model> !Error +io {
+  out := Vec<Model>.new()
+  for i in 0.._handle(keel_ui_model_count(selector))? {
+    id := _handle(keel_ui_model_find(selector, "", i))?
+    out.push(Model{_view: selector.copy(), _id: id})
+  }
+  out
+}
+fn Model.name(self) Str +io { keel_ui_model_text(self._view, self._id, 2) }
+// The mesh number of the whole model, for `set_poses`, `set_mesh_parent` and the like.
+fn Model.root(self) i64 !Error +io { _handle(keel_ui_model_node(self._view, self._id, ""))? }
+// The mesh number of a node of the file, such as a hand to hang something on.
+fn Model.node(self, name Str) i64 !Error +io {
+  if name == "" { return Err(Other("a node is looked up by its name; see Model.root")) }
+  _handle(keel_ui_model_node(self._view, self._id, name))?
+}
+// Move the model, `turn` degrees around the vertical. Its size stays.
+fn Model.place(self, x f64, y f64, z f64, turn f64) !Error +io {
+  half := turn * 3.141592653589793 / 360.0
+  _ok(keel_ui_scene_poses(self._view, [self.root()?], 1, [x, y, z, 0.0, math.sin(half), 0.0, math.cos(half)], 7))?
+}
+fn Model.show(self, visible bool) !Error +io { _ok(keel_ui_scene_visible(self._view, self.root()?, visible))? }
+// Take the model away, with what hangs on it. Only a model added live can go.
+fn Model.remove(self) !Error +io { _ok(keel_ui_model_remove(self._view, self._id))? }
+fn Model.clips(self) Vec<Clip> !Error +io { _clips(self._view, self._id)? }
+// Crossfade to a clip that repeats. `fade` is in seconds; 0 switches at once.
+fn Model.play(self, clip Str, fade f64) !Error +io { self.play_with(clip, true, 1.0, fade)? }
+// Crossfade to a clip that plays once and holds its last pose.
+fn Model.play_once(self, clip Str, fade f64) !Error +io { self.play_with(clip, false, 1.0, fade)? }
+// A `speed` below 0 plays backwards.
+fn Model.play_with(self, clip Str, looping bool, speed f64, fade f64) !Error +io {
+  if clip == "" { return Err(Other("play needs the name of a clip; see Model.stop")) }
+  _ok(keel_ui_model_play(self._view, self._id, clip, looping, speed, fade))?
+}
+// Fade back to the pose the file was saved in.
+fn Model.stop(self, fade f64) !Error +io { _ok(keel_ui_model_play(self._view, self._id, "", true, 1.0, fade))? }
+// How fast all the model's animation runs: 1 is normal, 0 holds still.
+fn Model.speed(self, value f64) !Error +io { _ok(keel_ui_model_set(self._view, self._id, 0, value))? }
+// Go to a moment of the clip that is playing, in seconds.
+fn Model.seek(self, time f64) !Error +io { _ok(keel_ui_model_set(self._view, self._id, 1, time))? }
+// The clip that is playing or fading in; its name is "" when there is none.
+fn Model.animation(self) Playing !Error +io {
+  _handle(keel_ui_clip_count(self._view, self._id))?
+  Playing{
+    clip: keel_ui_model_text(self._view, self._id, 1), time: keel_ui_model_num(self._view, self._id, 0),
+    duration: keel_ui_model_num(self._view, self._id, 1), weight: keel_ui_model_num(self._view, self._id, 2),
+    ended: keel_ui_model_num(self._view, self._id, 3) != 0.0,
+  }
+}
+// Blend towards the morph targets of the node called `node`, or of every node that has some for "".
+// A clip that moves the same targets takes over while it plays.
+fn Model.morph(self, node Str, weights []f64) !Error +io { _ok(keel_ui_model_morph(self._view, self._id, node, weights, weights.len()))? }
+// Let an animator choose the clips from now on, fading into its first state. `play` and `stop` end it.
+fn Model.animate(self, moves Animator, fade f64) !Error +io { _ok(keel_ui_model_animator(self._view, self._id, moves._id(), fade))? }
+// Set a number the animator's rules and gaits look at. They all start at 0.
+fn Model.set(self, param Str, value f64) !Error +io { _ok(keel_ui_model_param(self._view, self._id, param, value))? }
+// The state the animator is in, or "" without one.
+fn Model.state(self) Str +io { keel_ui_model_text(self._view, self._id, 0) }
 
 // Problems the engine reported: bad shaders, scenes, styles or operations.
 fn Window.errors(self) Vec<Str> +io {
@@ -1167,6 +1413,8 @@ extern "c:keel_frontend" fn keel_ui_id_scene(h Scene) i64
 fn Scene._id(self) i64 { keel_ui_id_scene(self) }
 extern "c:keel_frontend" fn keel_ui_id_mesh(h Mesh) i64
 fn Mesh._id(self) i64 { keel_ui_id_mesh(self) }
+extern "c:keel_frontend" fn keel_ui_id_animator(h Animator) i64
+fn Animator._id(self) i64 { keel_ui_id_animator(self) }
 extern "c:keel_frontend" fn keel_ui_id_spec(h Spec) i64
 fn Spec._id(self) i64 { keel_ui_id_spec(self) }
 extern "c:keel_frontend" fn keel_ui_id_tray(h Tray) i64

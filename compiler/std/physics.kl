@@ -1,0 +1,238 @@
+// Rigid bodies, characters, contacts and rays in three dimensions. Nothing here draws or needs a
+// window: a server can run a world as well as a game can. Only programs that use it link it.
+//
+//   world := physics.world(9.81)
+//   world.add_fixed(physics.cuboid(20.0, 1.0, 20.0), 0.0, -0.5, 0.0)?
+//   ball := world.add_dynamic(physics.ball(0.5), 0.0, 5.0, 0.0)?
+//   world.step(1.0 / 60.0)?
+//   print(world.position(ball)?.y)
+//
+// Units are metres, kilograms and seconds, angles are degrees, and y points up. Time passes in
+// steps of 1/60 second however long the frames are, so the same calls give the same motion.
+
+extern "c:keel_physics" fn keel_physics_error() Str
+extern "c:keel_physics" fn keel_physics_world(gravity f64) i64
+extern "c:keel_physics" fn keel_physics_drop(world i64)
+extern "c:keel_physics" fn keel_physics_add(world i64, body i64, kind i64, shape i64, size []f64, size_len i64, index []i64, index_len i64, x f64, y f64, z f64) i64
+extern "c:keel_physics" fn keel_physics_character(world i64, radius f64, height f64, x f64, y f64, z f64) i64
+extern "c:keel_physics" fn keel_physics_remove(world i64, body i64) i64
+extern "c:keel_physics" fn keel_physics_set(world i64, body i64, what i64, x f64, y f64, z f64) i64
+extern "c:keel_physics" fn keel_physics_get(world i64, body i64, what i64, mut out []f64, len i64) i64
+extern "c:keel_physics" fn keel_physics_has(world i64, body i64) i64
+extern "c:keel_physics" fn keel_physics_step(world i64, dt f64) i64
+extern "c:keel_physics" fn keel_physics_follow(world i64, body i64, node i64, x f64, y f64, z f64) i64
+extern "c:keel_physics" fn keel_physics_moved(world i64) i64
+extern "c:keel_physics" fn keel_physics_take(world i64, mut nodes []i64, count i64, mut poses []f64, len i64) i64
+extern "c:keel_physics" fn keel_physics_contact(world i64, mut out []i64, len i64) i64
+extern "c:keel_physics" fn keel_physics_cast(world i64, radius f64, ray []f64, ray_len i64, ignore i64, mut out []f64, len i64) i64
+
+resource World drop keel_physics_drop
+
+extern "c:keel_physics" fn keel_physics_adopt(id i64) World
+extern "c:keel_physics" fn keel_physics_id(h World) i64
+fn World._id(self) i64 { keel_physics_id(self) }
+
+fn _ok(n i64) !Error {
+  if n < 0 { return Err(Invalid(keel_physics_error())) }
+}
+fn _count(n i64) i64 !Error {
+  if n < 0 { return Err(Invalid(keel_physics_error())) }
+  n
+}
+
+// Names a body of a world. A plain value: it goes on existing when the body is removed, but the
+// calls that take it then fail.
+struct Body { _id i64 }
+
+// No body at all, for `ray` and `sweep`.
+fn nobody() Body { Body{_id: 0} }
+fn Body.is(self, other Body) bool { self._id == other._id }
+
+// A position, direction or velocity.
+struct Vec3 { x f64, y f64, z f64 }
+
+// The length along the ground, without going up or down.
+fn Vec3.level(self) f64 { math.sqrt(self.x * self.x + self.z * self.z) }
+fn Vec3.length(self) f64 { math.sqrt(self.x * self.x + self.y * self.y + self.z * self.z) }
+
+// ---------- Shapes ----------
+
+// What a body is made of, around its middle. Sizes are from side to side.
+struct Shape { _kind i64, _size Vec<f64>, _index Vec<i64> }
+
+fn _shape(kind i64, size Vec<f64>) Shape { Shape{_kind: kind, _size: size.copy(), _index: Vec<i64>.new()} }
+fn cuboid(width f64, height f64, depth f64) Shape { _shape(0, [width, height, depth]) }
+fn ball(radius f64) Shape { _shape(1, [radius]) }
+// Standing on end; `height` includes the round ends.
+fn capsule(radius f64, height f64) Shape { _shape(2, [radius, height]) }
+fn cylinder(radius f64, height f64) Shape { _shape(3, [radius, height]) }
+// The tightest shape without dents around the points, three numbers each.
+fn hull(points Vec<f64>) Shape { _shape(4, points) }
+// A surface, such as a landscape: points, and three point numbers for each triangle. For fixed and
+// kinematic bodies only, since it has no inside.
+fn triangles(points Vec<f64>, corners Vec<i64>) Shape { Shape{_kind: 5, _size: points.copy(), _index: corners.copy()} }
+
+// ---------- A world and its bodies ----------
+
+// `gravity` pulls down; 9.81 is the earth's.
+fn world(gravity f64) World {
+  id := keel_physics_world(gravity)
+  if id < 0 { panic(keel_physics_error()) }
+  keel_physics_adopt(id)
+}
+
+fn World._add(mut self, kind i64, s Shape, x f64, y f64, z f64) Body !Error {
+  Body{_id: _count(keel_physics_add(self._id(), 0, kind, s._kind, s._size, s._size.len(), s._index, s._index.len(), x, y, z))?}
+}
+// Never moves: floors, walls, rocks.
+fn World.add_fixed(mut self, s Shape, x f64, y f64, z f64) Body !Error { self._add(0, s, x, y, z)? }
+// Falls, tumbles and is pushed around. It weighs 1 kg for each cubic metre until `set_mass`.
+fn World.add_dynamic(mut self, s Shape, x f64, y f64, z f64) Body !Error { self._add(1, s, x, y, z)? }
+// Moves only as told, by `set_velocity` and `set_spin`, and pushes what is in its way: lifts, doors.
+fn World.add_kinematic(mut self, s Shape, x f64, y f64, z f64) Body !Error { self._add(2, s, x, y, z)? }
+// Give a body one more shape, at a place relative to its middle.
+fn World.attach(mut self, b Body, s Shape, x f64, y f64, z f64) !Error {
+  _ok(keel_physics_add(self._id(), b._id, 0, s._kind, s._size, s._size.len(), s._index, s._index.len(), x, y, z))?
+}
+// Take a body away. What it touches is told that the contact ended.
+fn World.remove(mut self, b Body) !Error { _ok(keel_physics_remove(self._id(), b._id))? }
+fn World.has(self, b Body) bool { keel_physics_has(self._id(), b._id) == 1 }
+
+// Let `dt` seconds pass, such as the `dt` of a `frame` event. At most a quarter of a second counts.
+// Returns how many steps of 1/60 second that took.
+fn World.step(mut self, dt f64) i64 !Error { _count(keel_physics_step(self._id(), dt))? }
+
+fn World._set(mut self, b Body, what i64, x f64, y f64, z f64) !Error { _ok(keel_physics_set(self._id(), b._id, what, x, y, z))? }
+// Put a body somewhere else at once.
+fn World.place(mut self, b Body, x f64, y f64, z f64) !Error { self._set(b, 0, x, y, z)? }
+// Turn it, in degrees: around y, then x, then z, as `Mesh.turn` does.
+fn World.turn(mut self, b Body, x f64, y f64, z f64) !Error { self._set(b, 1, x, y, z)? }
+fn World.set_velocity(mut self, b Body, x f64, y f64, z f64) !Error { self._set(b, 2, x, y, z)? }
+// Degrees a second around each axis.
+fn World.set_spin(mut self, b Body, x f64, y f64, z f64) !Error { self._set(b, 3, x, y, z)? }
+// Knock a dynamic body: its speed changes by this much divided by its mass.
+fn World.push(mut self, b Body, x f64, y f64, z f64) !Error { self._set(b, 4, x, y, z)? }
+// A force in newtons that lasts until it is set again.
+fn World.set_force(mut self, b Body, x f64, y f64, z f64) !Error { self._set(b, 5, x, y, z)? }
+// 0 is ice, 1 is rubber; it starts at 0.5. Two bodies that touch use the average.
+fn World.set_friction(mut self, b Body, value f64) !Error { self._set(b, 6, value, 0.0, 0.0)? }
+// 0 does not bounce, 1 loses nothing. The bouncier of two bodies counts.
+fn World.set_bounce(mut self, b Body, value f64) !Error { self._set(b, 7, value, 0.0, 0.0)? }
+fn World.set_mass(mut self, b Body, kilograms f64) !Error { self._set(b, 8, kilograms, 0.0, 0.0)? }
+// How quickly moving and spinning die down by themselves; both start at 0.
+fn World.set_damping(mut self, b Body, moving f64, spinning f64) !Error { self._set(b, 9, moving, spinning, 0.0)? }
+// 1 is normal, 0 floats, below 0 rises.
+fn World.set_gravity_scale(mut self, b Body, value f64) !Error { self._set(b, 15, value, 0.0, 0.0)? }
+// Keep a dynamic body from turning.
+fn World.lock_turning(mut self, b Body, on bool) !Error { self._set(b, 10, if on { 1.0 } else { 0.0 }, 0.0, 0.0)? }
+// Check a small, fast body along its whole way, so that it does not pass through thin walls.
+fn World.set_fast(mut self, b Body, on bool) !Error { self._set(b, 11, if on { 1.0 } else { 0.0 }, 0.0, 0.0)? }
+// A sensor stops nothing and is not seen by rays, but reports contacts: goals, pickups, zones.
+fn World.set_sensor(mut self, b Body, on bool) !Error { self._set(b, 12, if on { 1.0 } else { 0.0 }, 0.0, 0.0)? }
+// Put a body on layers and choose the layers it touches, one bit for each of 32. Two bodies touch
+// when each is on a layer the other touches. Every body starts on all layers and touches all.
+fn World.set_layers(mut self, b Body, on i64, touches i64) !Error { self._set(b, 13, f64(on), f64(touches), 0.0)? }
+
+// ---------- Characters ----------
+
+// Someone who walks: an upright capsule that climbs slopes and steps, rides on moving ground,
+// slides along walls and pushes what is loose. `position` is its middle, half its height up.
+fn World.add_character(mut self, radius f64, height f64, x f64, y f64, z f64) Body !Error {
+  Body{_id: _count(keel_physics_character(self._id(), radius, height, x, y, z))?}
+}
+// Walk at this speed over the ground, until told otherwise. Steers in the air as well.
+fn World.walk(mut self, b Body, x f64, z f64) !Error { self._set(b, 20, x, 0.0, z)? }
+// Jump to this height. It also counts just before landing and just after stepping off an edge.
+fn World.jump(mut self, b Body, height f64) !Error { self._set(b, 21, height, 0.0, 0.0)? }
+// The steepest slope in degrees and the highest step it walks up; these start at 46 and 0.3.
+fn World.set_climb(mut self, b Body, slope f64, step f64) !Error { self._set(b, 22, slope, step, 0.0)? }
+fn World.grounded(self, b Body) bool !Error { self._about(b, 0)? != 0.0 }
+
+// ---------- Reading bodies ----------
+
+fn World._about(self, b Body, at i64) f64 !Error {
+  out := [0.0; 3]
+  _ok(keel_physics_get(self._id(), b._id, 2, mut out, out.len()))?
+  out[at]
+}
+// Position and rotation as `Window.set_poses` takes them: x, y, z and a quaternion x, y, z, w.
+fn World.pose(self, b Body) Vec<f64> !Error {
+  out := [0.0; 7]
+  _ok(keel_physics_get(self._id(), b._id, 0, mut out, out.len()))?
+  out
+}
+// Where to show the body now. That lies between the last two steps, so it moves evenly at any frame rate.
+fn World.position(self, b Body) Vec3 !Error {
+  p := self.pose(b)?
+  Vec3{x: p[0], y: p[1], z: p[2]}
+}
+fn World._motion(self, b Body, from i64) Vec3 !Error {
+  out := [0.0; 6]
+  _ok(keel_physics_get(self._id(), b._id, 1, mut out, out.len()))?
+  Vec3{x: out[from], y: out[from + 1], z: out[from + 2]}
+}
+// For a character this is its speed over the ground it stands on.
+fn World.velocity(self, b Body) Vec3 !Error { self._motion(b, 0)? }
+fn World.spin(self, b Body) Vec3 !Error { self._motion(b, 3)? }
+// A body that came to rest sleeps, and costs nothing until something touches it.
+fn World.sleeping(self, b Body) bool !Error { self._about(b, 1)? != 0.0 }
+fn World.mass(self, b Body) f64 !Error { self._about(b, 2)? }
+
+// ---------- Showing bodies ----------
+
+// Meshes to place, for `window.set_poses(selector, m.meshes, m.poses)`.
+struct Moved { meshes Vec<i64>, poses Vec<f64> }
+
+// Have a mesh of a scene stand for a body: `Window.mesh_index`, `Window.add_shape` and `Model.root`
+// give its number. The mesh is this far from the body's middle, in the body's own directions.
+fn World.follow(mut self, b Body, mesh i64, x f64, y f64, z f64) !Error { _ok(keel_physics_follow(self._id(), b._id, mesh, x, y, z))? }
+fn World.unfollow(mut self, b Body) !Error { _ok(keel_physics_follow(self._id(), b._id, 0 - 1, 0.0, 0.0, 0.0))? }
+// The meshes whose bodies moved since the last call. Bodies at rest are left out.
+fn World.moved(mut self) Moved !Error {
+  n := _count(keel_physics_moved(self._id()))?
+  out := Moved{meshes: Vec<i64>.fill(n, 0), poses: Vec<f64>.fill(n * 7, 0.0)}
+  _ok(keel_physics_take(self._id(), mut out.meshes, n, mut out.poses, n * 7))?
+  out
+}
+
+// ---------- Contacts ----------
+
+// Two bodies began or stopped touching. `sensor` says that one of them is a sensor.
+struct Contact { a Body, b Body, began bool, sensor bool }
+
+fn Contact.has(self, b Body) bool { self.a.is(b) || self.b.is(b) }
+// The body that `b` touches.
+fn Contact.other(self, b Body) Body { if self.a.is(b) { self.b } else { self.a } }
+
+// What happened since the last call, in order.
+fn World.contacts(mut self) Vec<Contact> !Error {
+  out := Vec<Contact>.new()
+  next := [0; 4]
+  while _count(keel_physics_contact(self._id(), mut next, next.len()))? == 1 {
+    out.push(Contact{a: Body{_id: next[0]}, b: Body{_id: next[1]}, began: next[2] == 1, sensor: next[3] == 1})
+  }
+  out
+}
+
+// ---------- Rays ----------
+
+struct RayHit { body Body, point Vec3, normal Vec3, distance f64 }
+
+fn World._cast(self, radius f64, from Vec3, towards Vec3, length f64, ignore Body) ?RayHit !Error {
+  out := [0.0; 7]
+  ray := [from.x, from.y, from.z, towards.x, towards.y, towards.z, length]
+  body := _count(keel_physics_cast(self._id(), radius, ray, ray.len(), ignore._id, mut out, out.len()))?
+  if body == 0 { return Ok(None) }
+  Some(RayHit{
+    body: Body{_id: body}, point: Vec3{x: out[0], y: out[1], z: out[2]},
+    normal: Vec3{x: out[3], y: out[4], z: out[5]}, distance: out[6],
+  })
+}
+// The first body on the way from a point, at most `length` away. `ignore` is passed through, often
+// the one who looks; `physics.nobody()` ignores none. Sensors are never hit.
+fn World.ray(self, from Vec3, towards Vec3, length f64, ignore Body) ?RayHit !Error { self._cast(0.0, from, towards, length, ignore)? }
+// The same for a ball moving that way, such as a camera that is to stay out of walls. `distance` is
+// how far the ball gets.
+fn World.sweep(self, radius f64, from Vec3, towards Vec3, length f64, ignore Body) ?RayHit !Error {
+  self._cast(radius, from, towards, length, ignore)?
+}

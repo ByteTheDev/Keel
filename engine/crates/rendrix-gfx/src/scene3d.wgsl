@@ -1,5 +1,5 @@
 //! Forward HDR 3D PBR shader:
-//! - GPU skeletal skinning (up to 128 joints per mesh) in both forward and shadow passes
+//! - GPU skeletal skinning (up to 255 joints per mesh) in both forward and shadow passes
 //! - Metallic/roughness GGX + multi-scattering energy compensation + clearcoat + glass transmission/refraction
 //! - Full PBR maps (albedo, tangent-space normal, metallic-roughness, AO + specular AO, emissive)
 //! - 4 directional (3-cascade CSM soft 16-tap rotated Poisson PCF), 8 point (cube shadow),
@@ -16,7 +16,7 @@
 const MAX_DIR: u32 = 4u;
 const MAX_POINT: u32 = 8u;
 const MAX_SPOT: u32 = 4u;
-const MAX_JOINTS: u32 = 128u;
+const MAX_JOINTS: u32 = 256u;
 const PI: f32 = 3.14159265359;
 
 struct Frame {
@@ -114,7 +114,7 @@ struct MeshU {
 };
 
 struct JointPalette {
-    mats: array<mat4x4<f32>, 128>,
+    mats: array<mat4x4<f32>, MAX_JOINTS>,
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;

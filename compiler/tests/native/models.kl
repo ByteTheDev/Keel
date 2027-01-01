@@ -1,0 +1,137 @@
+// Imported models through the public API, in a real (offscreen) window: two files and three
+// copies in one scene, each with an animation of its own.
+fn near(a f64, b f64, by f64) bool { a - b < by && b - a < by }
+
+fn fails<T>(r Result<T, Error>, why Str) Str {
+  match r {
+    Ok(v) => "no error"
+    Err(e) => if "{e}".contains(why) { "refused" } else { "{e}" }
+  }
+}
+
+// Let the window run for `seconds` of frames.
+fn wait(win frontend.Window, seconds f64) bool !Error +io {
+  passed := 0.0
+  while passed < seconds {
+    match win.step()? {
+      Quit => { return false }
+      Draw => {}
+      Event(ev) => { passed += ev.dt }
+    }
+  }
+  true
+}
+
+fn main() !Error {
+  win := frontend.window_in("models", "", "../examples/outpost/assets", 320, 240)?
+  s := frontend.scene()
+  s.camera(50.0, 0.0, 2.0, 8.0, 0.0, 1.0, 0.0)
+  ground := frontend.mesh("box")
+  ground.name("Ground")
+  s.add(ground)
+  s.model("Mill", "windmill.glb", 5.0, 0.0, 0.0, 0.0, 1.0, "Turn")
+  root := frontend.div()
+  root.on("frame", 1)
+  stage := frontend.element("rendrix-scene")
+  stage.id("v")
+  stage.style("width:320px;height:240px")
+  stage.scene(s)
+  root.child(own stage)
+  win.show(own root)?
+
+  // Adding does not replace what is there.
+  a := win.add_model("#v", "hero.glb", "A", -1.0, 0.0, 0.0, 0.0, 1.0)?
+  b := win.add_model("#v", "hero.glb", "B", 1.0, 0.0, 0.0, 90.0, 2.0)?
+  print("{win.models("#v")?.len()} {win.model("#v", "Mill")?.name()} {win.mesh_index("#v", "Ground")?}")
+  for c in a.clips()? { print("{c.name} {fmt.fixed(c.duration, 2)}") }
+
+  // Each copy plays by itself.
+  a.play("Walk", 0.0)?
+  b.play_with("Run", true, 0.5, 0.0)?
+  a.morph("Eyes", [1.0])?
+  wait(win, 0.2)?
+  print("{a.animation()?.clip} {b.animation()?.clip} {a.animation()?.time > 0.0} {b.animation()?.time > 0.0}")
+  a.speed(0.0)?
+  a.seek(0.25)?
+  foot := a.node("FootL")?
+  before := win.world_pose("#v", foot)?
+  a.seek(0.75)?
+  print("steps {!near(before[2], win.world_pose("#v", foot)?[2], 0.2)}")
+  wait(win, 0.1)?
+  held := a.animation()?.time
+  wait(win, 0.1)?
+  print("held {a.animation()?.time == held}")
+  a.speed(1.0)?
+
+  // A crossfade starts from what is on screen and ends in the new clip.
+  hips := a.node("Hips")?
+  was := win.world_pose("#v", hips)?
+  a.play("Idle", 0.3)?
+  now := win.world_pose("#v", hips)?
+  print("fade {near(was[1], now[1], 0.005)} {a.animation()?.weight < 0.1}")
+  wait(win, 0.5)?
+  print("{a.animation()?.clip} {a.animation()?.weight}")
+  a.play_once("Jump", 0.05)?
+  wait(win, 1.1)?
+  print("ended {a.animation()?.ended}")
+
+  // An animator follows the numbers it is given.
+  moves := frontend.animator()
+  moves.state("idle", "Idle")
+  moves.gait("walk", "Walk", "speed", 1.6)
+  moves.once("jump", "Jump")
+  moves.when("*", "jump", "air", "==", 1.0, 0.05)
+  moves.after("jump", "idle", 0.1)
+  moves.and_when("air", "==", 0.0)
+  moves.when("idle", "walk", "speed", ">", 0.1, 0.1)
+  moves.when("walk", "idle", "speed", "<=", 0.1, 0.1)
+  b.animate(moves, 0.1)?
+  print(b.state())
+  b.set("speed", 1.0)?
+  print(b.state())
+  b.set("air", 1.0)?
+  b.set("air", 0.0)?
+  print(b.state())
+  b.set("speed", 0.0)?
+  wait(win, 1.0)?
+  print(b.state())
+
+  // A thing in a hand goes where the hand goes, and leaves with the model.
+  sword := frontend.mesh("box")
+  sword.scale(0.1, 1.0, 0.1)
+  held_mesh := win.add_shape("#v", sword)?
+  win.set_mesh_parent("#v", held_mesh, a.node("HandR")?)?
+  a.place(0.0, 5.0, 0.0, 180.0)?
+  print("hand {win.world_pose("#v", held_mesh)?[1] > 5.5}")
+  a.remove()?
+  print("{win.models("#v")?.len()} {fails(a.play("Walk", 0.0), "no longer")} {fails(win.world_pose("#v", held_mesh), "range")}")
+
+  // Copies of a mesh are one draw.
+  crate := win.add_shape("#v", frontend.mesh("box"))?
+  win.add_copy("#v", crate, 2.0, 0.0, 0.0, 1.0, 1.0, 1.0)?
+  win.add_copy("#v", crate, 4.0, 0.0, 0.0, 1.0, 1.0, 1.0)?
+  win.remove_copy("#v", crate, 0)?
+  print("{win.copies("#v", crate)?}")
+  win.set_copies("#v", crate, [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0])?
+  print("{win.copies("#v", crate)?}")
+  win.remove_mesh("#v", crate)?
+  win.move_camera("#v", 0.0, 3.0, 9.0, 0.0, 1.0, 0.0)?
+
+  // Mistakes say what is wrong.
+  print(fails(b.play("Fly", 0.0), "Idle, Walk, Run, Jump, Cheer"))
+  print(fails(b.set("sped", 1.0), "speed"))
+  print(fails(win.add_model("#v", "none.glb", "", 0.0, 0.0, 0.0, 0.0, 1.0), "none.glb"))
+  print(fails(win.remove_mesh("#v", 0), "description"))
+  print(fails(win.model("#v", "Mill")?.remove(), "description"))
+  // The older calls: a file as the whole scene.
+  win.load_gltf("#v", "windmill.glb")?
+  print("{win.animations("#v")?.len()} {win.models("#v")?.len()}")
+  win.play_clip("#v", "Turn", true, 2.0)?
+  blades := win.mesh_index("#v", "Blades")?
+  start := win.world_pose("#v", blades) ?[5]
+  wait(win, 0.3)?
+  print("turning {!near(start, win.world_pose("#v", blades)?[5], 0.01)}")
+  win.stop_animation("#v")?
+  for e in win.errors() { print("error: {e}") }
+  win.close()?
+}
