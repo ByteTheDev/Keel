@@ -24,6 +24,18 @@ struct Ec<'a> {
     reported: u8,
 }
 
+pub fn check_freestanding(p: &Program, diags: &mut Diags) {
+    // The compiler loads the entire standard library even for a single-file kernel.
+    for f in p.fns.iter().filter(|f| !f.is_std && !f.is_test_file) {
+        for effect in &f.declared_effects {
+            if matches!(effect.name.as_str(), "io" | "fs" | "net" | "db" | "time" | "alloc") {
+                diags.push(Diag::new("E307", effect.span,
+                    format!("freestanding function '{}' cannot declare +{}", f.qual_name(), effect.name)));
+            }
+        }
+    }
+}
+
 pub fn check(p: &Program, info: &TypeInfo, diags: &mut Diags) {
     for (fi, f) in p.files.iter().enumerate() {
         for (ii, item) in f.items.iter().enumerate() {

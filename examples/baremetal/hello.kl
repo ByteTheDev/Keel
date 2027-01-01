@@ -1,0 +1,12 @@
+extern "c" fn serial_write(port i64, value i64)
+
+fn kernel_main() +unsafe {
+  unsafe {
+    serial_write(0x3F8, 104)
+    serial_write(0x3F8, 101)
+    serial_write(0x3F8, 108)
+    serial_write(0x3F8, 108)
+    serial_write(0x3F8, 111)
+  } reason "The kernel owns COM1 and has permission to poll and write its I/O ports."
+  while true { }
+}

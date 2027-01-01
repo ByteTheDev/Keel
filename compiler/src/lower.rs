@@ -3977,6 +3977,10 @@ fn match_ty(pat: &Ty, t: &Ty, m: &mut HashMap<ParamId, Ty>) -> bool {
 
 /// Lowers a checked program. `main` must exist unless building tests.
 pub fn lower(p: &Program, info: &TypeInfo, opts: Options) -> Module {
+    lower_entry(p, info, opts, "main")
+}
+
+pub(crate) fn lower_entry(p: &Program, info: &TypeInfo, opts: Options, entry: &str) -> Module {
     let mut l = Lo::new(p, info, opts);
     let mut module = Module::default();
     if opts.tests {
@@ -3989,7 +3993,7 @@ pub fn lower(p: &Program, info: &TypeInfo, opts: Options) -> Module {
             l.lower_test(t, &name);
             module.tests.push((t.name.clone(), name));
         }
-    } else if let Some(ValDef::Fn(fid)) = p.modules.get("main").and_then(|s| s.values.get("main")).copied() {
+    } else if let Some(ValDef::Fn(fid)) = p.modules.get("main").and_then(|s| s.values.get(entry)).copied() {
         let fd = p.func(fid);
         let name = l.inst(fid, vec![]);
         module.main = Some(match &fd.err {
