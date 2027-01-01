@@ -686,7 +686,10 @@ are copied into each unit that calls them and can still be inlined there.
 which are build errors. Files are visible only in directories the host grants.
 
 **`keel lsp`** reports diagnostics for unsaved text and provides quick fixes, formatting, hover,
-go-to-definition, document and workspace symbols, and folding.
+go-to-definition, document and workspace symbols, and folding. It also finds references
+and renames, across the files of a project when `project` is given. Rename is refused for names
+without a declaration in your files, and when the result would not check or would change what a
+name refers to.
 
 **`keel pkg`** works on sources. A package's modules become part of the project, so names must
 not clash and builds never use the network. `add` and `update` check the whole project first and

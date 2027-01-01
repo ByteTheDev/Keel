@@ -4,7 +4,7 @@ use keel::{
     diag::Diags,
     driver::{self, Checked, Input},
     lexer::{self, T},
-    nav, parser,
+    nav, parser, rename,
     span::Span,
 };
 use serde_json::{json, Value as Json};
@@ -149,6 +149,54 @@ fn location(c: &Checked, span: Span) -> Option<Json> {
     Some(json!({"uri":uri_of(&f.path)?,"range":range(&f.src,span)}))
 }
 
+/// The sources containing `uri`, read afresh so that edits never use stale offsets of files
+/// that changed on disk, with the index of `uri` in them and the byte offset of `at`.
+fn cursor(docs: &Docs, project: Option<&str>, uri: &str, at: &Json) -> Option<(Vec<Input>, usize, u32)> {
+    groups(docs, project).into_iter().find_map(|g| {
+        let i = g.iter().position(|f| f.path == uri)?;
+        let at = offset(&g[i].src, at)?;
+        Some((g, i, at))
+    })
+}
+
+/// A checked program and the source map id of its input `i`.
+fn check(inputs: &[Input], i: usize) -> (Checked, u32) {
+    let c = driver::check(inputs, &mut Diags::default());
+    // the standard library comes first in the source map, then the inputs in order
+    let file = (c.program.sm.files.len() - inputs.len() + i) as u32;
+    (c, file)
+}
+
+fn references(docs: &Docs, project: Option<&str>, uri: &str, params: &Json) -> Json {
+    let Some((inputs, i, at)) = cursor(docs, project, uri, &params["position"]) else {
+        return Json::Array(vec![]);
+    };
+    let (c, file) = check(&inputs, i);
+    let declaration = params["context"]["includeDeclaration"].as_bool().unwrap_or(false);
+    nav::references(&c, file, at, declaration).into_iter().filter_map(|s| location(&c, s)).collect()
+}
+
+const NOTHING: &str = "nothing to rename here";
+
+fn prepare_rename(docs: &Docs, project: Option<&str>, uri: &str, at: &Json) -> Result<Json, String> {
+    let (inputs, i, at) = cursor(docs, project, uri, at).ok_or(NOTHING)?;
+    let (c, file) = check(&inputs, i);
+    let (span, name) = rename::prepare(&c, file, at)?;
+    Ok(json!({"range":range(&c.program.sm.file(span.file).src,span),"placeholder":name}))
+}
+
+fn rename_edit(docs: &Docs, project: Option<&str>, uri: &str, params: &Json) -> Result<Json, String> {
+    let (inputs, i, at) = cursor(docs, project, uri, &params["position"]).ok_or(NOTHING)?;
+    let new = params["newName"].as_str().ok_or("missing newName")?;
+    let mut changes: BTreeMap<String, Vec<Json>> = BTreeMap::new();
+    for (input, span, text) in rename::rename(&inputs, i, at, new)? {
+        let f = &inputs[input];
+        let uri = uri_of(&f.path).ok_or_else(|| format!("cannot find {}", f.path))?;
+        changes.entry(uri).or_default().push(json!({"range":range(&f.src,span),"newText":text}));
+    }
+    Ok(json!({"changes":changes}))
+}
+
 fn workspace_symbols(checked: &[Checked], query: &str) -> Json {
     let query = query.to_lowercase();
     let mut result = vec![];
@@ -198,13 +246,9 @@ struct Document {
 
 type Docs = BTreeMap<String, Document>;
 
-/// Checks the project and every open document, publishes the diagnostics and returns the
-/// checked programs for navigation requests.
-fn diagnostics(
-    docs: &mut Docs,
-    project: Option<&str>,
-    out: &mut impl Write,
-) -> io::Result<Vec<Checked>> {
+/// The programs to check: the project, with open buffers in place of their files, and then
+/// each open document outside it on its own.
+fn groups(docs: &Docs, project: Option<&str>) -> Vec<Vec<Input>> {
     let mut inputs = match project {
         Some(dir) => driver::inputs_for(dir, true).unwrap_or_default(),
         None => vec![],
@@ -226,12 +270,24 @@ fn diagnostics(
     for uri in standalone {
         groups.push(vec![Input::new(&uri, &docs[&uri].text, "main", false)]);
     }
+    groups.retain(|g| !g.is_empty());
+    groups
+}
+
+/// Checks the project and every open document, publishes the diagnostics and returns the
+/// checked programs for navigation requests.
+fn diagnostics(
+    docs: &mut Docs,
+    project: Option<&str>,
+    out: &mut impl Write,
+) -> io::Result<Vec<Checked>> {
+    let groups = groups(docs, project);
     let mut programs = vec![];
     let mut reports: BTreeMap<String, Vec<Json>> = BTreeMap::new();
     for doc in docs.values_mut() {
         doc.actions.clear();
     }
-    for group in groups.iter().filter(|g| !g.is_empty()) {
+    for group in &groups {
         let mut diags = Diags::default();
         let checked = driver::check(group, &mut diags);
         for d in diags.sorted() {
@@ -315,7 +371,7 @@ pub fn run(project: Option<&str>) -> io::Result<()> {
             "initialize" => {
                 json!({"capabilities":{"textDocumentSync":{"openClose":true,"change":1},
                 "documentFormattingProvider":true,"documentSymbolProvider":true,"codeActionProvider":true,
-                "hoverProvider":true,"definitionProvider":true,"workspaceSymbolProvider":true,"foldingRangeProvider":true},
+                "hoverProvider":true,"definitionProvider":true,"referencesProvider":true,"renameProvider":{"prepareProvider":true},"workspaceSymbolProvider":true,"foldingRangeProvider":true},
                 "serverInfo":{"name":"keel","version":env!("CARGO_PKG_VERSION")}})
             }
             "shutdown" => {
@@ -353,6 +409,26 @@ pub fn run(project: Option<&str>) -> io::Result<()> {
             "textDocument/documentSymbol" => docs.get(uri).map_or(Json::Null, |d| symbols(&d.text)),
             "textDocument/hover" => hover(&checked, uri, &p["position"]),
             "textDocument/definition" => definition(&checked, uri, &p["position"]),
+            "textDocument/references" => references(&docs, project, uri, p),
+            "textDocument/prepareRename" | "textDocument/rename" => {
+                let answer = if method.ends_with("prepareRename") {
+                    prepare_rename(&docs, project, uri, &p["position"])
+                } else {
+                    rename_edit(&docs, project, uri, p)
+                };
+                match answer {
+                    Ok(result) => result,
+                    Err(message) => {
+                        if let Some(id) = req.get("id") {
+                            send(
+                                &mut out,
+                                json!({"jsonrpc":"2.0","id":id,"error":{"code":-32803,"message":message}}),
+                            )?;
+                        }
+                        continue;
+                    }
+                }
+            }
             "textDocument/foldingRange" => docs.get(uri).map_or(Json::Null, |d| folds(&d.text)),
             "workspace/symbol" => {
                 workspace_symbols(&checked, p["query"].as_str().unwrap_or_default())
