@@ -9,6 +9,7 @@ mod lsp;
 
 const USAGE: &str = "usage: keel <command> [path] [flags]
   build [path] [-o out] [--size]  compile to native code (--size favors smaller binaries)
+  build [path] [-o out] --freestanding  experimental x86_64 ELF kernel
   wasm [path] [-o out] [--size]   compile a WASI Preview 1 command
   run [path] [args...]       compile and run
   test [path]                compile and run the tests in *.test.kl (with contracts)
@@ -32,6 +33,7 @@ struct Args {
     check: bool,
     test: bool,
     size: bool,
+    freestanding: bool,
     compact: bool,
     out: Option<String>,
 }
@@ -49,7 +51,7 @@ fn parse_args() -> Args {
     if raw[0] == "app" {
         app::main(&raw[1..])
     }
-    let mut a = Args { cmd: raw[0].clone(), pos: vec![], json: false, check: false, test: false, size: false, compact: false, out: None };
+    let mut a = Args { cmd: raw[0].clone(), pos: vec![], json: false, check: false, test: false, size: false, freestanding: false, compact: false, out: None };
     let mut i = 1;
     // `run` passes everything after the program path to the program unchanged
     if a.cmd == "run" {
@@ -68,6 +70,7 @@ fn parse_args() -> Args {
     while i < raw.len() {
         match raw[i].as_str() {
             "--compact" if a.cmd == "fmt" => a.compact = true,
+            "--freestanding" if a.cmd == "build" => a.freestanding = true,
             "--json" => a.json = true,
             "--check" => a.check = true,
             "--size" if matches!(a.cmd.as_str(), "build" | "wasm") => a.size = true,
@@ -103,10 +106,16 @@ fn front(path: &str, tests: bool, json: bool, need_main: bool) -> Checked {
 }
 
 fn front_opts(path: &str, tests: bool, json: bool, need_main: bool, ifaces: bool) -> Checked {
+    front_target(path, tests, json, need_main, ifaces, false)
+}
+
+fn front_target(path: &str, tests: bool, json: bool, need_main: bool, ifaces: bool, freestanding: bool) -> Checked {
     let inputs = driver::inputs_for(path, tests).unwrap_or_else(|e| fail_input(&e));
     let mut diags = Diags::default();
     let c = driver::check(&inputs, &mut diags);
-    if need_main && !diags.has_errors() {
+    if freestanding && !diags.has_errors() {
+        driver::require_kernel(&c, &mut diags);
+    } else if need_main && !diags.has_errors() {
         driver::require_main(&c, &mut diags);
     }
     let ds = diags.sorted();
@@ -153,9 +162,11 @@ fn write_ifaces(c: &Checked, check: bool) -> Result<Vec<String>, String> {
 
 fn build(path: &str, args: &Args, out: &std::path::Path) {
     let tests = args.cmd == "test";
-    let c = front(path, tests, false, !tests);
+    let c = front_target(path, tests, false, !tests, true, args.freestanding);
     let c_files = driver::c_sources_for(path);
-    let result = if args.cmd == "wasm" || args.size {
+    let result = if args.freestanding {
+        driver::compile_kernel(&c, c_files, out, args.size)
+    } else if args.cmd == "wasm" || args.size {
         let (src, mut link) = driver::emit_c(&c, tests);
         link.c_files = c_files;
         if args.cmd == "wasm" {

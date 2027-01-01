@@ -158,6 +158,48 @@ pub fn require_main(c: &Checked, diags: &mut Diags) {
     }
 }
 
+pub fn require_kernel(c: &Checked, diags: &mut Diags) {
+    let p = &c.program;
+    crate::effects::check_freestanding(p, diags);
+    let entry = p.fns.iter().find(|f| {
+        f.name == "kernel_main" && f.module == "main" && f.owner.is_none() && !f.is_std && !f.is_test_file
+    });
+    let span = match entry {
+        Some(f) if f.abi.is_none() && f.tparams.is_empty() && f.params.is_empty()
+            && f.err.is_none() && f.ret == crate::types::Ty::Unit => return,
+        Some(f) => f.span,
+        None => {
+            let file = p.sm.files.iter().position(|f| !f.is_std).unwrap_or(0);
+            Span::new(file as u32, 0, 0)
+        }
+    };
+    diags.push(Diag::new("E501", span, "--freestanding requires a non-generic fn kernel_main() with no return value in module main"));
+}
+
+pub fn compile_kernel(c: &Checked, sources: Vec<String>, out: &std::path::Path, size: bool) -> Result<(), String> {
+    let module = crate::lower::lower_entry(&c.program, &c.info, crate::lower::Options { tests: false }, "kernel_main");
+    let dir = std::env::temp_dir().join(format!("keel-kernel-{}", std::process::id()));
+    std::fs::create_dir(&dir).map_err(|e| format!("cannot create {}: {}", dir.display(), e))?;
+    let src = dir.join("kernel.c");
+    let script = dir.join("kernel.ld");
+    let result = (|| {
+        std::fs::write(&src, crate::cgen::emit_kernel(&module)).map_err(|e| e.to_string())?;
+        std::fs::write(&script, include_str!("../rt/kernel.ld")).map_err(|e| e.to_string())?;
+        let mut args: Vec<String> = [
+            "-std=c11", if size { "-Os" } else { "-O2" }, "-ffreestanding", "-fno-stack-protector",
+            "-nostdlib", "-mno-red-zone", "-fno-pie", "-static", "-Wl,--build-id=none", "-T",
+        ].iter().map(|s| s.to_string()).collect();
+        args.push(script.display().to_string());
+        args.push(src.display().to_string());
+        args.extend(sources);
+        args.push("-o".into());
+        args.push(out.display().to_string());
+        run_cc(&args)
+    })();
+    let _ = std::fs::remove_dir_all(dir);
+    result
+}
+
 /// What an executable links besides the runtime.
 #[derive(Clone, Debug, Default)]
 pub struct Link {

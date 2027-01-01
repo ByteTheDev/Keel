@@ -98,6 +98,10 @@ fn header(m: &Module) -> String {
     if m.uses_axpy {
         out.push_str("#include \"axpy.h\"\n");
     }
+    definitions(out, m)
+}
+
+fn definitions(mut out: String, m: &Module) -> String {
     out.push('\n');
     for t in &m.types {
         out.push_str(t);
@@ -128,6 +132,22 @@ fn function(out: &mut String, f: &Func) {
 /// Prints the module as C source.
 pub fn emit(m: &Module) -> String {
     let mut out = header(m);
+    bodies(&mut out, m);
+    entry(&mut out, m);
+    out
+}
+
+pub(crate) fn emit_kernel(m: &Module) -> String {
+    let preamble = "#include <stdint.h>\n#include <stdbool.h>\n#include <stddef.h>\n\
+                    typedef unsigned char KUnit;\n#define K_SYM(name) __asm__(name)\n";
+    let mut out = definitions(preamble.into(), m);
+    bodies(&mut out, m);
+    let Some(MainKind::Plain(f)) = &m.main else { unreachable!("validated kernel entry") };
+    let _ = writeln!(out, "void kernel_main(void) {{ {}(); }}", f);
+    out
+}
+
+fn bodies(out: &mut String, m: &Module) {
     for p in &m.protos {
         out.push_str(p);
         out.push('\n');
@@ -142,10 +162,8 @@ pub fn emit(m: &Module) -> String {
     }
     out.push('\n');
     for f in &m.fns {
-        function(&mut out, f);
+        function(out, f);
     }
-    entry(&mut out, m);
-    out
 }
 
 /// The C `main`, or the test table and runner.
