@@ -50,7 +50,8 @@ fn debug_build_keeps_debug_info() {
     let d = scratch("debug");
     let src = d.join("boom.kl");
     write(&src, "fn ratio(a i64, b i64) i64 {\n  a / b\n}\n\nfn main() {\n  print(ratio(10, 0))\n}\n");
-    let exe = d.join("boom");
+    // The build adds the platform's executable suffix (`.exe` on Windows), so name it with one.
+    let exe = d.join(format!("boom{}", std::env::consts::EXE_SUFFIX));
     let (code, _, err) = run(keel().args(["build", "--debug"]).arg(&src).arg("-o").arg(&exe));
     assert_eq!(code, 0, "{}", err);
     // The debug build still reports the panic at its source location.

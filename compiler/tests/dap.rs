@@ -15,8 +15,12 @@ fn keel() -> Command {
 }
 
 /// Whether `keel debug` can find `lldb-dap`. Without stdin the adapter exits at once, so a
-/// missing debugger shows as its error message and nothing else.
+/// missing debugger shows as its error message and nothing else. Only macOS is tested (see
+/// SPEC.md), so elsewhere these skip even when a system `lldb-dap` is on the PATH.
 fn lldb_dap_available() -> bool {
+    if !cfg!(target_os = "macos") {
+        return false;
+    }
     let out = keel()
         .arg("debug")
         .stdin(Stdio::null())
