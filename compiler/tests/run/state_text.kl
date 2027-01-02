@@ -1,0 +1,63 @@
+// `to_state` and `restored`: round trips, and loading text written by a differently shaped type.
+enum Filter { All, Done, Tagged(Str, i64) }
+enum Tree { Leaf, Node(Tree, i64, Tree) }
+struct Todo { title Str, done bool }
+struct Model {
+  count i64
+  ratio f64
+  todos Vec<Todo>
+  tags Map<Str, i64>
+  seen Set<i64>
+  filter Filter
+  pick ?Str
+  tree Tree
+  small u8
+}
+struct Old { count i64, gone Str }
+struct New { count i64, added Str }
+struct Olds { items Vec<Old> }
+struct News { items Vec<New> }
+
+struct Chain { n i64, next ?Chain }
+struct Bad { n i64, extra i64 }
+
+fn blank() Model {
+  Model{count: 0, ratio: 0.0, todos: [], tags: Map<Str, i64>.new(), seen: Set<i64>.new(), filter: All, pick: None, tree: Leaf, small: 0}
+}
+
+fn main() {
+  m := blank()
+  m.count = -9223372036854775807
+  m.ratio = 0.1
+  m.todos.push(Todo{title: "a \"quoted\"\n\u{1} é long enough to be on the heap", done: true})
+  m.tags["x"] = 3
+  m.tags["y"] = 4
+  m.seen.insert(7)
+  m.filter = Tagged("t", 2)
+  m.pick = Some("yes")
+  m.tree = Node(Node(Leaf, 1, Leaf), 2, Leaf)
+  m.small = 255
+  text := m.to_state()
+  back := blank().restored(text)
+  print(text)
+  print(back)
+  print(back.to_state() == text)
+  print(blank().restored("").count, blank().restored("garbage").count, blank().restored("\{\"count\":5,\"small\":999,\"todos\":[\{}]}").to_state())
+  n := New{count: 0, added: "default"}.restored(Old{count: 4, gone: "x"}.to_state())
+  print(n)
+  kept := News{items: [New{count: 1, added: "d"}]}.restored(Olds{items: [Old{count: 2, gone: "g"}]}.to_state())
+  print(kept)
+  print(3.restored("4") + 1, "hi".restored("\"there\""), m.todos.restored("[]").len())
+  chain := Chain{n: 1, next: Some(Chain{n: 2, next: None})}
+  fresh := Chain{n: 0, next: None}.restored(chain.to_state())
+  print(fresh)
+  shared := chain.copy()
+  print(chain.restored(Chain{n: 9, next: None}.to_state()), shared)
+  print(chain.restored("\{\"next\":[\"Some\",\{\"n\":\"no\"}],\"n\":3}"))
+  maps := Map<Str, Vec<Str>>.new()
+  maps["a long key on the heap"] = ["a long value on the heap"]
+  print(Map<Str, Vec<Str>>.new().restored(maps.to_state()))
+  print(maps.restored("[[\"k\",[\"a long value on the heap\"]],[\"another long key here\",7]]"))
+  for cut in 0..text.len() { blank().restored(text[..cut]) }
+  print("truncations ok")
+}

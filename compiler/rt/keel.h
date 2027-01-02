@@ -568,6 +568,20 @@ void rt_Db__finish(KDb *self, KLoc l);
 int64_t rt_Db__changes(KDb self, KLoc l);
 int64_t rt_Db_last_id(KDb self, KLoc l);
 
+/* ------------------------------------------------------------------ state text */
+/* What `to_state` writes and `restored` reads: JSON, produced and consumed by generated code. */
+typedef struct { const uint8_t *p, *end; int depth; } KState;
+bool k_st_peek(KState *s, char c); /* is `c` next? */
+bool k_st_eat(KState *s, char c);  /* consume `c` if it is next */
+bool k_st_skip(KState *s);         /* pass over one value */
+bool k_st_str(KState *s, KStr *out);
+bool k_st_word(KState *s, const char *word);
+bool k_st_i64(KState *s, int64_t *out);
+bool k_st_u64(KState *s, uint64_t *out);
+bool k_st_f64(KState *s, double *out);
+void k_st_put_str(KStr *o, KStr v);
+void k_st_put_f64(KStr *o, double v);
+
 /* test harness */
 int k_run_tests(int n, const char **names, void (**fns)(void), int argc, char **argv);
 

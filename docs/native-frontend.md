@@ -281,8 +281,21 @@ declare them with `extern` (see [`examples/native_plugin`](../examples/native_pl
 ## Developing
 
 - `keel app dev [dir]` rebuilds when files change and restarts the program. Control values,
-  focus, scrolling and window placement carry over; keep your own state with
-  `win.keep_state(text)` and read it back with `win.saved_state()`.
+  focus, scrolling and window placement carry over.
+- Your own state carries over too if you keep it. `to_state()` writes any plain data (numbers,
+  `Str`, `Vec`, `Map`, `Set`, options, structs, enums) as text, and `restored(text)` returns the
+  value with that text loaded into it:
+
+  ```keel
+  model := Model{count: 0, todos: []}.restored(win.saved_state())
+  // ... in the loop, before each view:
+  win.keep_state(model.to_state())?
+  ```
+
+  Struct fields are matched by name, so you can edit the struct between reloads: a new field, or
+  one whose type changed, keeps the value you started with, and a removed field is ignored. Inside
+  a `Vec`, `Map`, `Set` or enum there is no starting value to fall back on, so if an element no
+  longer fits, that whole field keeps its starting value.
 - `keel app run --devtools` adds an in-app inspector (F12 or Ctrl/Cmd+Shift+I).
   `--devtools=PORT` also serves a subset of the Chrome DevTools protocol on 127.0.0.1: DOM, CSS,
   input, screenshots and the overlay. There is no `Runtime.evaluate`: there is no script engine.

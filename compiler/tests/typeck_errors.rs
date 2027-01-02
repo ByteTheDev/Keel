@@ -131,6 +131,15 @@ fn private_names() {
 }
 
 #[test]
+fn state_text_needs_plain_data() {
+    clean("struct S { a Vec<i64>, b ?Str }\nfn main() {\n  s := S{a: [], b: None}\n  t := s.restored(s.to_state())\n}\n");
+    clean("struct S { a i64 }\nfn S.to_state(self) i64 { self.a }\nfn main() { x := S{a: 1}.to_state() + 1 }\n");
+    expect("fn f() {}\nfn main() {\n  v := [f]\n  s := v.to_state()\n}\n", "E422");
+    expect("fn f<T>(x T) Str { x.to_state() }\nfn main() {}\n", "E422");
+    expect("fn main() {\n  x := 1.restored(2)\n}\n", "E401");
+}
+
+#[test]
 fn effects() {
     let ds = diags("fn f() { print(1) }\nfn main() { f() }\n");
     assert!(ds.iter().any(|d| d.starts_with("E301") && d.ends_with("fix:  +io")), "{:?}", ds);

@@ -187,6 +187,7 @@ pub const CATALOG: &[(&str, &str)] = &[
     ("E419", "Only Vec, Map, Str and slices can be indexed; only structs have fields."),
     ("E420", "Generic types must be given exactly their declared number of type arguments."),
     ("E421", "Options must be unwrapped before use."),
+    ("E422", "to_state and restored need plain data of a known type: no handles, fns, slices, ptr, Error or type parameters."),
     ("E501", "A program needs an entry point."),
     ("E502", "Tests and contracts belong in the sibling *.test.kl file."),
     ("E503", "Standard module names are reserved."),
