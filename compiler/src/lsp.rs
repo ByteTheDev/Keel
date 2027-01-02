@@ -14,7 +14,8 @@ use std::{
     path::PathBuf,
 };
 
-fn frame(reader: &mut impl BufRead) -> io::Result<Option<Json>> {
+/// Reads one `Content-Length` framed JSON message; `None` at end of input.
+pub(crate) fn frame(reader: &mut impl BufRead) -> io::Result<Option<Json>> {
     let mut len = None;
     let mut header = String::new();
     loop {
@@ -39,7 +40,8 @@ fn frame(reader: &mut impl BufRead) -> io::Result<Option<Json>> {
     Ok(Some(serde_json::from_slice(&bytes)?))
 }
 
-fn send(out: &mut impl Write, msg: Json) -> io::Result<()> {
+/// Writes one message with its `Content-Length` header.
+pub(crate) fn send(out: &mut impl Write, msg: Json) -> io::Result<()> {
     let data = msg.to_string();
     write!(out, "Content-Length: {}\r\n\r\n{}", data.len(), data)?;
     out.flush()

@@ -67,6 +67,7 @@ fn stmt(out: &mut String, s: &St, ind: usize) {
             pad(out, ind);
             out.push_str("continue;\n");
         }
+        St::Line(p) => line_directive(out, p),
         St::Return(v) => {
             pad(out, ind);
             match v {
@@ -115,14 +116,47 @@ fn definitions(mut out: String, m: &Module) -> String {
     out
 }
 
+/// A `#line` directive: the line after it is line `p.line` of `p.file`. It starts a line of its own.
+fn line_directive(out: &mut String, p: &SrcPos) {
+    // Backslashes and quotes are escaped (Windows paths contain the former). `?` is too, so that
+    // C11's trigraphs cannot change a path such as `??/`.
+    let file = p.file.replace('\\', "\\\\").replace('"', "\\\"").replace('?', "\\?");
+    let _ = writeln!(out, "#line {} \"{}\"", p.line, file);
+}
+
+/// Whether `s` holds a line marker, at any depth.
+fn has_line(s: &St) -> bool {
+    let mut found = false;
+    St::walk(std::slice::from_ref(s), &mut |x| found |= matches!(x, St::Line(_)));
+    found
+}
+
 fn function(out: &mut String, f: &Func) {
     let _ = writeln!(out, "/* {} */", f.origin.replace("*/", "* /"));
+    if let Some(p) = &f.pos {
+        line_directive(out, p);
+    }
     out.push_str(&signature(f));
     out.push_str(" {\n");
+    // A directive sets only the line after it, so each prologue line repeats the function's line
+    // rather than counting on from it. Until the body's first line marker, so does each statement.
+    let head = f.pos.as_ref();
     for (_, n) in &f.params {
+        if let Some(p) = head {
+            line_directive(out, p);
+        }
         let _ = writeln!(out, "  (void){};", n);
     }
-    stmts(out, &f.body, 1);
+    let mut marked = false;
+    for s in &f.body {
+        if let Some(p) = head.filter(|_| !marked) {
+            if !matches!(s, St::Line(_)) {
+                line_directive(out, p);
+            }
+        }
+        marked |= has_line(s);
+        stmt(out, s, 1);
+    }
     if f.noreturn {
         out.push_str("  __builtin_unreachable();\n");
     }
@@ -168,6 +202,10 @@ fn bodies(out: &mut String, m: &Module) {
 
 /// The C `main`, or the test table and runner.
 fn entry(out: &mut String, m: &Module) {
+    if m.debug {
+        // The functions before this are Keel source; the entry point is not.
+        line_directive(out, &SrcPos::generated());
+    }
     if !m.tests.is_empty() || m.main.is_none() {
         out.push_str("static const char *k_test_names[] = {");
         for (n, _) in &m.tests {
@@ -233,7 +271,8 @@ fn declared_name(line: &str) -> &str {
 }
 
 fn idents(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').filter(|w| !w.is_empty())
+    // `#line` names source files, whose words are not C names
+    text.lines().filter(|l| !l.starts_with("#line ")).flat_map(|l| l.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').filter(|w| !w.is_empty()))
 }
 
 /// Splits a large program into translation units, mostly one per Keel module, so that an edit
@@ -349,7 +388,7 @@ mod tests {
     use super::*;
 
     fn func(name: &str, body: Vec<St>) -> Func {
-        Func { name: name.into(), ret: "void".into(), params: vec![], body, noreturn: false, origin: name.into(), module: String::new() }
+        Func { name: name.into(), ret: "void".into(), params: vec![], body, noreturn: false, origin: name.into(), module: String::new(), pos: None }
     }
 
     #[test]
@@ -385,6 +424,30 @@ mod tests {
         let c = emit(&m);
         assert!(c.contains("T_R r = f_main();"), "{}", c);
         assert!(c.contains("SHOW;") && c.contains("k_str_drop(s);") && c.contains("DROP;") && c.contains("return k_finish(1);"), "{}", c);
+    }
+
+    #[test]
+    fn debug_modules_name_their_source_lines() {
+        let pos = |file: &str, line| Some(SrcPos { file: file.into(), line });
+        let mut m = Module { debug: true, ..Default::default() };
+        let body = vec![St::Line(SrcPos { file: "C:\\src\\a?.kl".into(), line: 5 }), St::Do("x = 2".into())];
+        m.fns.push(Func { pos: pos("C:\\src\\a?.kl", 3), ..func("f_main", body) });
+        m.main = Some(MainKind::Plain("f_main".into()));
+        let c = emit(&m);
+        // The directive precedes the signature and names the file with backslashes and `?` escaped.
+        assert!(c.contains("#line 3 \"C:\\\\src\\\\a\\?.kl\"\nstatic void f_main(void) {\n"), "{}", c);
+        assert!(c.contains("#line 5 \"C:\\\\src\\\\a\\?.kl\"\n  x = 2;\n"), "{}", c);
+        // The entry point is generated code, not the last function's source.
+        assert!(c.contains("#line 1 \"<generated>\"\nint main("), "{}", c);
+    }
+
+    #[test]
+    fn plain_modules_have_no_line_directives() {
+        // Lowering gives no positions outside a debug build, so nothing is named.
+        let mut m = Module::default();
+        m.fns.push(func("f_main", vec![St::Do("x = 2".into())]));
+        m.main = Some(MainKind::Plain("f_main".into()));
+        assert!(!emit(&m).contains("#line"));
     }
 
     #[test]

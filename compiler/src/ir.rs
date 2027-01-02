@@ -20,6 +20,22 @@ pub enum St {
     Continue,
     Return(Option<String>),
     Block(Vec<St>),
+    /// Marks the C that follows as coming from this Keel position (debug builds only).
+    Line(SrcPos),
+}
+
+/// A position in Keel source, named by a `#line` directive in a debug build.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SrcPos {
+    /// Absolute path of the `.kl` file, or `<generated>` for code that has no Keel source.
+    pub file: String,
+    pub line: u32,
+}
+
+impl SrcPos {
+    pub fn generated() -> SrcPos {
+        SrcPos { file: "<generated>".into(), line: 1 }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -33,6 +49,8 @@ pub struct Func {
     pub origin: String,
     /// Module that defines it; large programs are compiled one module at a time.
     pub module: String,
+    /// Where the function's definition starts, in a debug build.
+    pub pos: Option<SrcPos>,
 }
 
 #[derive(Default, Debug)]
@@ -48,6 +66,8 @@ pub struct Module {
     pub extra: Vec<String>,
     /// Name of the Keel entry function and how to report its error, if any.
     pub main: Option<MainKind>,
+    /// A debug build: the C names its Keel source with `#line` directives.
+    pub debug: bool,
     /// Test functions (name, C function) in tests mode.
     pub tests: Vec<(String, String)>,
     pub uses_db: bool,

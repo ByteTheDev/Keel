@@ -1,6 +1,7 @@
 node_modules/
 target/
 *.o
+*.dSYM/
 /build/
 .keel/
 # build outputs of example projects

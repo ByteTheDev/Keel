@@ -37,6 +37,67 @@ fn project_run_and_test() {
     assert!(out.contains("3 passed, 0 failed"), "{}", out);
 }
 
+/// Whether `needle` occurs in the file at `path`, or in any file under it (a dSYM bundle).
+fn mentions(path: &Path, needle: &[u8]) -> bool {
+    if path.is_dir() {
+        return std::fs::read_dir(path).unwrap().any(|e| mentions(&e.unwrap().path(), needle));
+    }
+    std::fs::read(path).is_ok_and(|bytes| bytes.windows(needle.len()).any(|w| w == needle))
+}
+
+#[test]
+fn debug_build_keeps_debug_info() {
+    let d = scratch("debug");
+    let src = d.join("boom.kl");
+    write(&src, "fn ratio(a i64, b i64) i64 {\n  a / b\n}\n\nfn main() {\n  print(ratio(10, 0))\n}\n");
+    // The build adds the platform's executable suffix (`.exe` on Windows), so name it with one.
+    let exe = d.join(format!("boom{}", std::env::consts::EXE_SUFFIX));
+    let (code, _, err) = run(keel().args(["build", "--debug"]).arg(&src).arg("-o").arg(&exe));
+    assert_eq!(code, 0, "{}", err);
+    // The debug build still reports the panic at its source location.
+    let out = Command::new(&exe).output().unwrap();
+    assert_eq!(out.status.code(), Some(101));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.starts_with("panic: division by zero at ") && stderr.contains("boom.kl:2:3"), "{}", stderr);
+    // The debug records are in the executable (ELF, PE) or, on macOS, in the dSYM beside it.
+    if cfg!(target_vendor = "apple") {
+        let dsym = PathBuf::from(format!("{}.dSYM", exe.display()));
+        assert!(mentions(&dsym, b"__debug_info") && mentions(&dsym, b"f_ratio"), "no debug information in {}", dsym.display());
+    } else {
+        assert!(mentions(&exe, b".debug_info") && mentions(&exe, b"f_ratio"), "no debug information in {}", exe.display());
+    }
+    // A plain build writes none.
+    let plain = d.join("plain");
+    let (code, _, err) = run(keel().arg("build").arg(&src).arg("-o").arg(&plain));
+    assert_eq!(code, 0, "{}", err);
+    assert!(!PathBuf::from(format!("{}.dSYM", plain.display())).exists());
+}
+
+#[test]
+fn debug_emit_c_names_keel_source_lines() {
+    let d = scratch("lines");
+    let src = d.join("boom.kl");
+    write(&src, "fn ratio(a i64, b i64) i64 {\n  a / b\n}\n\nfn main() {\n  print(ratio(10, 0))\n}\n");
+    let (code, plain, err) = run(keel().arg("emit-c").arg(&src));
+    assert_eq!(code, 0, "{}", err);
+    assert!(!plain.contains("#line"), "{}", plain);
+    let (code, debug, err) = run(keel().args(["emit-c", "--debug"]).arg(&src));
+    assert_eq!(code, 0, "{}", err);
+    // The file is named by its absolute path (escaped, for Windows); the function's own line
+    // comes before its signature, and the statement on line 2 is marked.
+    let file = src.display().to_string().replace('\\', "\\\\");
+    assert!(debug.contains(&format!("#line 1 \"{file}\"\nstatic int64_t f_ratio(")), "{}", debug);
+    assert!(debug.contains(&format!("#line 2 \"{file}\"\n    int64_t t1 = k_div_i64(")), "{}", debug);
+    assert!(debug.contains("#line 1 \"<generated>\"\nint main("), "{}", debug);
+}
+
+#[test]
+fn debug_flag_rejects_size_and_freestanding() {
+    let (code, _, err) = run(keel().args(["build", "--debug", "--size", "x.kl"]));
+    assert_eq!(code, 2);
+    assert!(err.contains("--debug cannot be combined with --size or --freestanding"), "{}", err);
+}
+
 #[test]
 fn project_build_writes_binary_and_ifaces() {
     let d = scratch("proj");
