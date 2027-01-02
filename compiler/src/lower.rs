@@ -25,6 +25,8 @@ use std::collections::VecDeque;
 pub struct Options {
     /// Build the test runner (tests and contracts) instead of `main`.
     pub tests: bool,
+    /// Name the Keel source of the C with `#line` directives, for a debugger.
+    pub debug: bool,
 }
 
 const G_DROP: u8 = 0;
@@ -124,6 +126,8 @@ pub struct Lo<'a> {
     uses_net: bool,
     uses_axpy: bool,
     links: Vec<String>,
+    /// Absolute path of each source file, by file id (debug builds).
+    src_files: HashMap<u32, String>,
 }
 
 impl<'a> Lo<'a> {
@@ -157,7 +161,33 @@ impl<'a> Lo<'a> {
             uses_net: false,
             uses_axpy: false,
             links: vec![],
+            src_files: HashMap::default(),
         }
+    }
+
+    /// The `#line` position of the Keel source at `sp`: `None` outside a debug build and for std.
+    fn src_pos(&mut self, sp: Span) -> Option<SrcPos> {
+        if !self.opts.debug {
+            return None;
+        }
+        let p = self.p;
+        let file = p.sm.files.get(sp.file as usize)?;
+        if file.is_std {
+            return None;
+        }
+        let path = self.src_files.entry(sp.file).or_insert_with(|| {
+            std::path::absolute(&file.path).unwrap_or_else(|_| file.path.clone().into()).display().to_string()
+        });
+        Some(SrcPos { file: path.clone(), line: file.line_col(sp.lo).0 })
+    }
+
+    /// The `#line` position of a function defined at `sp`. Code without Keel source of its own
+    /// (including std) is `<generated>`. `None` outside a debug build.
+    fn fn_pos(&mut self, sp: Option<Span>) -> Option<SrcPos> {
+        if !self.opts.debug {
+            return None;
+        }
+        Some(sp.and_then(|sp| self.src_pos(sp)).unwrap_or_else(SrcPos::generated))
     }
 
     // ------------------------------------------------------------------ type names
@@ -1070,7 +1100,8 @@ impl<'a> Lo<'a> {
         let ret = self.ret_cty(&rt);
         let call = format!("{}({})", name, args.join(", "));
         let body = if ret == "void" { vec![St::Do(format!("{};", call))] } else { vec![St::Return(Some(call))] };
-        self.fns.push(Func { name: w.clone(), ret, params, body, noreturn: false, origin: format!("{} as a value", fd.qual_name()), module: fd.module.clone() });
+        let pos = self.fn_pos(Some(fd.span));
+        self.fns.push(Func { name: w.clone(), ret, params, body, noreturn: false, origin: format!("{} as a value", fd.qual_name()), module: fd.module.clone(), pos });
         self.std_wrappers.insert(name.to_string(), w.clone());
         w
     }
@@ -1235,6 +1266,13 @@ impl<'l, 'a> Fx<'l, 'a> {
             "_loc".into()
         } else {
             c_str_lit(self.p.sm.loc(sp).as_bytes())
+        }
+    }
+
+    /// In a debug build, marks the C that follows as coming from the Keel source at `sp`.
+    fn line(&mut self, sp: Span) {
+        if let Some(pos) = self.l.src_pos(sp) {
+            self.emit(St::Line(pos));
         }
     }
 
@@ -1485,7 +1523,7 @@ impl<'l, 'a> Fx<'l, 'a> {
         if has_ret {
             out.push(St::Return(Some("ret".into())));
         }
-        Func { name: name.to_string(), ret: cret, params, body: out, noreturn: ret == Ty::Never, origin: fd.qual_name(), module: fd.module.clone() }
+        Func { name: name.to_string(), ret: cret, params, body: out, noreturn: ret == Ty::Never, origin: fd.qual_name(), module: fd.module.clone(), pos: self.l.fn_pos(Some(fd.span)) }
     }
 
     fn contract_wrapper(&mut self, fd: &FnDef, name: &str, impl_name: &str, contracts: &[ContractRef]) -> Func {
@@ -1532,7 +1570,7 @@ impl<'l, 'a> Fx<'l, 'a> {
             self.emit(St::Return(Some("ret".into())));
         }
         let body = std::mem::take(&mut self.code);
-        Func { name: name.to_string(), ret: cret, params, body, noreturn: false, origin: format!("{} (contracts)", fd.qual_name()), module: fd.module.clone() }
+        Func { name: name.to_string(), ret: cret, params, body, noreturn: false, origin: format!("{} (contracts)", fd.qual_name()), module: fd.module.clone(), pos: self.l.fn_pos(Some(fd.span)) }
     }
 
     fn check_contract(&mut self, c: &ContractRef, fd: &FnDef) {
@@ -1567,7 +1605,7 @@ impl<'l, 'a> Fx<'l, 'a> {
         if cret != "void" {
             out.push(St::Return(Some("ret".into())));
         }
-        Func { name: name.to_string(), ret: cret, params: vec![], body: out, noreturn: false, origin: format!("const {}", kname), module: String::new() }
+        Func { name: name.to_string(), ret: cret, params: vec![], body: out, noreturn: false, origin: format!("const {}", kname), module: String::new(), pos: self.l.fn_pos(Some(value.span)) }
     }
 
     fn test_body(&mut self, body: &Block, name: &str, tname: &str) -> Func {
@@ -1576,7 +1614,7 @@ impl<'l, 'a> Fx<'l, 'a> {
         self.block_body(body, &Dest::None);
         self.pop_scope();
         let inner = self.restore(saved);
-        Func { name: name.to_string(), ret: "void".into(), params: vec![], body: vec![St::Block(inner)], noreturn: false, origin: format!("test {:?}", tname), module: String::new() }
+        Func { name: name.to_string(), ret: "void".into(), params: vec![], body: vec![St::Block(inner)], noreturn: false, origin: format!("test {:?}", tname), module: String::new(), pos: self.l.fn_pos(Some(body.span)) }
     }
 
     // ------------------------------------------------------------------ blocks and statements
@@ -1619,6 +1657,7 @@ impl<'l, 'a> Fx<'l, 'a> {
     }
 
     fn stmt(&mut self, s: &Stmt) {
+        self.line(s.span);
         match &s.kind {
             StmtKind::Let { bind, init } => {
                 let t = self.local_ty(bind.id);
@@ -1700,6 +1739,7 @@ impl<'l, 'a> Fx<'l, 'a> {
 
     #[allow(clippy::wrong_self_convention)] // "lower e into dest", not a conversion
     fn into_dest(&mut self, e: &Expr, dest: &Dest) {
+        self.line(e.span);
         match &e.kind {
             ExprKind::If { cond, then, els } => return self.if_into(cond, then, els.as_deref(), dest),
             ExprKind::Match { own, mutable, scrut, arms } => return self.match_into(*own, *mutable, scrut, arms, dest),
@@ -1764,6 +1804,8 @@ impl<'l, 'a> Fx<'l, 'a> {
         let saved = self.sub_code();
         let infinite = matches!(cond.kind, ExprKind::Bool(true));
         if !infinite {
+            // The condition runs on every iteration, inside the loop
+            self.line(cond.span);
             let c = self.cond_bool(cond);
             self.emit(St::If(format!("!{}", c), vec![St::Break], vec![]));
         }
@@ -3757,7 +3799,8 @@ impl<'l, 'a> Fx<'l, 'a> {
         body.push(St::Do("(void)out;".into()));
         body.extend(drops);
         body.push(St::Do("free(a);".into()));
-        self.l.fns.push(Func { name: format!("ksp_{}", k), ret: "void".into(), params: vec![("void*".into(), "arg".into()), ("void*".into(), "out".into())], body, noreturn: false, origin: format!("spawn {}", fd.qual_name()), module: fd.module.clone() });
+        let pos = self.l.fn_pos(None);
+        self.l.fns.push(Func { name: format!("ksp_{}", k), ret: "void".into(), params: vec![("void*".into(), "arg".into()), ("void*".into(), "out".into())], body, noreturn: false, origin: format!("spawn {}", fd.qual_name()), module: fd.module.clone(), pos });
         task
     }
 
@@ -4170,7 +4213,7 @@ pub fn lower(p: &Program, info: &TypeInfo, opts: Options) -> Module {
 
 pub(crate) fn lower_entry(p: &Program, info: &TypeInfo, opts: Options, entry: &str) -> Module {
     let mut l = Lo::new(p, info, opts);
-    let mut module = Module::default();
+    let mut module = Module { debug: opts.debug, ..Default::default() };
     if opts.tests {
         for (i, t) in p.tests.iter().enumerate() {
             let f = p.sm.file(p.files[t.loc.0].file);

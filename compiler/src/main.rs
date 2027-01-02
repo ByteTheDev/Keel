@@ -4,12 +4,14 @@ use keel::driver::{self, Checked};
 use std::process::exit;
 
 mod app;
+mod dap;
 mod pkg;
 mod lsp;
 
 const USAGE: &str = "usage: keel <command> [path] [flags]
   build [path] [-o out] [--size]  compile to native code (--size favors smaller binaries)
   build [path] [-o out] --freestanding  experimental x86_64 ELF kernel
+  build [path] [-o out] --debug  keep debug information (-O0 -g; macOS writes <out>.dSYM)
   wasm [path] [-o out] [--size]   compile a WASI Preview 1 command
   run [path] [args...]       compile and run
   test [path]                compile and run the tests in *.test.kl (with contracts)
@@ -17,9 +19,10 @@ const USAGE: &str = "usage: keel <command> [path] [flags]
   fmt [paths...] [--compact] [--check]   format files in place (--check: list unformatted files, exit 1)
   audit [path] [--json]      list every unsafe block, extern fn and +unsafe function
   iface [path] [--check]     write x.kli interface files (--check: exit 1 if any is stale)
-  emit-c [path] [--test]     print the generated C
+  emit-c [path] [--test] [--debug]   print the generated C (--debug: with #line directives)
   app <command> [dir]        native apps: new, run, build, test, check, render, package
   lsp [project]              serve editor requests over standard I/O
+  debug                      debugger adapter for editors: DAP over stdin/stdout, built on lldb-dap
   pkg add|update|remove|list|verify   vendor packages from a directory or git
   guide [module|list]        show the agent guide or a standard module API
   version                    print the compiler version
@@ -34,6 +37,7 @@ struct Args {
     test: bool,
     size: bool,
     freestanding: bool,
+    debug: bool,
     compact: bool,
     out: Option<String>,
 }
@@ -51,7 +55,7 @@ fn parse_args() -> Args {
     if raw[0] == "app" {
         app::main(&raw[1..])
     }
-    let mut a = Args { cmd: raw[0].clone(), pos: vec![], json: false, check: false, test: false, size: false, freestanding: false, compact: false, out: None };
+    let mut a = Args { cmd: raw[0].clone(), pos: vec![], json: false, check: false, test: false, size: false, freestanding: false, debug: false, compact: false, out: None };
     let mut i = 1;
     // `run` passes everything after the program path to the program unchanged
     if a.cmd == "run" {
@@ -71,6 +75,7 @@ fn parse_args() -> Args {
         match raw[i].as_str() {
             "--compact" if a.cmd == "fmt" => a.compact = true,
             "--freestanding" if a.cmd == "build" => a.freestanding = true,
+            "--debug" if matches!(a.cmd.as_str(), "build" | "emit-c") => a.debug = true,
             "--json" => a.json = true,
             "--check" => a.check = true,
             "--size" if matches!(a.cmd.as_str(), "build" | "wasm") => a.size = true,
@@ -86,6 +91,9 @@ fn parse_args() -> Args {
             p => a.pos.push(p.to_string()),
         }
         i += 1;
+    }
+    if a.debug && (a.size || a.freestanding) {
+        fail_input("--debug cannot be combined with --size or --freestanding");
     }
     a
 }
@@ -324,10 +332,21 @@ fn guide(args: &[String]) {
 
 fn main() {
     let a = parse_args();
+    // Read by the driver's C flags and cache, before any build thread starts. A debugger session
+    // always builds with debug information.
+    if a.debug || a.cmd == "debug" {
+        std::env::set_var("KEEL_DEBUG", "1");
+    }
     let path = a.pos.first().cloned().unwrap_or_else(|| ".".into());
     let path = path.as_str();
     match a.cmd.as_str() {
         "lsp" => lsp::run(a.pos.first().map(String::as_str)).unwrap_or_else(|e| fail_input(&e.to_string())),
+        "debug" => {
+            if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+                fail_input("keel debug is a debugger adapter: an editor starts it and talks DAP over stdin and stdout");
+            }
+            dap::run().unwrap_or_else(|e| fail_input(&e.to_string()))
+        }
         "pkg" => pkg::run(&a.pos).unwrap_or_else(|e| fail_input(&e.to_string())),
         "guide" => guide(&a.pos),
         "wasm" => {

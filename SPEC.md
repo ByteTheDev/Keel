@@ -660,18 +660,19 @@ Agents are expected to read `.kli` files instead of sources.
 
 | Command | Does |
 |---|---|
-| `keel build [path] [-o out] [--size]` | compile to a native executable (needs an entry point, §10). `--size` favors smaller binaries |
+| `keel build [path] [-o out] [--size]` | compile to a native executable (needs an entry point, §10). `--size` favors smaller binaries. `--debug` compiles unoptimized with debug information (`-g`), and the C names each Keel line with `#line`, so a debugger shows `.kl` source; on macOS the information goes to `<out>.dSYM` beside the executable. It cannot be combined with `--size` or `--freestanding` |
 | `keel run [path] [args...]` | check, reuse or build native code, and run in a temporary executable location |
 | `keel test [path]` | build every `test` block and contract, run them, print `ok`/`FAIL` lines |
 | `keel check [path] [--json]` | all diagnostics, one per line (`--json`: one JSON object per line) |
 | `keel wasm [path] [-o out] [--size]` | build a WASI Preview 1 command with the WASI SDK (`WASI_SDK_PATH`, or `wasm32-wasip1-clang` on PATH) |
 | `keel lsp [project]` | language server over standard I/O |
+| `keel debug` | debugger adapter for editors: Debug Adapter Protocol over standard I/O, built on `lldb-dap` (see below) |
 | `keel pkg add NAME DIR\|GIT_URL[#TAG]` | copy a package's modules into `vendor/NAME`; also `update NAME`, `remove NAME`, `list`, `verify` |
 | `keel guide [module|list]` | show the agent guide, list embedded modules or print one public API |
 | `keel fmt [paths...] [--compact] [--check]` | format in place; `--check` lists unformatted files and exits 1 |
 | `keel audit [path] [--json]` | every `unsafe` block (with its reason), `extern` and `+unsafe` fn, with its call path from `main` |
 | `keel iface [path] [--check]` | write (or check) the `.kli` files |
-| `keel emit-c [path] [--test]` | print the generated C |
+| `keel emit-c [path] [--test] [--debug]` | print the generated C (`--debug`: with the `#line` directives of a debug build) |
 | `keel version` | print the compiler version |
 
 Exit codes: 0 success; 1 diagnostics (or a failed `--check`); 2 usage or I/O error; 3 C
@@ -680,7 +681,7 @@ compiler failure. `run` and `test` exit with the program's own status (101 after
 **`keel build`** can reuse the native executable for an unchanged program.
 The front end still checks the sources. The cache compares generated C, runtime
 and toolchain identity and verifies the executable before publishing an independent
-copy. Set `KEEL_NO_CACHE=1` to bypass executable reuse. Size-optimized, instrumented,
+copy. Set `KEEL_NO_CACHE=1` to bypass executable reuse. Size-optimized, debug, instrumented,
 external C and database builds bypass this cache. `KEEL_KEEP_C=1` prints the
 retained generated file path. Builds keep neighboring C sources intact.
 
@@ -693,6 +694,21 @@ which are build errors. Files are visible only in directories the host grants.
 
 **`keel lsp`** reports diagnostics for unsaved text and provides quick fixes, formatting, hover,
 go-to-definition, document and workspace symbols, and folding.
+
+**`keel debug`** is started by an editor, and refuses a terminal. Its `launch` request takes
+`program` (a `.kl` file or a project folder), builds it with debug information (`-O0 -g` and
+`#line`, as `keel build --debug`), and starts `lldb-dap` on the result. Every message passes
+through unchanged except these: function breakpoints are set on the C functions of the Keel
+functions they name (`ratio`, `text.title`, or a method's own name such as `push`); stack frames
+show Keel function names, and frames in generated code have no source; locals drop the `_<n>`
+counter that the C code adds (`a_1` shows as `a`). A stop in a runtime panic function (`k_panic`,
+`k_panicf`, `rt_panic`) is on by default; `"keelBreakOnPanic": false` turns it off. A build error
+fails the launch and its diagnostics go to the debug console. The build directory is removed when
+the session ends. `lldb-dap` is found through `KEEL_LLDB_DAP`, then `xcrun -f lldb-dap` on macOS,
+then `PATH`.
+
+Limits: evaluate and watch expressions use C names, and function breakpoints ignore conditions.
+Only macOS with `lldb-dap` 21 has been run; Linux and Windows have not.
 
 **`keel pkg`** works on sources. A package's modules become part of the project, so names must
 not clash and builds never use the network. `add` and `update` check the whole project first and

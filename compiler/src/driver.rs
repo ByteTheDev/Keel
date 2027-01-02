@@ -180,7 +180,7 @@ pub fn require_kernel(c: &Checked, diags: &mut Diags) {
 }
 
 pub fn compile_kernel(c: &Checked, sources: Vec<String>, out: &std::path::Path, size: bool) -> Result<(), String> {
-    let module = crate::lower::lower_entry(&c.program, &c.info, crate::lower::Options { tests: false }, "kernel_main");
+    let module = crate::lower::lower_entry(&c.program, &c.info, crate::lower::Options { tests: false, debug: false }, "kernel_main");
     let dir = std::env::temp_dir().join(format!("keel-kernel-{}", std::process::id()));
     std::fs::create_dir(&dir).map_err(|e| format!("cannot create {}: {}", dir.display(), e))?;
     let src = dir.join("kernel.c");
@@ -217,8 +217,9 @@ pub struct Link {
 }
 
 /// Lowers a checked program and prints it as C. `tests` builds the test runner instead of main.
+/// A debug build (`KEEL_DEBUG`) names the Keel source lines in the C.
 pub fn emit_c(c: &Checked, tests: bool) -> (String, Link) {
-    let m = crate::lower::lower(&c.program, &c.info, crate::lower::Options { tests });
+    let m = crate::lower::lower(&c.program, &c.info, lower_options(tests));
     (crate::cgen::emit(&m), Link { db: m.uses_db, net: m.uses_net, libs: m.links, c_files: vec![] })
 }
 
@@ -232,8 +233,33 @@ pub fn emit_split(c: &Checked, tests: bool) -> (Vec<Unit>, Link) {
     units_with(c, tests, |m| crate::cgen::split_over(m, 0))
 }
 
+/// A Keel function in the generated C: the module that defines it, its name within the module
+/// (`title`, or `Stack.push` for a method) and its C name. Compiler-made wrappers have a space
+/// in their origin (such as `f as a value`).
+#[derive(Clone, Debug)]
+pub struct Symbol {
+    pub module: String,
+    pub origin: String,
+    pub c_name: String,
+}
+
+/// Like `emit_units`, and also the C name of every function, for the debugger adapter.
+pub fn emit_units_with_symbols(c: &Checked, tests: bool) -> (Vec<Unit>, Link, Vec<Symbol>) {
+    let m = crate::lower::lower(&c.program, &c.info, lower_options(tests));
+    let symbols = m
+        .fns
+        .iter()
+        .map(|f| Symbol { module: f.module.clone(), origin: f.origin.clone(), c_name: f.name.clone() })
+        .collect();
+    (crate::cgen::emit_units(&m), Link { db: m.uses_db, net: m.uses_net, libs: m.links.clone(), c_files: vec![] }, symbols)
+}
+
+fn lower_options(tests: bool) -> crate::lower::Options {
+    crate::lower::Options { tests, debug: debug_build() }
+}
+
 fn units_with(c: &Checked, tests: bool, split: impl Fn(&crate::ir::Module) -> Vec<Unit>) -> (Vec<Unit>, Link) {
-    let m = crate::lower::lower(&c.program, &c.info, crate::lower::Options { tests });
+    let m = crate::lower::lower(&c.program, &c.info, lower_options(tests));
     (split(&m), Link { db: m.uses_db, net: m.uses_net, libs: m.links, c_files: vec![] })
 }
 
@@ -301,8 +327,14 @@ pub fn exe_path(out: &str) -> std::path::PathBuf {
 
 const CFLAGS: &[&str] = &["-std=c11", "-O2", "-fno-strict-aliasing", "-fwrapv"];
 
+/// Whether builds keep debug information: `keel build --debug` sets `KEEL_DEBUG=1`. Any value
+/// but empty or `0` counts.
+fn debug_build() -> bool {
+    matches!(std::env::var("KEEL_DEBUG").as_deref(), Ok(v) if !v.is_empty() && v != "0")
+}
+
 /// C flags; `KEEL_SANITIZE=1` adds AddressSanitizer and UBSan, `KEEL_SANITIZE=thread`
-/// ThreadSanitizer (runtime included).
+/// ThreadSanitizer (runtime included). A debug build is unoptimized and carries `-g`.
 fn cflags(size: bool) -> Vec<String> {
     let mut v: Vec<String> = CFLAGS.iter().map(|s| s.to_string()).collect();
     // Let the linker discard individual unused functions and data from the cached runtime.
@@ -320,6 +352,9 @@ fn cflags(size: bool) -> Vec<String> {
         v.retain(|f| f != "-O2");
         v.extend(["-O1", "-g", "-fno-omit-frame-pointer"].iter().map(|s| s.to_string()));
         v.extend(extra.iter().map(|s| s.to_string()));
+    } else if debug_build() {
+        v.retain(|f| f != "-O2");
+        v.extend(["-O0", "-g"].iter().map(|s| s.to_string()));
     } else if size {
         v.retain(|f| f != "-O2");
         v.push("-Os".into());
@@ -568,10 +603,54 @@ fn compile_units(path: &str, units: &[Unit], link: &Link, out: &std::path::Path)
 /// modules it uses.
 pub const NATIVE_LIBRARIES: [(&str, &str); 3] = [("keel_frontend", "keel-frontend"), ("keel_native", "keel-native"), ("keel_physics", "keel-physics")];
 
+/// Compiles C sources to objects in `dir` and passes objects through, so that the objects outlive
+/// the link. Returns the paths to link.
+fn objects_in(dir: &std::path::Path, inputs: Vec<String>, rt: &std::path::Path, size: bool) -> Result<Vec<String>, String> {
+    inputs.into_iter().enumerate().map(|(i, src)| {
+        if !src.ends_with(".c") {
+            return Ok(src);
+        }
+        let obj = dir.join(format!("src{i}.o"));
+        let mut args = cflags(size);
+        if std::env::var("KEEL_CWARN").is_err() {
+            args.push("-w".into());
+        }
+        args.extend([format!("-I{}", rt.display()), "-c".into(), src, "-o".into(), obj.display().to_string()]);
+        run_cc(&args)?;
+        Ok(obj.display().to_string())
+    }).collect()
+}
+
+/// Copies the debug information out of the objects into `<out>.dSYM`, where debuggers find it
+/// after the objects are gone. A failure leaves a working executable without debug information.
+fn write_dsym(out: &std::path::Path) {
+    let dsym = std::path::PathBuf::from(format!("{}.dSYM", out.display()));
+    let _ = std::fs::remove_dir_all(&dsym);
+    match std::process::Command::new("dsymutil").arg("-o").arg(&dsym).arg(out).output() {
+        Ok(o) if o.status.success() && o.stderr.is_empty() => {}
+        Ok(o) => eprintln!("warning: no debug information for {}: dsymutil: {}", out.display(), String::from_utf8_lossy(&o.stderr).trim()),
+        Err(e) => eprintln!("warning: no debug information for {}: cannot run dsymutil ({e})", out.display()),
+    }
+}
+
 /// Links generated C or objects with the runtime and the program's own C code.
 fn link_program(inputs: &[std::path::PathBuf], link: &Link, out: &std::path::Path, size: bool) -> Result<(), String> {
     let rt = runtime_dir(size)?;
     let mut args = cflags(size);
+    let debug = args.iter().any(|f| f == "-g");
+    // On macOS the linker reads debug information from the objects, and the C compiler deletes the
+    // objects it makes when it links C sources directly. Compile the sources here instead, in a
+    // scratch directory that lasts until dsymutil has copied the information out.
+    let scratch = if debug && cfg!(target_vendor = "apple") {
+        Some(BuildScratch::new(out).map_err(|e| format!("cannot create build directory: {e}"))?)
+    } else {
+        None
+    };
+    let mut sources: Vec<String> = inputs.iter().map(|p| p.display().to_string()).collect();
+    sources.extend(link.c_files.iter().cloned());
+    if let Some(scratch) = &scratch {
+        sources = objects_in(&scratch.0, sources, &rt, size)?;
+    }
     let mut dirs: Vec<std::path::PathBuf> = Vec::new();
     for (lib, package) in NATIVE_LIBRARIES {
         if link.libs.iter().any(|l| l == lib) {
@@ -603,7 +682,7 @@ fn link_program(inputs: &[std::path::PathBuf], link: &Link, out: &std::path::Pat
     } else if cfg!(any(target_os = "linux", windows)) {
         args.push("-Wl,--gc-sections".into());
     }
-    if size && std::env::var_os("KEEL_SANITIZE").is_none() {
+    if size && !debug && std::env::var_os("KEEL_SANITIZE").is_none() {
         if cfg!(target_vendor = "apple") {
             args.push("-Wl,-x".into());
         } else if cfg!(target_os = "linux") {
@@ -614,8 +693,7 @@ fn link_program(inputs: &[std::path::PathBuf], link: &Link, out: &std::path::Pat
         args.push("-w".into());
     }
     args.push(format!("-I{}", rt.display()));
-    args.extend(inputs.iter().map(|p| p.display().to_string()));
-    args.extend(link.c_files.iter().cloned());
+    args.extend(sources);
     args.push(rt.join("core.o").display().to_string());
     // User C code and libraries can reference the network runtime directly.
     let net = link.net || !link.c_files.is_empty() || !link.libs.is_empty();
@@ -646,11 +724,15 @@ fn link_program(inputs: &[std::path::PathBuf], link: &Link, out: &std::path::Pat
         } else {
             args.extend(["-lws2_32", "-static", "-Wl,--stack,8388608"].iter().map(|s| s.to_string()));
         }
-        if std::env::var("KEEL_SANITIZE").is_err() && !c_compiler().contains("clang") {
+        if std::env::var("KEEL_SANITIZE").is_err() && !debug && !c_compiler().contains("clang") {
             args.push("-s".into());
         }
     }
-    run_cc(&args)
+    run_cc(&args)?;
+    if scratch.is_some() {
+        write_dsym(out);
+    }
+    Ok(())
 }
 
 /// Locate a supplied or installed frontend library, or build the in-tree engine on demand.
@@ -725,8 +807,8 @@ struct RunCache {
 impl CacheKey {
     fn new(path: &str, link: &Link) -> Option<Self> {
         use std::{env, path::PathBuf};
-        // External headers, libraries and instrumented builds have extra inputs.
-        if !link.c_files.is_empty() || !link.libs.is_empty() || link.db
+        // External headers, libraries and instrumented or debug builds have extra inputs.
+        if !link.c_files.is_empty() || !link.libs.is_empty() || link.db || debug_build()
             || ["KEEL_NO_CACHE", "KEEL_KEEP_C", "KEEL_CWARN", "KEEL_SANITIZE"]
                 .iter().any(|name| env::var_os(name).is_some()) {
             return None;
