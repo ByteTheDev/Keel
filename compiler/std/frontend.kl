@@ -1237,8 +1237,9 @@ fn Window.stat(self, path Str) i64 !Error +io { _handle(keel_ui_stat(path))? }
 fn Window.transition_next_update(self) !Error +io { _ok(keel_ui_transition())? }
 
 // Hot reload under `keel app dev`: control values, focus, scrolling and the window's place carry
-// over by themselves. Application state is whatever text the application keeps here; read it
-// back with `saved_state` when starting. Both do nothing in a normal run.
+// over by themselves. Keep application state with `win.keep_state(model.to_state())` before
+// showing a view, and read it back with `model = model.restored(win.saved_state())` when starting.
+// In a normal run `keep_state` does nothing and `saved_state` is "".
 fn Window.keep_state(self, state Str) !Error +io { _ok(keel_ui_keep_state(state))? }
 fn Window.saved_state(self) Str +io { keel_ui_saved_state() }
 

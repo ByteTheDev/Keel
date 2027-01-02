@@ -33,6 +33,8 @@ const G_EQ: u8 = 2;
 const G_HASH: u8 = 3;
 const G_SHOW: u8 = 4;
 const G_CMP: u8 = 5;
+const G_SAVE: u8 = 6;
+const G_LOAD: u8 = 7;
 
 /// One payload slot of a struct-like value.
 #[derive(Clone, Debug)]
@@ -663,6 +665,18 @@ impl<'a> Lo<'a> {
                 }
                 b.push_str("}\n");
             }
+            G_SAVE => {
+                self.protos.push(format!("static void kg6_{}(KStr *o, const void *a);", id));
+                b.push_str(&format!("static void kg6_{}(KStr *o, const void *a_) {{\n  {} *a = ({} *)a_;\n  (void)a;\n", id, c, c));
+                self.gen_save(t, &mut b);
+                b.push_str("}\n");
+            }
+            G_LOAD => {
+                self.protos.push(format!("static bool kg7_{}(KState *s, void *out, bool fresh);", id));
+                b.push_str(&format!("static bool kg7_{}(KState *s, void *out, bool fresh) {{\n  {} *a = ({} *)out;\n  (void)a;\n  (void)fresh;\n", id, c, c));
+                self.gen_load(t, &mut b);
+                b.push_str("}\n");
+            }
             _ if matches!(t, Ty::Adt(..)) => {
                 self.protos.push(format!("static int kg5_{}(const void *a, const void *b);", id));
                 b.push_str(&format!("static int kg5_{}(const void *a_, const void *b_) {{\n  {} *a = ({} *)a_;\n  {} *b = ({} *)b_;\n  int r;\n", id, c, c, c, c));
@@ -683,6 +697,153 @@ impl<'a> Lo<'a> {
         }
         let _ = tn;
         self.glue.push(b);
+    }
+
+    /// Body of the function writing `*a` as state text to `o`.
+    fn gen_save(&mut self, t: &Ty, b: &mut String) {
+        let put = |b: &mut String, text: &str| b.push_str(&format!("  k_show_lit(o, {});\n", c_str_lit(text.as_bytes())));
+        match t {
+            Ty::Int(k) if k.signed() => b.push_str("  k_show_i64(o, (int64_t)*a);\n"),
+            Ty::Int(_) => b.push_str("  k_show_u64(o, (uint64_t)*a);\n"),
+            Ty::Float(_) => b.push_str("  k_st_put_f64(o, (double)*a);\n"),
+            Ty::Bool => b.push_str("  k_show_bool(o, *a);\n"),
+            Ty::Str => b.push_str("  k_st_put_str(o, *a);\n"),
+            Ty::Vec(e) => {
+                let (f, ce) = (self.glue_name(G_SAVE, e), self.cty(e));
+                put(b, "[");
+                b.push_str(&format!("  for (int64_t i = 0; i < k_vec_len(*a); i++) {{\n    if (i) k_show_lit(o, \",\");\n    {}(o, (const {} *)(*a)->data + i);\n  }}\n", f, ce));
+                put(b, "]");
+            }
+            Ty::Map(k, _) | Ty::Set(k) => {
+                let val = if let Ty::Map(_, v) = t { Some((**v).clone()) } else { None };
+                let (dk, fk) = (self.desc(k), self.glue_name(G_SAVE, k));
+                let dv = val.as_ref().map_or("&k_type_unit0".to_string(), |v| self.desc(v));
+                put(b, "[");
+                b.push_str(&format!("  for (int64_t i = k_map_next(*a, 0, {dk}, {dv}), n = 0; i >= 0; i = k_map_next(*a, i + 1, {dk}, {dv}), n++) {{\n    if (n) k_show_lit(o, \",\");\n"));
+                if let Some(v) = &val {
+                    let fv = self.glue_name(G_SAVE, v);
+                    b.push_str(&format!("    k_show_lit(o, \"[\");\n    {fk}(o, k_map_key(*a, i, {dk}, {dv}));\n    k_show_lit(o, \",\");\n    {fv}(o, k_map_val(*a, i, {dk}, {dv}));\n    k_show_lit(o, \"]\");\n"));
+                } else {
+                    b.push_str(&format!("    {fk}(o, k_map_key(*a, i, {dk}, {dv}));\n"));
+                }
+                b.push_str("  }\n");
+                put(b, "]");
+            }
+            Ty::Opt(_) | Ty::Res(..) | Ty::Adt(..) => match self.shape(t) {
+                Shape::Struct { slots, .. } => {
+                    put(b, "{");
+                    for (j, s) in slots.iter().enumerate() {
+                        put(b, &format!("{}\"{}\":", if j == 0 { "" } else { "," }, s.label));
+                        let (f, x) = (self.glue_name(G_SAVE, &s.ty), self.slot_lv("a->", s));
+                        b.push_str(&format!("  {}(o, &{});\n", f, x));
+                    }
+                    put(b, "}");
+                }
+                Shape::Enum { tag, variants } => {
+                    b.push_str(&format!("  switch (a->{}) {{\n", tag));
+                    for (i, (name, slots)) in variants.iter().enumerate() {
+                        b.push_str(&format!("  case {}:\n", i));
+                        put(b, &format!("[\"{}\"", name));
+                        for s in slots {
+                            put(b, ",");
+                            let (f, x) = (self.glue_name(G_SAVE, &s.ty), self.slot_lv("a->", s));
+                            b.push_str(&format!("  {}(o, &{});\n", f, x));
+                        }
+                        put(b, "]");
+                        b.push_str("    break;\n");
+                    }
+                    b.push_str("  }\n");
+                }
+            },
+            _ => put(b, "null"),
+        }
+    }
+
+    /// Body of the function reading state text into `*a`. Unless `fresh`, `*a` holds a value:
+    /// struct fields the text lacks or that no longer fit keep it. A `fresh` `*a` is all zero and
+    /// must be filled completely. Anything else is replaced whole or left alone.
+    fn gen_load(&mut self, t: &Ty, b: &mut String) {
+        match t {
+            Ty::Int(k) => {
+                let (wide, read) = if k.signed() { ("int64_t", "k_st_i64") } else { ("uint64_t", "k_st_u64") };
+                let c = self.cty(t);
+                b.push_str(&format!("  {wide} v;\n  if (!{read}(s, &v) || ({wide})({c})v != v) return false;\n  *a = ({c})v;\n  return true;\n"));
+            }
+            Ty::Float(_) => {
+                let c = self.cty(t);
+                b.push_str(&format!("  double v;\n  if (!k_st_f64(s, &v)) return false;\n  *a = ({c})v;\n  return true;\n"));
+            }
+            Ty::Bool => b.push_str("  if (k_st_word(s, \"true\")) *a = true;\n  else if (k_st_word(s, \"false\")) *a = false;\n  else return false;\n  return true;\n"),
+            Ty::Str => b.push_str("  KStr v = {0};\n  if (!k_st_str(s, &v)) { k_str_drop(v); return false; }\n  k_str_drop(*a);\n  *a = v;\n  return true;\n"),
+            Ty::Vec(e) => {
+                let (f, ce, de) = (self.glue_name(G_LOAD, e), self.cty(e), self.desc(e));
+                let drop_x = self.drop_lv(e, "x").unwrap_or_default();
+                b.push_str(&format!("  if (!k_st_eat(s, '[')) return false;\n  KVec v = NULL;\n  while (!k_st_eat(s, ']')) {{\n    {ce} x;\n    memset(&x, 0, sizeof x);\n    if (!{f}(s, &x, true)) {{ {drop_x} k_vec_drop(v, {de}); return false; }}\n    k_vec_push(&v, &x, {de});\n    k_st_eat(s, ',');\n  }}\n  k_vec_drop(*a, {de});\n  *a = v;\n  return true;\n"));
+            }
+            Ty::Map(k, _) | Ty::Set(k) => {
+                let val = if let Ty::Map(_, v) = t { Some((**v).clone()) } else { None };
+                let (fk, ck, dk) = (self.glue_name(G_LOAD, k), self.cty(k), self.desc(k));
+                let dv = val.as_ref().map_or("&k_type_unit0".to_string(), |v| self.desc(v));
+                let drop_k = self.drop_lv(k, "key").unwrap_or_default();
+                let fail = format!("{{ {drop_k} k_map_drop(m, {dk}, {dv}); return false; }}");
+                b.push_str(&format!("  if (!k_st_eat(s, '[')) return false;\n  KMap m = NULL;\n  while (!k_st_eat(s, ']')) {{\n    {ck} key;\n    memset(&key, 0, sizeof key);\n"));
+                if let Some(v) = &val {
+                    let (fv, cv) = (self.glue_name(G_LOAD, v), self.cty(v));
+                    let drop_v = self.drop_lv(v, "x").unwrap_or_default();
+                    let drop_slot = self.drop_lv(v, "(*slot)").unwrap_or_default();
+                    b.push_str(&format!("    if (!k_st_eat(s, '[') || !{fk}(s, &key, true) || !k_st_eat(s, ',')) {fail}\n    {cv} x;\n    memset(&x, 0, sizeof x);\n    if (!{fv}(s, &x, true) || !k_st_eat(s, ']')) {{ {drop_v} {drop_k} k_map_drop(m, {dk}, {dv}); return false; }}\n    {cv} *slot = ({cv} *)k_map_entry(&m, &key, {dk}, {dv});\n    {drop_slot}\n    *slot = x;\n"));
+                } else {
+                    b.push_str(&format!("    if (!{fk}(s, &key, true)) {fail}\n    k_map_entry(&m, &key, {dk}, {dv});\n"));
+                }
+                b.push_str(&format!("    {drop_k}\n    k_st_eat(s, ',');\n  }}\n  k_map_drop(*a, {dk}, {dv});\n  *a = m;\n  return true;\n"));
+            }
+            Ty::Opt(_) | Ty::Res(..) | Ty::Adt(..) => match self.shape(t) {
+                Shape::Struct { slots, .. } => {
+                    b.push_str("  if (!k_st_eat(s, '{')) return false;\n");
+                    for j in 0..slots.len() {
+                        b.push_str(&format!("  bool got{} = false;\n", j));
+                    }
+                    b.push_str("  while (!k_st_eat(s, '}')) {\n    KStr name = {0};\n    if (!k_st_str(s, &name) || !k_st_eat(s, ':')) { k_str_drop(name); return false; }\n    KState at = *s;\n    if (!k_st_skip(s)) { k_str_drop(name); return false; }\n");
+                    for (j, slot) in slots.iter().enumerate() {
+                        let f = self.glue_name(G_LOAD, &slot.ty);
+                        let test = format!("k_str_eq_lit(name, {}, {})", c_str_lit(slot.label.as_bytes()), slot.label.len());
+                        let load = if slot.boxed {
+                            let (cs, d) = (self.cty(&slot.ty), self.desc(&slot.ty));
+                            let drop_x = self.drop_lv(&slot.ty, "x").unwrap_or_default();
+                            format!("if (a->{p}) got{j} = {f}(&at, k_box_mut(&a->{p}, {d}), fresh);\n      else {{\n        {cs} x;\n        memset(&x, 0, sizeof x);\n        if ({f}(&at, &x, true)) {{ a->{p} = k_box_new(&x, sizeof x); got{j} = true; }} else {{ {drop_x} }}\n      }}", p = slot.path)
+                        } else {
+                            format!("got{j} = {f}(&at, &a->{}, fresh);", slot.path)
+                        };
+                        b.push_str(&format!("    if ({test}) {{\n      {load}\n    }}\n"));
+                    }
+                    b.push_str("    k_str_drop(name);\n    k_st_eat(s, ',');\n  }\n");
+                    let all = (0..slots.len()).map(|j| format!(" && got{j}")).collect::<String>();
+                    b.push_str(&format!("  return !fresh || (true{all});\n"));
+                }
+                Shape::Enum { tag, variants } => {
+                    let c = self.cty(t);
+                    let drop_x = self.drop_lv(t, "x").unwrap_or_default();
+                    b.push_str(&format!("  KStr name = {{0}};\n  if (!k_st_eat(s, '[') || !k_st_str(s, &name)) {{ k_str_drop(name); return false; }}\n  {c} x;\n  memset(&x, 0, sizeof x);\n  bool ok = false;\n"));
+                    for (i, (vn, slots)) in variants.iter().enumerate() {
+                        b.push_str(&format!("  if (k_str_eq_lit(name, {}, {})) {{\n    x.{tag} = {i};\n    ok = true;\n", c_str_lit(vn.as_bytes()), vn.len()));
+                        for slot in slots {
+                            let f = self.glue_name(G_LOAD, &slot.ty);
+                            if slot.boxed {
+                                let cs = self.cty(&slot.ty);
+                                let drop_y = self.drop_lv(&slot.ty, "y").unwrap_or_default();
+                                b.push_str(&format!("    if (ok) {{\n      {cs} y;\n      memset(&y, 0, sizeof y);\n      ok = k_st_eat(s, ',') && {f}(s, &y, true);\n      if (ok) x.{} = k_box_new(&y, sizeof y);\n      else {{ {drop_y} }}\n    }}\n", slot.path));
+                            } else {
+                                b.push_str(&format!("    ok = ok && k_st_eat(s, ',') && {f}(s, &x.{}, true);\n", slot.path));
+                            }
+                        }
+                        b.push_str("  }\n");
+                    }
+                    let drop_a = self.drop_lv(t, "(*a)").unwrap_or_default();
+                    b.push_str(&format!("  k_str_drop(name);\n  if (!ok || !k_st_eat(s, ']')) {{ {drop_x} return false; }}\n  {drop_a}\n  *a = x;\n  return true;\n"));
+                }
+            },
+            _ => b.push_str("  return k_st_word(s, \"null\");\n"),
+        }
     }
 
     /// Emits per-slot statements (switching on the tag for enums).
@@ -2999,6 +3160,33 @@ impl<'l, 'a> Fx<'l, 'a> {
                 let (cargs, owned) = self.user_args(&params, None, args);
                 let call = format!("{}({})", fs, cargs.join(", "));
                 self.finish_call(call, &ft.ret, owned)
+            }
+            Callee::ToState => {
+                let r = recv.expect("to_state without receiver");
+                let rt = self.ty(r);
+                let v = self.ex(r, &Mo::Ref);
+                let x = self.val(&v);
+                let x = self.tmp(&rt, x);
+                let f = self.l.glue_name(G_SAVE, &rt);
+                let out = self.tmp_owned(&Ty::Str, "(KStr){0}".into());
+                let o = self.val(&out);
+                self.emit(St::Do(format!("{}(&{}, &{});", f, o, x)));
+                out
+            }
+            Callee::Restored => {
+                let r = recv.expect("restored without receiver");
+                let rt = self.ty(r);
+                let v = self.ex(r, &Mo::Ref);
+                let cur = self.val(&v);
+                let cur = if self.is_copy(&rt) { cur } else { self.l.copy_lv(&rt, &cur) };
+                let out = self.tmp_owned(&rt, cur);
+                let o = self.val(&out);
+                let tv = self.ex(&args[0].expr, &Mo::Ref);
+                let text = self.val(&tv);
+                let text = self.tmp(&Ty::Str, text);
+                let f = self.l.glue_name(G_LOAD, &rt);
+                self.emit(St::Do(format!("{{ KState ks = {{k_str_data(&{text}), k_str_data(&{text}) + {text}.n, 0}}; (void){f}(&ks, &{o}, false); }}")));
+                out
             }
             Callee::Copy => {
                 let r = recv.expect("copy without receiver");

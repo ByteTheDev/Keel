@@ -28,6 +28,10 @@ pub enum Callee {
     Indirect,
     /// `x.copy()`.
     Copy,
+    /// `x.to_state()`.
+    ToState,
+    /// `x.restored(text)`.
+    Restored,
     /// Numeric intrinsic method: abs, min, max, pow.
     Num(&'static str),
 }
@@ -181,6 +185,35 @@ pub fn is_hash(p: &Program, info: &TypeInfo, t: &Ty) -> bool {
 }
 pub fn is_show(p: &Program, info: &TypeInfo, t: &Ty) -> bool {
     pred(p, &info.boxed, t, Pred::Show, &mut vec![])
+}
+/// Plain data, which `to_state` can write and `restored` can read back.
+pub fn is_state(p: &Program, t: &Ty) -> bool {
+    fn walk(p: &Program, t: &Ty, seen: &mut Vec<Ty>) -> bool {
+        match t {
+            Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Str | Ty::Unit | Ty::Never => true,
+            Ty::Vec(a) | Ty::Set(a) | Ty::Opt(a) => walk(p, a, seen),
+            Ty::Map(a, b) | Ty::Res(a, b) => walk(p, a, seen) && walk(p, b, seen),
+            Ty::Adt(id, args) => {
+                if seen.contains(t) {
+                    return true;
+                }
+                // a generic type that grows with each level would never repeat
+                if seen.len() > 32 {
+                    return false;
+                }
+                let a = p.adt(*id);
+                seen.push(t.clone());
+                let ok = match &a.kind {
+                    AdtKind::Struct(fs) => fs.iter().all(|(_, ft)| walk(p, &subst_list(ft, &a.params, args), seen)),
+                    AdtKind::Enum(vs) => vs.iter().all(|(_, ps)| ps.iter().all(|ft| walk(p, &subst_list(ft, &a.params, args), seen))),
+                };
+                seen.pop();
+                ok
+            }
+            _ => false,
+        }
+    }
+    walk(p, t, &mut vec![])
 }
 pub fn is_ord(p: &Program, t: &Ty) -> bool {
     is_ord_d(p, t, 0)
@@ -407,6 +440,8 @@ struct FnCx {
     ops: Vec<(Ty, OpClass, Span, &'static str)>,
     lits: Vec<(Ty, i128, Span)>,
     copies: Vec<(Ty, Span)>,
+    /// Receivers of `to_state` and `restored`, checked once their types are known.
+    states: Vec<(Ty, Span)>,
     /// break flags of the enclosing loops
     loops: Vec<bool>,
     /// interpolations inside a panic(...) argument do not need +alloc
@@ -705,6 +740,13 @@ impl<'a> Checker<'a> {
                     d = d.why("Vec has no + operator; use v.extend(own other) or push.");
                 }
                 self.err(d);
+            }
+        }
+        for (t, sp) in &cx.states {
+            let t = z(t);
+            if !t.is_err() && !is_state(self.p, &t) {
+                let msg = format!("{} cannot be kept as state: only plain data of a known type can", self.p.ty_str(&t));
+                self.err(Diag::new("E422", *sp, msg));
             }
         }
         // copies of resources
@@ -2018,7 +2060,7 @@ impl<'a> Checker<'a> {
         if matches!(t, Ty::Err | Ty::Var(_)) {
             return false;
         }
-        if name == "copy" || name == "abs" && t.is_numeric() {
+        if matches!(name, "copy" | "to_state" | "restored") || name == "abs" && t.is_numeric() {
             return true;
         }
         if let Ty::Param(pid) = t {
@@ -2401,6 +2443,19 @@ impl<'a> Checker<'a> {
                 Ty::Slice(t) => Ty::Vec(t.clone()),
                 _ => rt,
             };
+        }
+        // `x.to_state()` and `x.restored(text)`, unless the type has its own method of that name
+        let own = rt.key().is_some_and(|k| !self.p.methods_for(k, &name.name).is_empty());
+        if !own && name.name == "to_state" && args.is_empty() {
+            self.cx.states.push((rt.clone(), e.span));
+            self.cx.calls.insert(e.id, Callee::ToState);
+            return Ty::Str;
+        }
+        if let (false, "restored", [a]) = (own, name.name.as_str(), args) {
+            self.expr(&a.expr, &Exp::Want(Ty::Str));
+            self.cx.states.push((rt.clone(), e.span));
+            self.cx.calls.insert(e.id, Callee::Restored);
+            return rt;
         }
         // `s.contains(b)` with a byte: is it one of the bytes of s?
         if let (Ty::Str, "contains", [a]) = (&rt, name.name.as_str(), args) {

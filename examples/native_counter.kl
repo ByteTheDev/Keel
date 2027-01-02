@@ -17,11 +17,15 @@ fn render(count i64) frontend.Node {
 fn main() !Error {
   css := "body \{ margin: 0; background: #0f172a; color: #f8fafc; font-family: system-ui, sans-serif; } .shell \{ display: flex; align-items: center; justify-content: center; width: 100vw; height: 100vh; } .card \{ padding: 32px; border-radius: 22px; corner-shape: squircle; border: 1px solid rgba(255,255,255,0.16); display: flex; flex-direction: column; gap: 14px; } button \{ font-size: 18px; font-weight: 600; padding: 12px 20px; border-radius: 12px; border: 0; background: #38bdf8; color: #0f172a; cursor: pointer; }"
   win := frontend.window("Keel Counter", css, 480, 300)?
-  count := 0
+  // `keel app dev` keeps this across reloads. In a normal run saved_state is "".
+  count := 0.restored(win.saved_state())
   while true {
     match win.step()? {
       Quit => break
-      Draw => win.show(render(count))?
+      Draw => {
+        win.keep_state(count.to_state())?
+        win.show(render(count))?
+      }
       Event(ev) => {
         if ev.handler == 1 {
           count += 1

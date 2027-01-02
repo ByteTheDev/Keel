@@ -314,6 +314,12 @@ fn Stack<T>.push(mut self, own x T) +alloc { self.items.push(own x) }
 * Built-in traits are derived automatically: **`Copy`** (all fields Copy), **`Eq`** (no fn,
   handle or `ptr` fields), **`Hash`** (Eq and no floats), **`Ord`** (integers, floats, `u8`,
   `Str`, and structs whose fields are all `Ord`, compared field by field in declaration order), **`Show`** (everything except handles, fns and `ptr`).
+* Plain data (numbers, `bool`, `Str`, `Vec`, `Map`, `Set`, `?T`, `T !E` and structs and enums
+  made of these; no handles, fns, slices, `ptr`, `Error` or type parameters) has `x.to_state()
+  Str` and `x.restored(text Str)`, which returns `x` with the text loaded into it (E422
+  otherwise). Struct fields are matched by name; one that is missing or no longer fits keeps the
+  value it has in `x`. Every other value is replaced whole or left alone. The text format is
+  internal: use `json` to exchange data. A type's own method of the same name wins.
 * A user trait is satisfied by any type that has methods with the same names and signatures.
   There are no trait objects: use an `enum` for heterogeneous collections.
 
@@ -820,6 +826,7 @@ codes marked "—" below.
 | E419 | `x` is not indexable / has no fields | — |
 | E420 | wrong number of type arguments for `T` | — |
 | E421 | `?T` used where `T` is expected | `x?` or `x.or(...)` |
+| E422 | `T` cannot be kept as state | — |
 
 ### E5xx — project
 

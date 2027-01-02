@@ -1,0 +1,5 @@
+fn f() {}
+fn main() {
+  v := [f]
+  s := v.to_state()
+}
