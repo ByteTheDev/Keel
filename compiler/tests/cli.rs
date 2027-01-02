@@ -542,6 +542,94 @@ fn language_server_answers_editor_requests() {
 }
 
 #[test]
+fn language_server_finds_references_and_renames_across_files() {
+    use serde_json::{json, Value};
+    use std::io::{BufRead, BufReader, Read, Write};
+    let dir = scratch("lsp-rename");
+    let files = ["main.kl", "store.kl", "store.test.kl", "util/text.kl"];
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/todo/src");
+    for f in files {
+        write(&dir.join("src").join(f), &std::fs::read_to_string(example.join(f)).unwrap());
+    }
+    let uri = |f: &str| {
+        let path = dir.join("src").join(f).canonicalize().unwrap().display().to_string().replace("\\\\?\\", "/").replace('\\', "/");
+        format!("file://{path}")
+    };
+    let mut server = keel().arg("lsp").arg(&dir).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    let mut stdin = server.stdin.take().unwrap();
+    let mut stdout = BufReader::new(server.stdout.take().unwrap());
+    let mut send = |v: Value| { let s = v.to_string(); write!(stdin, "Content-Length: {}\r\n\r\n{s}", s.len()).unwrap(); };
+    let mut recv = || -> Value {
+        let mut head = String::new();
+        stdout.read_line(&mut head).unwrap();
+        let n: usize = head.trim().rsplit(' ').next().unwrap().parse().unwrap();
+        stdout.read_line(&mut head).unwrap();
+        let mut body = vec![0; n];
+        stdout.read_exact(&mut body).unwrap();
+        serde_json::from_slice(&body).unwrap()
+    };
+    let ask = |method: &str, params: Value| json!({"jsonrpc":"2.0","id":1,"method":method,"params":params});
+    send(ask("initialize", json!({})));
+    let capabilities = recv()["result"]["capabilities"].take();
+    assert_eq!(capabilities["referencesProvider"], true);
+    assert_eq!(capabilities["renameProvider"], json!({"prepareProvider":true}));
+    // only main.kl is open: the other files are read from disk
+    let main = std::fs::read_to_string(dir.join("src/main.kl")).unwrap();
+    send(json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":uri("main.kl"),"version":1,"text":main}}}));
+    assert_eq!(recv()["params"]["diagnostics"], json!([]));
+    let mut at = |method: &str, name: &str, extra: Value| -> Value {
+        let (line, text) = main.lines().enumerate().find(|(_, l)| l.contains(name)).unwrap();
+        let mut params = json!({"textDocument":{"uri":uri("main.kl")},"position":{"line":line,"character":text.find(name).unwrap() + 1}});
+        params.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        send(ask(method, params));
+        recv()
+    };
+
+    let found = at("textDocument/references", "open_count", json!({"context":{"includeDeclaration":true}}));
+    let mut found: Vec<(String, u64)> = found["result"].as_array().unwrap().iter()
+        .map(|l| (l["uri"].as_str().unwrap().rsplit('/').next().unwrap().to_string(), l["range"]["start"]["line"].as_u64().unwrap()))
+        .collect();
+    found.sort();
+    let want = [("main.kl", 11), ("store.kl", 18), ("store.test.kl", 4), ("store.test.kl", 6)];
+    assert_eq!(found, want.map(|(f, l)| (f.to_string(), l)));
+    let found = at("textDocument/references", "open_count", json!({"context":{"includeDeclaration":false}}));
+    assert_eq!(found["result"].as_array().unwrap().len(), 3);
+
+    let prepared = at("textDocument/prepareRename", "title(", json!({}));
+    assert_eq!(prepared["result"]["placeholder"], "title");
+    assert_eq!(prepared["result"]["range"]["start"], json!({"line":8,"character":15}));
+    for (name, new) in [("print", "show"), ("fn main", "f"), ("Store", "store")] {
+        let refused = at("textDocument/rename", name, json!({"newName":new}));
+        assert!(refused["error"]["message"].is_string() && refused.get("result").is_none(), "{name}: {refused}");
+    }
+    assert!(at("textDocument/prepareRename", "print", json!({}))["error"]["message"].as_str().unwrap().contains("standard library"));
+
+    let edit = at("textDocument/rename", "Store", json!({"newName":"Todos"}))["result"]["changes"].take();
+    assert_eq!(edit.as_object().unwrap().len(), 3, "{edit}");
+    // applied to the files, the project still checks and its tests pass
+    for f in files {
+        let Some(edits) = edit.get(uri(f)) else { continue };
+        let path = dir.join("src").join(f);
+        let mut lines: Vec<String> = std::fs::read_to_string(&path).unwrap().split('\n').map(String::from).collect();
+        let mut edits = edits.as_array().unwrap().clone();
+        edits.sort_by_key(|e| (e["range"]["start"]["line"].as_u64(), e["range"]["start"]["character"].as_u64()));
+        for e in edits.iter().rev() {
+            let n = |end: &str, key: &str| e["range"][end][key].as_u64().unwrap() as usize;
+            lines[n("start", "line")].replace_range(n("start", "character")..n("end", "character"), e["newText"].as_str().unwrap());
+        }
+        write(&path, &lines.join("\n"));
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("Store."), "{f}");
+    }
+    let (code, out, err) = run(keel().arg("test").arg(&dir));
+    assert_eq!(code, 0, "{out}{err}");
+    send(ask("shutdown", json!(null)));
+    assert_eq!(recv()["result"], Value::Null);
+    send(json!({"method":"exit"}));
+    assert!(server.wait().unwrap().success());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn backend_programs_do_not_require_frontend_library() {
     let dir = scratch("backend-only");
     let src = dir.join("main.kl");

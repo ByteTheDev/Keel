@@ -15,6 +15,7 @@ pub mod map;
 pub mod nav;
 pub mod ownck;
 pub mod parser;
+pub mod rename;
 pub mod span;
 pub mod typeck;
 pub mod resolve;
